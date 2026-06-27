@@ -29,6 +29,10 @@ export interface WindowInfo {
   title: string;
   visible: boolean;
   hMenu: number;
+  /** Menu-bar resource id for dialogs whose template specifies a MENU. The class
+   *  menu (classInfo.menuName) and hMenu cover the other cases; a window with
+   *  none of these has no menu bar (e.g. fully-skinned apps like Winamp). */
+  menuResId?: number;
   extraBytes: Uint8Array;
   userData: number;
   children?: Map<number, number>;

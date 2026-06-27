@@ -10,6 +10,17 @@ import { getNonClientMetrics } from './_helpers';
 
 const RT_DIALOG = 5;
 
+/** A dialog template's MENU field is an ordinal ("#106") or a name. Return the
+ *  numeric resource id so the chrome can show that specific menu bar; undefined
+ *  when the dialog has no menu (most dialogs) or names it (rare for menus). */
+function parseMenuResId(menuName: string | null | undefined): number | undefined {
+  if (!menuName) return undefined;
+  const m = /^#(\d+)$/.exec(menuName);
+  if (m) return parseInt(m[1], 10);
+  const n = parseInt(menuName, 10);
+  return Number.isNaN(n) ? undefined : n;
+}
+
 export function registerDialog(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
@@ -193,6 +204,7 @@ export function registerDialog(emu: Emulator): void {
       x: cascPos.x, y: cascPos.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
       title: dlg.title, visible: false, hMenu: 0,
+      menuResId: parseMenuResId(dlg.menuName),
       extraBytes: new Uint8Array(30), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -609,6 +621,7 @@ export function registerDialog(emu: Emulator): void {
       x: cascPos.x, y: cascPos.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
       title: dlg.title, visible: false, hMenu: 0,
+      menuResId: parseMenuResId(dlg.menuName),
       extraBytes: new Uint8Array(cbExtra), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -1050,6 +1063,7 @@ export function registerDialog(emu: Emulator): void {
       x: cascPos2.x, y: cascPos2.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
       title: dlg.title, visible: false, hMenu: 0,
+      menuResId: parseMenuResId(dlg.menuName),
       extraBytes: new Uint8Array(cbExtra), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,

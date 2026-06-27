@@ -1,4 +1,4 @@
-import { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'preact/hooks';
+import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'preact/hooks';
 import type { PEInfo, MenuResult } from '../lib/pe/types';
 import { parsePE, parseCOM, extractMenus, extractIcons } from '../lib/pe';
 import { Emulator } from '../lib/emu/emulator';
@@ -390,6 +390,13 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const emuRef = useRef<Emulator | null>(null);
   const [menus, setMenus] = useState<MenuResult[]>([]);
+  // Which menu the main window actually shows in its bar: a resource id, 0 for
+  // "no menu bar" (e.g. fully-skinned apps like Winamp whose only menu resources
+  // are context menus), -1 for "has a menu via hMenu/SetMenu of unknown id", or
+  // -2 = not yet resolved (no main window established) → keep the legacy
+  // show-first-resource behavior so apps that render without a tracked main
+  // window don't lose their menu.
+  const [activeMenuResId, setActiveMenuResId] = useState(-2);
   const detectedLang = langToHtmlLang(detectPELanguageId(peInfo.resources)) || undefined;
   const [windowTitle, setWindowTitle] = useState('');
   const [windowStyle, setWindowStyle] = useState(0x00CF0000); // WS_OVERLAPPEDWINDOW
@@ -479,6 +486,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
 
     // Reset all UI state on restart
     setMenus([]);
+    setActiveMenuResId(-2);
     setControlOverlays([]);
     setDialogInfo(null);
     setWindowTitle('');
@@ -701,6 +709,16 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         setWindowStyle(wnd.style);
         setMinimized(!!wnd.minimized);
         setMaximized(!!wnd.maximized);
+        // Resolve the main window's menu bar from its actual menu source, not from
+        // the mere presence of PE menu resources (which may be context menus).
+        if (emu.mainWindow && wnd.hwnd === emu.mainWindow) {
+          const classMenu = wnd.classInfo?.menuName;
+          let id = 0;
+          if (wnd.menuResId) id = wnd.menuResId;                       // dialog template MENU
+          else if (classMenu && classMenu > 0 && classMenu < 0x10000) id = classMenu; // class MAKEINTRESOURCE menu
+          else if (wnd.hMenu) id = -1;                                 // SetMenu/CreateWindow hMenu, id unknown
+          setActiveMenuResId(id);
+        }
         // Use emulated window position only for initial mainWindow placement (cascade),
         // not for runtime MoveWindow/SetWindowPos or non-main windows
         if (!windowPosInitialized.current && emu.mainWindow && wnd.hwnd === emu.mainWindow) {
@@ -1345,6 +1363,16 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     };
   }, [focused]);
 
+  // The menu bar shows the window's actual menu (by resource id), or nothing when
+  // the window has no menu — PE menu resources alone don't imply a menu bar.
+  const displayMenus = useMemo<MenuResult[]>(() => {
+    if (menus.length === 0) return [];
+    if (activeMenuResId === 0) return [];                 // main window resolved, no menu
+    if (activeMenuResId === -1 || activeMenuResId === -2) return [menus[0]]; // has-menu / not-yet-resolved → legacy
+    const m = menus.find(x => x.id === activeMenuResId);
+    return m ? [m] : [menus[0]];
+  }, [menus, activeMenuResId]);
+
   const handleMenuCommand = useCallback((id: number) => {
     const emu = emuRef.current;
     if (!emu || !emu.mainWindow) return;
@@ -1429,7 +1457,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       const hasCaption = wnd ? (wnd.style & WS_CAPTION) === WS_CAPTION : true;
       const captionH = hasCaption ? 21 : 0;
-      const menuH = (menus.length > 0) ? 20 : 0;
+      const menuH = (displayMenus.length > 0) ? 20 : 0;
       const TASKBAR_HEIGHT = 30;
       const dw = window.innerWidth;
       const dh = window.innerHeight - captionH - menuH - TASKBAR_HEIGHT;
@@ -1440,7 +1468,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       setMaximized(true);
       setMinimized(false);
     }
-  }, [maximized, windowPos, canvasSize, menus.length, applyCanvasToEmu]);
+  }, [maximized, windowPos, canvasSize, displayMenus.length, applyCanvasToEmu]);
 
   const handleTitleBarDblClick = useCallback(() => {
     if (minimized) {
@@ -1630,7 +1658,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         minimized={false}
         blocked={hasModalDialog}
         onBlockedClick={flashModal}
-        menus={<MenuBar menus={menus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />}
+        menus={<MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />}
         onClose={() => {
           const emu = emuRef.current;
           if (emu?.mainWindow) {

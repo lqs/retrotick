@@ -41,7 +41,10 @@ function clientToScreen(emu: Emulator, hwnd: number): { x: number; y: number } {
 }
 
 // Compute client area from total window dimensions
-export function getNonClientMetrics(style: number, hasMenu: boolean, win16 = false) {
+export function getNonClientMetrics(style: number, hasMenu: boolean, win16 = false, shaped = false) {
+  // A shaped (SetWindowRgn) window paints its own frame; it has no standard
+  // non-client area — the whole window is client.
+  if (shaped) return { bw: 0, captionH: 0, menuH: 0 };
   let bw = 0, captionH = 0, menuH = 0;
   if (win16) {
     // Windows 3.1: thinner chrome — 1px border, 20px caption, 20px menu
@@ -85,8 +88,8 @@ export function clampToMinTrackSize(emu: Emulator, hwnd: number, wnd: WindowInfo
   return { w: aw, h: ah };
 }
 
-export function getClientSize(style: number, hasMenu: boolean, totalW: number, totalH: number, win16 = false) {
-  const { bw, captionH, menuH } = getNonClientMetrics(style, hasMenu, win16);
+export function getClientSize(style: number, hasMenu: boolean, totalW: number, totalH: number, win16 = false, shaped = false) {
+  const { bw, captionH, menuH } = getNonClientMetrics(style, hasMenu, win16, shaped);
   return {
     cw: Math.max(1, totalW - 2 * bw),
     ch: Math.max(1, totalH - 2 * bw - captionH - menuH),

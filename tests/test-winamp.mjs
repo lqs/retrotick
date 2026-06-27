@@ -84,19 +84,26 @@ emu.waitingForMessage = false;
 let pn = 0;
 while (!emu.waitingForMessage && !emu.halted && pn < 50_000) { emu.tick(); pn++; }
 
-const px = mainCanvas._px;
+const px = mainCanvas._px, CW = mainCanvas.width, CH = mainCanvas.height;
 const colors = new Set();
 let darkSkinPx = 0;
+const isSkin = (i) => { const r = px[i], g = px[i + 1], b = px[i + 2]; return b > 30 && b > r + 8 && b > g + 8 && r < 90; };
 for (let i = 0; i < px.length; i += 4) {
-  const r = px[i], g = px[i + 1], b = px[i + 2];
-  colors.add(`${r},${g},${b}`);
-  // The classic skin's display/titlebar is dark blue with b > r,g.
-  if (b > 30 && b > r + 8 && b > g + 8 && r < 90) darkSkinPx++;
+  colors.add(`${px[i]},${px[i + 1]},${px[i + 2]}`);
+  if (isSkin(i)) darkSkinPx++;
 }
-console.log(`[TEST] player render: ${colors.size} distinct colors, ${darkSkinPx} skin pixels`);
+// The window is skinned/shaped: the chrome must be borderless and the canvas
+// must span the FULL window (275x116), so Winamp paints its own titlebar at the
+// top. Confirm the top rows (its titlebar) carry skin pixels, not blank chrome.
+let titlebarSkin = 0;
+for (let y = 0; y < 14; y++) for (let x = 0; x < CW; x++) { if (isSkin((y * CW + x) * 4)) titlebarSkin++; }
+const fullWindowCanvas = CW === 275 && CH === 116;
+console.log(`[TEST] canvas=${CW}x${CH} fullWindow=${fullWindowCanvas} colors=${colors.size} skinPx=${darkSkinPx} titlebarSkinPx=${titlebarSkin} shaped=${!!player.shaped}`);
 
-const pass = playerOk && playerVisible && !emu.halted && colors.size > 50 && darkSkinPx > 200;
+const pass = playerOk && playerVisible && !emu.halted
+  && colors.size > 50 && darkSkinPx > 200
+  && player.shaped && fullWindowCanvas && titlebarSkin > 40;
 console.log(pass
-  ? '[TEST] PASS: winamp reached its player window and rendered its skin'
-  : `[TEST] FAIL: playerOk=${playerOk} playerVisible=${playerVisible} colors=${colors.size} skinPx=${darkSkinPx} halted=${emu.halted}`);
+  ? '[TEST] PASS: winamp renders its full skinned player (borderless, self-drawn titlebar)'
+  : `[TEST] FAIL: playerOk=${playerOk} playerVisible=${playerVisible} shaped=${!!player.shaped} fullWindow=${fullWindowCanvas} colors=${colors.size} skinPx=${darkSkinPx} titlebarSkin=${titlebarSkin} halted=${emu.halted}`);
 process.exit(pass ? 0 : 1);

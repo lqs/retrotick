@@ -33,6 +33,10 @@ export interface WindowInfo {
    *  menu (classInfo.menuName) and hMenu cover the other cases; a window with
    *  none of these has no menu bar (e.g. fully-skinned apps like Winamp). */
   menuResId?: number;
+  /** Set when the app gave the window a custom shape via SetWindowRgn — it then
+   *  paints its own frame/titlebar (skinned apps like Winamp). We drop the
+   *  standard non-client area: client = whole window, no chrome caption/border. */
+  shaped?: boolean;
   extraBytes: Uint8Array;
   userData: number;
   children?: Map<number, number>;

@@ -35,7 +35,7 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
   // Resize canvas
   if (emu.canvas && wnd.width > 0 && wnd.height > 0) {
     // Use client area dimensions
-    const { cw, ch } = getClientSize(wnd.style, !!wnd.hMenu, wnd.width, wnd.height, emu.isNE);
+    const { cw, ch } = getClientSize(wnd.style, !!wnd.hMenu, wnd.width, wnd.height, emu.isNE, wnd.shaped);
     setupCanvasSize(emu, cw, ch);
 
     // Fill canvas with background color: dialogs use COLOR_BTNFACE, others use class brush

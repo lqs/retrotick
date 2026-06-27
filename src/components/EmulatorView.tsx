@@ -397,6 +397,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   // show-first-resource behavior so apps that render without a tracked main
   // window don't lose their menu.
   const [activeMenuResId, setActiveMenuResId] = useState(-2);
+  // True when the main window is skinned/shaped (SetWindowRgn) → render borderless.
+  const [shapedWindow, setShapedWindow] = useState(false);
   const detectedLang = langToHtmlLang(detectPELanguageId(peInfo.resources)) || undefined;
   const [windowTitle, setWindowTitle] = useState('');
   const [windowStyle, setWindowStyle] = useState(0x00CF0000); // WS_OVERLAPPEDWINDOW
@@ -487,6 +489,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     // Reset all UI state on restart
     setMenus([]);
     setActiveMenuResId(-2);
+    setShapedWindow(false);
     setControlOverlays([]);
     setDialogInfo(null);
     setWindowTitle('');
@@ -718,6 +721,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           else if (classMenu && classMenu > 0 && classMenu < 0x10000) id = classMenu; // class MAKEINTRESOURCE menu
           else if (wnd.hMenu) id = -1;                                 // SetMenu/CreateWindow hMenu, id unknown
           setActiveMenuResId(id);
+          setShapedWindow(!!wnd.shaped);
         }
         // Use emulated window position only for initial mainWindow placement (cascade),
         // not for runtime MoveWindow/SetWindowPos or non-main windows
@@ -1658,6 +1662,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         minimized={false}
         blocked={hasModalDialog}
         onBlockedClick={flashModal}
+        borderless={shapedWindow}
         menus={<MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />}
         onClose={() => {
           const emu = emuRef.current;

@@ -70,6 +70,7 @@ export class Thread {
     savedDS?: number; savedSP?: number;
     outerStackBytes: number;
     outerCompleter: (emu: Emulator, retVal: number, stackBytes: number) => void;
+    outerReturnValue?: number;
   }> = [];
   _wndProcSetupPending = false;
   _currentThunkStackBytes = 0;

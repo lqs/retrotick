@@ -349,10 +349,12 @@ export function registerCreateWindow(emu: Emulator): void {
       wnd.minimized = false; wnd.maximized = false;
     }
 
-    // If no mainWindow yet, promote the first visible top-level window with actual size
+    // If no mainWindow yet, promote the first visible top-level window with actual size.
+    // Owned windows (parent set but not WS_CHILD, e.g. Winamp's EQ/playlist owned by
+    // the main player) are secondary — only a parentless window can be the main window.
     const WS_CHILD = 0x40000000;
     const WS_POPUP_SW = 0x80000000;
-    if (wnd.visible && wnd.width > 0 && wnd.height > 0 && !(wnd.style & WS_CHILD)) {
+    if (wnd.visible && wnd.width > 0 && wnd.height > 0 && !(wnd.style & WS_CHILD) && !wnd.parent) {
       if (emu.mainWindow === 0) {
         console.log(`[WND] ShowWindow promoting 0x${hwnd.toString(16)} to mainWindow`);
         emu.promoteToMainWindow(hwnd, wnd);

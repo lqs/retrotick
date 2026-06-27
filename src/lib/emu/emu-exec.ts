@@ -364,6 +364,9 @@ function callStdcall(emu: Emulator, addr: number, args: number[]): number | unde
           const nestedFrame = emu._wndProcFrames[emu._wndProcFrames.length - 1];
           nestedFrame.outerStackBytes = thunk.stackBytes;
           nestedFrame.outerCompleter = emuCompleteThunk;
+          // Preserve the handler's own return value (e.g. CreateWindowExA → HWND)
+          // so the deferred completion doesn't use the nested wndProc's result.
+          if (retVal !== undefined) nestedFrame.outerReturnValue = retVal as number;
           // If still waiting (e.g. nested async API like MessageBox), propagate up
           if (emu.waitingForMessage) {
             emu._wndProcFrames.push(frame);
@@ -1155,8 +1158,10 @@ export function emuTick(emu: Emulator): void {
             emu.cpu.reg[6] = frame.savedESI;
             emu.cpu.reg[7] = frame.savedEDI;
             if (frame.savedDS !== undefined) emu.cpu.ds = frame.savedDS;
-            // Complete the outer thunk (e.g. DispatchMessage) that triggered this wndproc
-            frame.outerCompleter(emu, emu.wndProcResult, frame.outerStackBytes);
+            // Complete the outer thunk (e.g. DispatchMessage) that triggered this wndproc.
+            // If the outer thunk already computed its own return value (CreateWindowExA →
+            // HWND), use it; otherwise fall back to the wndProc's result.
+            frame.outerCompleter(emu, frame.outerReturnValue ?? emu.wndProcResult, frame.outerStackBytes);
           }
           // Continue executing — don't break
           continue;
@@ -1170,6 +1175,11 @@ export function emuTick(emu: Emulator): void {
             const frame = emu._wndProcFrames[emu._wndProcFrames.length - 1];
             frame.outerStackBytes = thunk.stackBytes;
             frame.outerCompleter = emu.isNE ? emuCompleteThunk16 : emuCompleteThunk;
+            // If the handler already computed its own return value (e.g.
+            // CreateWindowExA returns the HWND even though its WM_CREATE suspended
+            // on a modal dialog), preserve it. Otherwise the deferred completion
+            // would wrongly use the nested wndProc's result as this thunk's return.
+            if (retVal !== undefined) frame.outerReturnValue = retVal as number;
             continue;
           }
           // Handler returned undefined — skip thunk completion (handler adjusted EIP/ESP or set waitingForMessage)

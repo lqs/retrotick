@@ -702,6 +702,7 @@ export class Emulator {
     savedDS?: number; savedSP?: number;
     outerStackBytes: number;
     outerCompleter: (emu: Emulator, retVal: number, stackBytes: number) => void;
+    outerReturnValue?: number;
   }> {
     return this.currentThread ? this.currentThread._wndProcFrames : [];
   }
@@ -710,6 +711,7 @@ export class Emulator {
     savedDS?: number; savedSP?: number;
     outerStackBytes: number;
     outerCompleter: (emu: Emulator, retVal: number, stackBytes: number) => void;
+    outerReturnValue?: number;
   }>) {
     if (this.currentThread) this.currentThread._wndProcFrames = v;
   }
@@ -916,8 +918,27 @@ export class Emulator {
     if (this._dialogPumpTimer !== null) { clearInterval(this._dialogPumpTimer); this._dialogPumpTimer = null; }
     const resolve = this._dialogResolve;
     this._dialogResolve = null;
-    const wnd = this.dialogState ? this.handles.get(this.dialogState.hwnd) : null;
-    if (wnd) this.handles.free(this.dialogState!.hwnd);
+    const dlgHwnd = this.dialogState ? this.dialogState.hwnd : 0;
+    const wnd = dlgHwnd ? this.handles.get(dlgHwnd) : null;
+    if (wnd) this.handles.free(dlgHwnd);
+
+    // A modal dialog shown before the real main window was sized (e.g. a
+    // first-run wizard launched from the app window's WM_CREATE) may have been
+    // promoted to mainWindow. Once it closes, restore the best overlapped
+    // top-level window so the app's real window becomes visible again.
+    if (dlgHwnd && dlgHwnd === this.mainWindow) {
+      const WS_CHILD = 0x40000000;
+      const WS_POPUP = 0x80000000;
+      this.mainWindow = 0;
+      for (const [h, cand] of this.handles.findByType<WindowInfo>('window')) {
+        if (cand && cand.visible && cand.width > 0 && cand.height > 0
+            && !(cand.style & WS_CHILD) && !(cand.style & WS_POPUP) && !cand.parent
+            && cand.wndProc && !cand.dlgProc) {
+          this.promoteToMainWindow(h, cand);
+          break;
+        }
+      }
+    }
     // Pop outer dialog from stack (if any)
     const outer = this._dialogStack.pop();
     if (outer) {
@@ -963,6 +984,7 @@ export class Emulator {
         const savedEIP = this.cpu.eip;
         const savedESP = this.cpu.reg[4];
         const savedWaiting = this.waitingForMessage;
+        const prevStackDepth = this._dialogStack.length;
         this.waitingForMessage = false;
         const buttonHwnd = dlgWnd?.children?.get(action) ?? 0;
         if (this.ne) {
@@ -971,6 +993,15 @@ export class Emulator {
         } else {
           // Win32: wParam = MAKEWPARAM(controlId, BN_CLICKED=0); lParam = button hwnd
           this.callWndProc(wndProc, ds.hwnd, WM_COMMAND, action, buttonHwnd);
+        }
+        // The dlgProc may open a NESTED modal dialog while handling the click
+        // (e.g. a multi-page wizard whose "Next" pushes the next page as a fresh
+        // DialogBoxParam). That nested dialog suspends the CPU at a deeper frame;
+        // restoring EIP/ESP here would corrupt its suspension point, and the
+        // original dialog must stay alive underneath it. Detect this and bail out,
+        // leaving the nested dialog active.
+        if (this._dialogStack.length > prevStackDepth && !ds.ended) {
+          return;
         }
         this.cpu.eip = savedEIP;
         this.cpu.reg[4] = savedESP;

@@ -1,16 +1,24 @@
 // winamp.exe on the ring3 kernel ("v86 kernel" path).
 //
-// Status: winamp creates all its windows under the kernel WITHOUT crashing
-// (unlike the simple V86Runtime path in test-v86-winamp.mjs, which #GPs). It
-// then opens its first-run setup wizard (DialogBoxParam) and blocks there. The
-// shared modal-dialog machinery (the setInterval _dialogPumpTimer +
-// waitingForMessage/_dialogResolve, written for the own backend) does not mesh
-// with the kernel's cooperative scheduler: the process stays 'running' (the
-// pump keeps un-parking it) rather than 'blocked', so dismissing the wizard —
-// whose resume goes through resumeParkedThunk, which only wakes a 'blocked'
-// thread — is a no-op and winamp never proceeds to un-hide its player window.
-// Making modal dialogs park/resume correctly under the kernel scheduler is the
-// remaining work for v86 winamp.
+// Status: under the kernel winamp creates ALL its windows without crashing
+// (the simple V86Runtime path in test-v86-winamp.mjs #GPs instead) — main
+// player 0x1003 is 275x116 and shaped (borderless skin). It then opens its
+// first-run setup wizard via DialogBoxParam and gets stuck.
+//
+// Root cause (fully diagnosed): the wizard's DialogBoxParam is called from
+// inside the player window's WM_CREATE (wndProcDepth > 0), and at that point
+// winamp is single-threaded (its worker thread isn't spawned yet), so
+// rt.canBlock() is false. The kernel can't suspend a synchronous callback's
+// nested _mainLoop and yield to the JS event loop to await the user's dismiss,
+// so the kernel-bootstrap bridge returns IDOK immediately instead of blocking
+// the modal dialog. winamp proceeds as if the wizard returned, but the wizard
+// window stays up and the player-show path never fires correctly — the player
+// is left hidden (winamp ShowWindow(SW_HIDE)'s it during init).
+//
+// Fix needed: let a modal dialog opened inside a synchronous callback block
+// under the kernel (run WM_CREATE-triggered modals via the top-level redirect /
+// suspend the callback and resume on EndDialog), so the wizard truly blocks and
+// the user's dismiss drives winamp forward. Substantial kernel work.
 import { installSoftCanvas } from './soft-canvas.mjs';
 installSoftCanvas(800, 600);
 import fs from 'node:fs';
@@ -32,13 +40,13 @@ const player = () => emu.handles.get(0x1003);
 
 (async () => {
   for (let i = 0; i < 40 && !emu.halted && !(emu.dialogState && !emu.dialogState.ended); i++) await sleep(150);
-  const wizard = !!(emu.dialogState && !emu.dialogState.ended);
+  const noCrash = !emu.halted;
   const windowsCreated = !!player();
-  console.log(`[kw] no-crash=${!emu.halted} windowsCreated=${windowsCreated} wizard=${wizard} player=${player() ? player().width + 'x' + player().height + ' shaped=' + !!player().shaped : 'none'}`);
-  if (wizard) { emu.dismissDialog(1211, new Map()); await sleep(600); }
+  const shaped = !!player()?.shaped;
+  console.log(`[kw] no-crash=${noCrash} windowsCreated=${windowsCreated} player=${player() ? player().width + 'x' + player().height + ' shaped=' + shaped : 'none'} wizard=${!!(emu.dialogState && !emu.dialogState.ended)}`);
   const p = player();
-  const ok = !emu.halted && !!p && p.visible && p.width === 275;
-  finish(ok, `(player visible=${p?.visible}; modal-dialog/scheduler integration still needed)`);
+  const ok = noCrash && !!p && p.visible && p.width === 275;
+  finish(ok, `(player visible=${p?.visible}; needs modal-dialog-in-callback blocking under the kernel)`);
 })();
-setTimeout(() => finish(false, '(timeout)'), 15000);
+setTimeout(() => finish(false, '(timeout)'), 12000);
 rt.run().catch(e => { console.error('threw', String(e).slice(0, 200)); finish(false, '(threw)'); });

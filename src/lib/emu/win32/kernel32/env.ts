@@ -71,11 +71,18 @@ export function registerEnv(emu: Emulator): void {
     return cmdLineAddrW;
   });
 
+  // STARTUPINFO wShowWindow (offset 48). SW_SHOWNORMAL is the sane default for a
+  // normally-launched app: leaving it 0 (== SW_HIDE) makes apps that pass it
+  // straight to ShowWindow (e.g. some CRTs derive nCmdShow from it) start
+  // hidden. Apps that correctly gate on STARTF_USESHOWWINDOW ignore it and use
+  // SW_SHOWDEFAULT either way, so this only fixes the hidden-window case.
+  const SW_SHOWNORMAL = 1;
   kernel32.register('GetStartupInfoA', 1, () => {
     const ptr = emu.readArg(0);
     // STARTUPINFOA is 68 bytes; fill with zeros
     for (let i = 0; i < 68; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, 68); // cb = sizeof(STARTUPINFOA)
+    emu.memory.writeU16(ptr + 48, SW_SHOWNORMAL); // wShowWindow
     return 0; // void
   });
 
@@ -167,6 +174,7 @@ export function registerEnv(emu: Emulator): void {
     const ptr = emu.readArg(0);
     for (let i = 0; i < 68; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, 68);
+    emu.memory.writeU16(ptr + 48, SW_SHOWNORMAL); // wShowWindow
     return 0;
   });
 }

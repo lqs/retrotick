@@ -16,13 +16,12 @@ import type { FrameAllocator } from './frame';
 import type { V86Instance } from './types';
 
 function rd32(emu: V86Instance, pa: number): number {
-    const b = emu.read_memory(pa, 4);
-    return (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
+    const { mem8 } = emu.v86.cpu;
+    return (mem8[pa] | (mem8[pa + 1] << 8) | (mem8[pa + 2] << 16) | (mem8[pa + 3] << 24)) >>> 0;
 }
 function wr32(emu: V86Instance, pa: number, val: number): void {
-    const b = new Uint8Array(4);
-    b[0] = val & 0xFF; b[1] = (val >>> 8) & 0xFF; b[2] = (val >>> 16) & 0xFF; b[3] = (val >>> 24) & 0xFF;
-    emu.write_memory(b, pa);
+    const { mem8 } = emu.v86.cpu;
+    mem8[pa] = val; mem8[pa + 1] = val >>> 8; mem8[pa + 2] = val >>> 16; mem8[pa + 3] = val >>> 24;
 }
 
 /** Shared higher-half kernel mappings: a map of PDE index → PDE value, spliced
@@ -200,18 +199,24 @@ export class AddressSpace {
             const chunk = Math.min(PAGE_SIZE - inPage, len - off);
             const pa = this.translate(va + off);
             if (pa < 0) throw new Error(`readBytes: VA 0x${(va + off).toString(16)} not mapped`);
-            out.set(this.emu.read_memory(pa, chunk), off);
+            out.set(this.emu.v86.cpu.mem8.subarray(pa, pa + chunk), off);
             off += chunk;
         }
         return out;
     }
 
     writeU32(va: number, val: number): void {
-        const b = new Uint8Array(4);
-        b[0] = val & 0xFF; b[1] = (val >>> 8) & 0xFF; b[2] = (val >>> 16) & 0xFF; b[3] = (val >>> 24) & 0xFF;
-        this.writeBytes(va, b);
+        if ((va & PAGE_MASK) <= PAGE_SIZE - 4) {
+            const pa = this.translate(va);
+            if (pa >= 0) { wr32(this.emu, pa, val); return; }
+        }
+        this.writeBytes(va, new Uint8Array([val, val >>> 8, val >>> 16, val >>> 24]));
     }
     readU32(va: number): number {
+        if ((va & PAGE_MASK) <= PAGE_SIZE - 4) {
+            const pa = this.translate(va);
+            if (pa >= 0) return rd32(this.emu, pa);
+        }
         const b = this.readBytes(va, 4);
         return (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
     }

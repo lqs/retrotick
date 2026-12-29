@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
+import { getFrameDC, releaseFrameDC } from '../../frame-dc';
 import { getClientSize } from './_helpers';
 import {
   WM_PAINT, WM_ERASEBKGND, SIZEOF_PAINTSTRUCT, SYS_COLORS,
@@ -27,12 +28,13 @@ export function registerPaint(emu: Emulator): void {
 
   user32.register('GetWindowDC', 1, () => {
     const hwnd = emu.readArg(0);
-    return emu.getWindowDC(hwnd);
+    return getFrameDC(emu, hwnd);
   });
 
   user32.register('ReleaseDC', 2, () => {
     const hwnd = emu.readArg(0);
     const hdc = emu.readArg(1);
+    if (releaseFrameDC(emu, hdc)) return 1;
     emu.releaseChildDC(hdc);
     // WS_CLIPCHILDREN: repaint child windows that may have been painted over
     const WS_CLIPCHILDREN = 0x02000000;
@@ -221,13 +223,7 @@ export function registerPaint(emu: Emulator): void {
   });
 
   user32.register('DrawFocusRect', 2, () => 1);
-  user32.register('DrawIcon', 4, () => 1);
-
-  // DrawIconEx(hdc, xLeft, yTop, hIcon, cxWidth, cyWidth, istepIfAniCur, hbrFlickerFreeDraw, diFlags)
-  user32.register('DrawIconEx', 9, () => 1);
   user32.register('DrawAnimatedRects', 4, () => 1);
-
-  user32.register('CreateCursor', 7, () => emu.handles.alloc('cursor', {}));
 
   // GetUpdateRect(hWnd, lpRect, bErase) → BOOL
   user32.register('GetUpdateRect', 3, () => {

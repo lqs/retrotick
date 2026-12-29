@@ -146,6 +146,14 @@ export class RegistryStore {
     return deleted;
   }
 
+  /** Delete a key with all that is below it */
+  deleteTree(hParent: number, subKey: string): boolean {
+    const parentPath = this.resolveParent(hParent);
+    const key = parentPath === null ? undefined : this.keys.get(this.normalize(parentPath + '\\' + subKey));
+    for (const name of [...key?.subKeys ?? []]) this.deleteTree(hParent, subKey + '\\' + name);
+    return this.deleteKey(hParent, subKey);
+  }
+
   deleteKey(hParent: number, subKey: string): boolean {
     const parentPath = this.resolveParent(hParent);
     if (parentPath === null) return false;

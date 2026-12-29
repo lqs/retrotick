@@ -8,6 +8,8 @@ export interface V86Cpu {
     device_lower_irq(irq: number): void;
     handle_irqs(): void;
     run_hardware_timers(...args: unknown[]): number;
+    mem8: Uint8Array;             // physical memory
+    in_hlt: Uint8Array;
     reg32: Int32Array;            // [EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI]
     sreg: Uint16Array;            // [ES, CS, SS, DS, FS, GS]
     cr: Int32Array;               // [CR0..CR4]

@@ -28,6 +28,9 @@ export interface Device {
   relative: boolean;
   /** Movement of each axis: since the last read, or in total for absolute axes */
   axes: number[];
+  /** Movement away from an edge of the screen. A program stops its pointer there each time it reads,
+   *  so this must not be added to the movement against the edge: it comes with the next read. */
+  axesAfterEdge: (number | null)[];
   bufferSize: number;
   buffer: Change[];
   overflowed: boolean;
@@ -55,7 +58,7 @@ function createControls(kind: Device['kind']): Control[] {
 export function createDevice(kind: Device['kind'], wide: boolean): Device {
   return {
     references: 1, kind, wide, controls: createControls(kind), slots: [], stateSize: 0, acquired: false, relative: true,
-    axes: [0, 0, 0], bufferSize: 0, buffer: [], overflowed: false, event: 0, listener: null,
+    axes: [0, 0, 0], axesAfterEdge: [null, null, null], bufferSize: 0, buffer: [], overflowed: false, event: 0, listener: null,
   };
 }
 
@@ -105,7 +108,13 @@ export function deviceMethods(emu: Emulator) {
     let instance: number, data: number;
     if ('axis' in event) {
       instance = event.axis;
-      device.axes[instance] += event.delta;
+      const later = device.axesAfterEdge[instance];
+      if (!device.relative) device.axes[instance] += event.delta;
+      else if (event.beyond) {
+        device.axes[instance] += (later ?? 0) + event.delta;
+        device.axesAfterEdge[instance] = 0;
+      } else if (later !== null) device.axesAfterEdge[instance] = later + event.delta;
+      else device.axes[instance] += event.delta;
       data = device.relative ? event.delta : device.axes[instance];
     } else {
       instance = event.device === 'keyboard' ? event.scanCode : MOUSE_AXES + event.button;
@@ -221,6 +230,7 @@ export function deviceMethods(emu: Emulator) {
         if (device.acquired) return c.S_FALSE;
         device.acquired = true;
         device.axes.fill(0);
+        device.axesAfterEdge.fill(null);
         device.buffer.length = 0;
         device.overflowed = false;
         device.listener = event => record(device, event);
@@ -237,7 +247,10 @@ export function deviceMethods(emu: Emulator) {
           if (isAxis(control)) memory.writeU32(state + offset, device.axes[control.instance]);
           else if (isDown(device, control)) memory.writeU8(state + offset, 0x80);
         }
-        if (device.relative) device.axes.fill(0);
+        if (device.relative) {
+          device.axes = device.axesAfterEdge.map(later => later ?? 0);
+          device.axesAfterEdge.fill(null);
+        }
         return c.DI_OK;
       },
       10: () => { // GetDeviceData(this, objectSize, data, inOut, flags)

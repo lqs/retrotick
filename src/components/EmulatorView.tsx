@@ -7,6 +7,7 @@ import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import { WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_INITMENU, WM_INITMENUPOPUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
 import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
+import { MenuLayer } from './MenuLayer';
 import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth } from './win2k/Window';
 import { getClientSize, getNonClientMetrics } from '../lib/emu/win32/user32/_helpers';
 import { AboutDialog } from './win2k/AboutDialog';
@@ -15,7 +16,7 @@ import { keyChar, keyLParam, reportKey } from './scan-codes';
 import { renderControlOverlay, effectiveClass } from './ControlOverlay';
 import { EmulatorDialog } from './EmulatorDialog';
 import { PopupFrame } from './PopupFrame';
-import { holdPointerAtEdge, keyboardTarget, postPointerMessage } from './surface-input';
+import { editLeavingKey, holdPointerAtEdge, keyboardTarget, postPointerMessage } from './surface-input';
 import { EXE_ICON_16 } from './DesktopIcon';
 import { FindDialog, FindReplaceDialog } from './FindDialog';
 import { FileDialog } from './win2k/FileDialog';
@@ -1211,10 +1212,11 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     const onKeyDown = (e: KeyboardEvent) => {
       if (!focused) return;
       // Don't intercept input into HTML form elements
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const emu = emuRef.current;
       if (!emu || !emu.mainWindow) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      const edit = editLeavingKey(emu, e.target, e.code);
+      if (!edit && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return;
       // Don't intercept browser shortcuts (Ctrl+T, Ctrl+W, etc.)
       if (e.ctrlKey && !e.altKey && ['KeyT', 'KeyW', 'KeyN', 'KeyR', 'KeyL'].includes(e.code)) return;
       const keyToVK = getKeyToVK();
@@ -1225,7 +1227,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       reportKey(emu.rawInput, e);
       if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
       const lParam = keyLParam(e);
-      const target = keyboardTarget(emu);
+      const target = edit || keyboardTarget(emu);
       if (!target) return;
       // TranslateMessage makes the WM_CHAR
       const char = keyChar(e);
@@ -1234,17 +1236,18 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (!focused) return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const emu = emuRef.current;
       if (!emu || !emu.mainWindow) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      const edit = editLeavingKey(emu, e.target, e.code);
+      if (!edit && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return;
       const keyToVK = getKeyToVK();
       const vk = keyToVK[e.code];
       if (vk === undefined) return;
       e.preventDefault();
       emu.keyStates.delete(vk);
       reportKey(emu.rawInput, e);
-      const target = keyboardTarget(emu);
+      const target = edit || keyboardTarget(emu);
       if (target) emu.postMessage(target, WM_KEYUP, vk, keyLParam(e));
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1553,7 +1556,11 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         blocked={hasModalDialog}
         onBlockedClick={flashModal}
         borderless={shapedWindow}
-        menus={<MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />}
+        menus={
+          <MenuLayer emu={emuRef.current} width={canvasSize.w}>
+            <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />
+          </MenuLayer>
+        }
         onClose={() => {
           const emu = emuRef.current;
           if (emu?.mainWindow) {

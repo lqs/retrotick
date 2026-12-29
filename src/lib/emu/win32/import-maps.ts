@@ -82,7 +82,7 @@ export const ORDINAL_MAP: Record<string, Record<number, string>> = {
         116: 'VarBstrFromBool', 125: 'VarBoolFromStr', 141: 'VarAdd', 142: 'VarAnd', 143: 'VarDiv',
         147: 'VariantChangeTypeEx', 148: 'SafeArrayPtrOfIndex', 149: 'SysStringByteLen', 150: 'SysAllocStringByteLen', 153: 'VarIdiv', 155: 'VarMod', 156: 'VarMul',
         157: 'VarOr', 159: 'VarSub', 167: 'VarXor', 173: 'VarNeg', 174: 'VarNot', 176: 'VarCmp',
-        200: 'GetErrorInfo',
+        200: 'GetErrorInfo', 201: 'SetErrorInfo', 202: 'CreateErrorInfo',
     },
 };
 

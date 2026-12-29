@@ -1,7 +1,7 @@
 /** What the keyboard and mouse report, before it becomes window messages */
 export type RawInputEvent =
   | { device: 'keyboard'; scanCode: number; down: boolean }
-  | { device: 'mouse'; axis: number; delta: number }
+  | { device: 'mouse'; axis: number; delta: number; beyond?: boolean }
   | { device: 'mouse'; button: number; down: boolean };
 
 const EXTENDED_KEY = 0x80;
@@ -39,10 +39,12 @@ export class RawInput {
     this.move(x - from.x, y - from.y);
   }
 
-  /** The mouse moved, whether the pointer could follow or not */
-  move(dx: number, dy: number): void {
-    if (dx) this.report({ device: 'mouse', axis: 0, delta: dx });
-    if (dy) this.report({ device: 'mouse', axis: 1, delta: dy });
+  /** The mouse went on moving against an edge of the screen, where the pointer stays */
+  moveBeyond(dx: number, dy: number): void { this.move(dx, dy, true); }
+
+  private move(dx: number, dy: number, beyond = false): void {
+    if (dx) this.report({ device: 'mouse', axis: 0, delta: dx, beyond });
+    if (dy) this.report({ device: 'mouse', axis: 1, delta: dy, beyond });
   }
 
   private report(event: RawInputEvent): void {

@@ -54,6 +54,19 @@ export function fontPixelSize(font: GdiFont): number {
   return h;
 }
 
+/** Room above and below the baseline that fonts loaded from files ask for, in units of their size */
+const faceMetrics = new Map<string, { ascent: number; descent: number }>();
+export function setFaceMetrics(faceName: string, metrics: { ascent: number; descent: number }): void { faceMetrics.set(faceName.toLowerCase(), metrics); }
+
+/** Height and ascent of a line, and the size of its characters; null when the metrics of the font are not known */
+export function knownCell(font: GdiFont): { size: number; height: number; ascent: number } | null {
+  const metrics = faceMetrics.get(font.faceName.trim().toLowerCase());
+  if (!metrics) return null;
+  const wanted = fontPixelSize(font), line = metrics.ascent + metrics.descent;
+  const size = font.height > 0 ? wanted / line : wanted, height = font.height > 0 ? wanted : Math.round(wanted * line);
+  return { size, height, ascent: Math.min(height, Math.ceil(size * metrics.ascent)) };
+}
+
 /** Resolve a Windows face name into a CSS font-family list that hits
  *  whatever's actually installed on the host (macOS / modern Windows /
  *  Ubuntu). The requested face is always first — when it happens to be
@@ -120,7 +133,7 @@ export function toCSSFont(font: GdiFont): string {
   if (pixel) return `${font.weight >= FW_BOLD ? 'bold ' : ''}${pixel.size}px ${pixel.families}, ${fontFamilyFallback(font.faceName)}`;
   const style = font.italic ? 'italic ' : '';
   const weight = font.weight >= FW_BOLD ? 'bold ' : '';
-  return `${style}${weight}${px}px ${fontFamilyFallback(font.faceName)}`;
+  return `${style}${weight}${knownCell(font)?.size ?? px}px ${fontFamilyFallback(font.faceName)}`;
 }
 
 /** Build a GdiFont from WinHelp's |FONT FontDescriptor. WinHelp encodes

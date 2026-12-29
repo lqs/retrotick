@@ -14,6 +14,9 @@ interface EditProps {
   onRef?: (el: HTMLTextAreaElement | HTMLInputElement | null) => void;
 }
 
+/** The browser ends lines with \n alone */
+const normalize = (text: string): string => text.replace(/\r\n?/g, '\n');
+
 export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, sunken, thinBorder, bgColor, onTextChange, onRef }: EditProps) {
   const bg = bgColor || (readonly ? '#D4D0C8' : '#FFF');
   const borderStyle = sunken
@@ -35,16 +38,24 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const ref = multiline ? textareaRef : inputRef;
-  const userEditing = useRef(false);
+  /** What the user typed and the `text` property has not caught up with */
+  const typed = useRef<string[]>([]);
 
-  // Sync emulator text to DOM only when user is not actively editing
+  // Show a text that the program has set
   useEffect(() => {
-    if (ref.current && !userEditing.current) {
-      ref.current.value = text || '';
-      // Setting .value moves cursor to end — reset to beginning
-      // (EM_SETSEL will override if the emulator needs a different position)
-      ref.current.selectionStart = ref.current.selectionEnd = 0;
+    const el = ref.current;
+    if (!el) return;
+    const wanted = normalize(text || ''), echo = typed.current.indexOf(wanted);
+    if (echo >= 0) {
+      typed.current.splice(0, echo + 1);
+      return;
     }
+    typed.current.length = 0;
+    if (normalize(el.value) === wanted) return;
+    el.value = wanted;
+    // Setting .value moves cursor to end — reset to beginning
+    // (EM_SETSEL will override if the emulator needs a different position)
+    el.selectionStart = el.selectionEnd = 0;
   }, [text]);
 
   // Auto-focus editable Edit controls on mount
@@ -53,9 +64,6 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
       ref.current.focus();
       // focus() moves cursor to end — reset to beginning (EM_SETSEL will override if needed)
       ref.current.setSelectionRange(0, 0);
-      // Reset: programmatic focus should not block subsequent text syncs
-      // (onFocus sets userEditing=true, but this was not a user interaction)
-      userEditing.current = false;
     }
   }, []);
 
@@ -67,17 +75,15 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
   }, []);
 
   const onInput = editable ? (e: Event) => {
-    onTextChange((e.target as HTMLTextAreaElement | HTMLInputElement).value);
+    const { value } = e.target as HTMLTextAreaElement | HTMLInputElement;
+    typed.current.push(normalize(value));
+    onTextChange(value);
   } : undefined;
 
-  const onFocus = editable ? () => { userEditing.current = true; } : undefined;
-  const onBlur = editable ? () => { userEditing.current = false; } : undefined;
-
   if (multiline) {
-    return <textarea ref={textareaRef} readOnly={!editable} onInput={onInput}
-      onFocus={onFocus} onBlur={onBlur} style={commonStyle} />;
+    return <textarea ref={textareaRef} readOnly={!editable} onInput={onInput} style={commonStyle} />;
   }
 
-  const inputProps = { ref: inputRef, readOnly: !editable, onInput, onFocus, onBlur, style: commonStyle };
+  const inputProps = { ref: inputRef, readOnly: !editable, onInput, style: commonStyle };
   return password ? <input type="password" {...inputProps} /> : <input type="text" {...inputProps} />;
 }

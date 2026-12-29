@@ -3,6 +3,8 @@ import { rvaToFileOffset } from '../../../pe/read';
 import { decodeDib } from '../../../pe/decode-dib';
 import type { BitmapInfo } from '../gdi32/types';
 import { ERROR_FILE_NOT_FOUND } from '../types';
+import { loadCursor } from './cursor';
+import { loadIconImage, type IconInfo } from './icon';
 
 const IMAGE_BITMAP = 0, IMAGE_ICON = 1, IMAGE_CURSOR = 2;
 const LR_LOADFROMFILE = 0x0010, LR_CREATEDIBSECTION = 0x2000;
@@ -119,8 +121,11 @@ export function registerLoadImage(emu: Emulator): void {
       const ofModule = instance && instance !== emu.pe.imageBase ? emu.loadBitmapResourceFromModule(instance, number) : 0;
       return ofModule || emu.loadBitmapResource(number);
     }
-    if (type === IMAGE_ICON) return emu.handles.alloc('icon', { resourceId: id, dataUrl: iconDataUrl(emu, id) });
-    if (type === IMAGE_CURSOR) return emu.handles.alloc('cursor', { resourceId: id });
+    if (type === IMAGE_ICON) {
+      const image = loadIconImage(emu, instance, 'icon', id || name, emu.readArg(3) || undefined) ?? undefined;
+      return emu.handles.alloc('icon', { resourceId: id, dataUrl: iconDataUrl(emu, id), image } satisfies IconInfo);
+    }
+    if (type === IMAGE_CURSOR) return loadCursor(emu, flags & LR_LOADFROMFILE ? 0 : instance, id || name);
     return 0;
   };
   user32.register('LoadImageA', 6, loadImage(false));

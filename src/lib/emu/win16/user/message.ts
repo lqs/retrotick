@@ -1,9 +1,12 @@
+import { eraseWithClassBrush, releaseEraseDC, windowsToPaint, writeEraseMessage } from './pending-paint';
 import { selectComboItem } from '../../win32/user32/_helpers';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import type { Win16UserHelpers } from './index';
 import { emuCompleteThunk16 } from '../../emu-exec16';
 import { getClientSize } from '../../win32/user32/_helpers';
+import { WM_SETCURSOR } from '../../win32/types';
+import { choosesCursor, cursorParent, setClassCursor, setCursorParam } from '../../win32/user32/cursor';
 import { translateMessage } from '../../win32/user32/translate-message';
 
 // Win16 USER module — Message loop & dispatch
@@ -502,6 +505,11 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       emu.handles.free(hWnd);
       return 0;
     }
+    if (msg === WM_SETCURSOR) {
+      const parent = cursorParent(emu, hWnd);
+      const handled = parent && emu.callWndProc16(parent.wndProc, parent.hwnd, msg, wParam, lParam);
+      return handled ? 1 : setClassCursor(emu, wParam, lParam);
+    }
     // WM_ERASEBKGND (0x14): fill window background with class brush
     if (msg === 0x14) {
       const wnd = emu.handles.get<WindowInfo>(hWnd);
@@ -531,6 +539,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
   // ───────────────────────────────────────────────────────────────────────────
   user.register('GetMessage', 10, () => {
     const [lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax] = emu.readPascalArgs16([4, 2, 2, 2]);
+    releaseEraseDC(emu);
     // Synthesize WM_SIZE from pending resize (set by applyCanvasToEmu during drag).
     // Checked before the queue so the latest size is always used, and WM_PAINT
     // can follow in the same tick (no queue flooding).
@@ -561,17 +570,11 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       return msg.message === 0x0012 ? 0 : 1;
     }
     // Synthesize WM_PAINT for windows that need repainting
-    for (const [handle, wnd] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-      if (!wnd || !wnd.needsPaint) continue;
+    for (const [handle, wnd] of windowsToPaint(emu)) {
       if (wnd.wndProc) {
         if (wnd.needsErase) {
           wnd.needsErase = false;
-          const hdc = emu.getWindowDC(handle);
-          emu.memory.writeU16(lpMsg, handle);
-          emu.memory.writeU16(lpMsg + 2, 0x0014); // WM_ERASEBKGND
-          emu.memory.writeU16(lpMsg + 4, hdc);
-          emu.memory.writeU32(lpMsg + 6, 0);
-          emu.memory.writeU32(lpMsg + 10, Date.now() & 0xFFFFFFFF);
+          writeEraseMessage(emu, lpMsg, handle);
           return 1;
         }
         // Clear needsPaint at synthesis time to prevent an infinite WM_PAINT
@@ -586,24 +589,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
         emu.memory.writeU32(lpMsg + 10, Date.now() & 0xFFFFFFFF);
         return 1;
       }
-      // Built-in windows (no wndProc) with a class brush: erase background directly
-      if (wnd.needsErase && wnd.classInfo.hbrBackground) {
-        wnd.needsErase = false;
-        wnd.needsPaint = false;
-        const hdc = emu.getWindowDC(handle);
-        const dc = emu.getDC(hdc);
-        if (dc) {
-          const brush = emu.getBrush(wnd.classInfo.hbrBackground);
-          if (brush && !brush.isNull) {
-            const r = brush.color & 0xFF, g = (brush.color >> 8) & 0xFF, b = (brush.color >> 16) & 0xFF;
-            dc.ctx.fillStyle = `rgb(${r},${g},${b})`;
-            dc.ctx.fillRect(0, 0, wnd.width, wnd.height);
-            emu.syncDCToCanvas(hdc);
-          }
-        }
-      } else {
-        wnd.needsPaint = false;
-      }
+      eraseWithClassBrush(emu, handle, wnd);
     }
     // No messages — wait for one
     const stackBytes = emu._currentThunkStackBytes;
@@ -636,11 +622,11 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
   // ───────────────────────────────────────────────────────────────────────────
   user.register('PeekMessage', 12, () => {
     const [lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg] = emu.readPascalArgs16([4, 2, 2, 2, 2]);
+    releaseEraseDC(emu);
 
     // Check for synthesized WM_PAINT
     if (emu.messageQueue.length === 0 && emu.wndProcDepth === 0) {
-      for (const [handle, wnd] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-        if (!wnd || !wnd.needsPaint) continue;
+      for (const [handle, wnd] of windowsToPaint(emu)) {
         if (wnd.wndProc) {
           const hasFilter = wMsgFilterMin !== 0 || wMsgFilterMax !== 0;
           const WM_PAINT = 0x000F;
@@ -656,24 +642,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
             return 1;
           }
         }
-        // Built-in windows (no wndProc): erase background directly
-        if (wnd.needsErase && wnd.classInfo.hbrBackground) {
-          wnd.needsErase = false;
-          wnd.needsPaint = false;
-          const hdc = emu.getWindowDC(handle);
-          const dc = emu.getDC(hdc);
-          if (dc) {
-            const brush = emu.getBrush(wnd.classInfo.hbrBackground);
-            if (brush && !brush.isNull) {
-              const r = brush.color & 0xFF, g = (brush.color >> 8) & 0xFF, b = (brush.color >> 16) & 0xFF;
-              dc.ctx.fillStyle = `rgb(${r},${g},${b})`;
-              dc.ctx.fillRect(0, 0, wnd.width, wnd.height);
-              emu.syncDCToCanvas(hdc);
-            }
-          }
-        } else {
-          wnd.needsPaint = false;
-        }
+        eraseWithClassBrush(emu, handle, wnd);
       }
     }
 
@@ -1487,6 +1456,11 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
           return emu.callWndProc16(parentWnd.wndProc, wnd.parent, message, wParam, lParam);
         }
       }
+    }
+    if (wnd && choosesCursor(emu, message)) {
+      const param = setCursorParam(message);
+      if (wnd.wndProc) emu.callWndProc16(wnd.wndProc, hWnd, WM_SETCURSOR, hWnd, param);
+      else setClassCursor(emu, hWnd, param);
     }
     if (wnd?.wndProc) {
       return emu.callWndProc16(wnd.wndProc, hWnd, message, wParam, lParam);

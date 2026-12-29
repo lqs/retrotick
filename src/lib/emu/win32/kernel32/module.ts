@@ -1,6 +1,7 @@
 import type { Emulator, LoadedLibrary } from '../../emulator';
 import { encodeMBCS } from '../../memory';
 import type { FileInfo } from '../../file-manager';
+import { scanImportDLLs } from '../../v86/pe-loader';
 
 const DLL_PROCESS_ATTACH = 1;
 
@@ -16,59 +17,38 @@ function hasRegisteredApis(emu: Emulator, dllName: string): boolean {
   return false;
 }
 
-/** Result of PATH search: either sync data or a pending async fetch. */
-interface PathSearchPending {
-  pending: true;
-  fileInfo: FileInfo;
-  fullPath: string;
-  dir: string;
+/** Folders in which Windows looks for a DLL: the one named with it, the program's, the current one, PATH */
+function searchFolders(emu: Emulator, folder: string): string[] {
+  const path = (emu.envVars.get('PATH') ?? '').split(';');
+  const folders = [folder, emu.exePath.replace(/[^\\]*$/, ''), emu.fs.resolvePath('.'), ...path].filter(Boolean);
+  return [...new Set(folders.map(f => (f.endsWith('\\') ? f : f + '\\')))];
 }
-type PathSearchResult = ArrayBuffer | PathSearchPending | undefined;
 
-/**
- * Search for a DLL in PATH directories via the FileManager.
- * Returns ArrayBuffer (sync), PathSearchPending (needs async fetch), or undefined (not found).
- */
-function findDllInPath(emu: Emulator, basename: string): PathSearchResult {
-  const pathEnv = emu.envVars.get('PATH') ?? '';
-  if (!pathEnv) return undefined;
-  const fs = emu.fs;
-  const dirs = pathEnv.split(';');
-  for (const dir of dirs) {
-    if (!dir) continue;
-    const sep = dir.endsWith('\\') ? '' : '\\';
-    const fullPath = dir + sep + basename;
-    const fileInfo = fs.findFile(fullPath, emu.additionalFiles);
-    if (!fileInfo) continue;
-    // Try to get data synchronously
-    if (fileInfo.source === 'additional') {
-      const data = emu.additionalFiles.get(fileInfo.name);
-      if (data) {
-        console.log(`[LoadLibrary] Found "${basename}" in PATH dir ${dir}`);
-        return data;
-      }
-    } else if (fileInfo.source === 'external') {
-      const ext = fs.externalFiles.get(fullPath.toUpperCase());
-      if (ext) {
-        console.log(`[LoadLibrary] Found "${basename}" in PATH dir ${dir}`);
-        return ext.data.buffer.slice(ext.data.byteOffset, ext.data.byteOffset + ext.data.byteLength) as ArrayBuffer;
-      }
-    } else if (fileInfo.source === 'virtual') {
-      // Check in-memory cache first
-      const dfm = fs as { virtualFileCache?: Map<string, ArrayBuffer> };
-      if (dfm.virtualFileCache) {
-        const cached = dfm.virtualFileCache.get(fileInfo.name.toUpperCase());
-        if (cached) {
-          console.log(`[LoadLibrary] Found "${basename}" in PATH dir ${dir} (cached)`);
-          return cached;
-        }
-      }
-      // Not cached — return pending so caller can fetch async from IndexedDB
-      console.log(`[LoadLibrary] Found "${basename}" in PATH dir ${dir} (async fetch needed)`);
-      return { pending: true, fileInfo, fullPath, dir };
-    }
+function findDllFile(emu: Emulator, basename: string, folder: string): { file: FileInfo; folder: string } | undefined {
+  for (const dir of searchFolders(emu, folder)) {
+    const file = emu.fs.findFile(emu.fs.resolvePath(dir + basename), emu.additionalFiles);
+    if (file && file.source !== 'system') return { file, folder: dir };
   }
   return undefined;
+}
+
+/** Bring a DLL and those it depends on into memory, where the loader finds them */
+async function fetchDll(emu: Emulator, basename: string, folder: string): Promise<ArrayBuffer | null> {
+  const found = findDllFile(emu, basename, folder);
+  if (!found) return null;
+  const data = await emu.fs.fetchFileData(found.file, emu.additionalFiles, found.folder + basename);
+  if (!data) return null;
+  emu.additionalFiles.set(found.file.name, data);
+  for (const name of scanImportDLLs(data)) {
+    const wanted = name.toLowerCase();
+    if (emu.loadedModules.has(wanted) || hasRegisteredApis(emu, wanted) || isInMemory(emu, wanted)) continue;
+    await fetchDll(emu, wanted, folder);
+  }
+  return data;
+}
+
+function isInMemory(emu: Emulator, basename: string): boolean {
+  return [...emu.additionalFiles.keys()].some(name => name.replace(/.*[/\\]/, '').toLowerCase() === basename);
 }
 
 /** Make the DllMain calls of a library just loaded; the last one returns from LoadLibrary with its base */
@@ -85,22 +65,22 @@ function loadDll(emu: Emulator, rawName: string): number | undefined {
   const loaded = emu._kernelLoadLibrary!(rawName);
   if (loaded) return startLibrary(emu, loaded);
 
-  const found = findDllInPath(emu, basename);
-  if (found && 'pending' in found) {
+  const folder = rawName.includes('\\') || rawName.includes('/') ? emu.fs.resolvePath(rawName).replace(/[^\\]*$/, '') : '';
+  if (findDllFile(emu, basename, folder)) {
     let data: ArrayBuffer | null = null;
     const resume = emu.parkThen(() => startLibrary(emu, data && emu._kernelLoadLibrary!(rawName, data)), emu._currentThunkStackBytes);
     if (!resume) return 0;
-    emu.fs.fetchFileData(found.fileInfo, emu.additionalFiles, found.fullPath).then(bytes => { data = bytes; resume(); });
+    fetchDll(emu, basename, folder).then(bytes => { data = bytes; resume(); });
     return undefined;
   }
-  if (found) return startLibrary(emu, emu._kernelLoadLibrary!(rawName, found));
 
   // System DLLs implemented by the emulator have no image of their own
   if (hasRegisteredApis(emu, basename)) return emu.pe.imageBase;
   if (!emu.missingDlls.includes(basename)) {
     emu.missingDlls.push(basename);
     console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
-    emu.onMissingDll?.(basename);
+    // A program that looks in a certain folder tries whether there is a part of its own that may be missing
+    if (!folder) emu.onMissingDll?.(basename);
   }
   return 0;
 }

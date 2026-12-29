@@ -1,6 +1,8 @@
 import type { Emulator } from '../emulator';
 import { registerShlwapiPath } from './shlwapi-path';
 
+const ERROR_FILE_NOT_FOUND = 2;
+
 export function registerShlwapi(emu: Emulator): void {
   const shlwapi = emu.registerDll('SHLWAPI.DLL');
 
@@ -111,6 +113,11 @@ export function registerShlwapi(emu: Emulator): void {
   });
 
   registerShlwapiPath(emu);
+
+  const deleteTree = (hKey: number, path: string): number =>
+    (emu.registryStore?.deleteTree(hKey, path) ? 0 : ERROR_FILE_NOT_FOUND);
+  shlwapi.register('SHDeleteKeyA', 2, () => deleteTree(emu.readArg(0), emu.memory.readCString(emu.readArg(1))));
+  shlwapi.register('SHDeleteKeyW', 2, () => deleteTree(emu.readArg(0), emu.memory.readUTF16String(emu.readArg(1))));
 
   // PathAppendW(pszPath, pszMore) — 2 args
   shlwapi.register('PathAppendW', 2, () => {

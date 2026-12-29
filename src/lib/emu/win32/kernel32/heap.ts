@@ -129,18 +129,25 @@ export function registerHeap(emu: Emulator): void {
     return 0;
   });
 
+  // Memory of the emulated PC, a third of it in use
+  const MB = 1024 * 1024;
+  const MEMORY_LOAD = 33, TOTAL_PHYSICAL = 1024 * MB, FREE_PHYSICAL = 683 * MB, TOTAL_PAGE_FILE = 2047 * MB, FREE_PAGE_FILE = 1706 * MB;
+  const TOTAL_VIRTUAL = 0x7FFE0000, FREE_VIRTUAL = 0x7FF00000;
+  const MEMORY_AMOUNTS = [TOTAL_PHYSICAL, FREE_PHYSICAL, TOTAL_PAGE_FILE, FREE_PAGE_FILE, TOTAL_VIRTUAL, FREE_VIRTUAL];
+  const SIZEOF_MEMORYSTATUS = 32, SIZEOF_MEMORYSTATUSEX = 64;
+
   kernel32.register('GlobalMemoryStatus', 1, () => {
     const ptr = emu.readArg(0);
-    if (ptr) {
-      emu.memory.writeU32(ptr + 0, 32);          // dwLength
-      emu.memory.writeU32(ptr + 4, 50);           // dwMemoryLoad (50%)
-      emu.memory.writeU32(ptr + 8, 64 * 1024 * 1024);  // dwTotalPhys
-      emu.memory.writeU32(ptr + 12, 32 * 1024 * 1024); // dwAvailPhys
-      emu.memory.writeU32(ptr + 16, 128 * 1024 * 1024);// dwTotalPageFile
-      emu.memory.writeU32(ptr + 20, 64 * 1024 * 1024); // dwAvailPageFile
-      emu.memory.writeU32(ptr + 24, 0x7FFFFFFF);       // dwTotalVirtual
-      emu.memory.writeU32(ptr + 28, 0x7FFF0000);       // dwAvailVirtual
-    }
+    if (ptr) [SIZEOF_MEMORYSTATUS, MEMORY_LOAD, ...MEMORY_AMOUNTS].forEach((value, i) => emu.memory.writeU32(ptr + i * 4, value));
     return 0;
+  });
+
+  kernel32.register('GlobalMemoryStatusEx', 1, () => {
+    const ptr = emu.readArg(0);
+    if (!ptr || emu.memory.readU32(ptr) !== SIZEOF_MEMORYSTATUSEX) return 0;
+    emu.memory.writeU32(ptr + 4, MEMORY_LOAD);
+    // The amounts have 64 bits; the last one is the extended memory, always 0
+    [...MEMORY_AMOUNTS, 0].forEach((value, i) => { emu.memory.writeU32(ptr + 8 + i * 8, value); emu.memory.writeU32(ptr + 12 + i * 8, 0); });
+    return 1;
   });
 }

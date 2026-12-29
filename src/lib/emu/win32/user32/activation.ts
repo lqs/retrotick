@@ -23,9 +23,19 @@ export function activateWindow(emu: Emulator, hwnd: number): number {
   return prev;
 }
 
+/** Text fields are typed into through the browser, so its focus goes along */
+function focusField(emu: Emulator, hwnd: number): void {
+  const active = typeof document === 'undefined' ? null : document.activeElement;
+  const field = emu.handles.get<WindowInfo>(hwnd)?.domInput;
+  if (field) {
+    if (field !== active) field.focus();
+  } else if (active && active === emu.handles.get<WindowInfo>(emu.focusedWindow)?.domInput) (active as HTMLElement).blur();
+}
+
 /** Move the keyboard focus; returns the window that had it */
 export function setFocus(emu: Emulator, hwnd: number): number {
   const prev = emu.focusedWindow;
+  focusField(emu, hwnd);
   if (hwnd === prev) return prev;
   const top = hwnd ? topLevelOf(emu, hwnd) : null;
   if (top?.visible && top.hwnd !== emu.activeWindow) activateWindow(emu, top.hwnd);

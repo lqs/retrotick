@@ -1,3 +1,4 @@
+import { releaseFrameDC } from '../../frame-dc';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { getClientSize, getNonClientMetrics } from '../../win32/user32/_helpers';
@@ -129,7 +130,7 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
   // ───────────────────────────────────────────────────────────────────────────
   user.register('ReleaseDC', 4, () => {
     const [_hWnd, hDC] = emu.readPascalArgs16([2, 2]);
-    emu.releaseChildDC(hDC);
+    if (!releaseFrameDC(emu, hDC)) emu.releaseChildDC(hDC);
     return 1;
   }, 68);
 

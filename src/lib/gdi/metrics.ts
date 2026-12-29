@@ -1,7 +1,7 @@
 // Text measurement helpers. All callers — HLP layout, x86 GDI text APIs,
 // DDraw text overlays — should go through these so the font selected on
 // the context matches what we actually measured against.
-import { fontPixelSize, toCSSFont, type GdiFont } from './font';
+import { fontPixelSize, knownCell, toCSSFont, type GdiFont } from './font';
 
 export interface TextMetrics {
   /** Cell height — matches Win32 TEXTMETRIC.tmHeight. */
@@ -38,19 +38,22 @@ export function measureTextWidth(ctx: GdiCtx, font: GdiFont, text: string): numb
   return Math.ceil(ctx.measureText(text).width);
 }
 
+/** Ascent of a line of this height; without metrics of the font, what is usual for those of Windows */
+export function lineAscent(font: GdiFont, height: number): number { return knownCell(font)?.ascent ?? Math.round(height * 0.8); }
+
 /** Synthesize a GDI-style TEXTMETRIC. We don't have access to real font
  *  metrics from canvas (`actualBoundingBoxAscent` reflects the measured
  *  glyphs, not the font), so we derive ascent/descent from cell height
  *  using ratios that GDI uses for typical Windows fonts. */
 export function getTextMetrics(ctx: GdiCtx, font: GdiFont): TextMetrics {
-  const height = fontPixelSize(font);
+  const known = knownCell(font), height = known?.height ?? fontPixelSize(font);
   applyFont(ctx, font);
   // Sample width across letters; matches GDI's reported tmAveCharWidth.
   const sample = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
   const sampleW = ctx.measureText(sample).width;
   const aveCharWidth = Math.max(1, Math.round(sampleW / sample.length));
   const maxCharWidth = Math.max(aveCharWidth, Math.ceil(ctx.measureText('W').width));
-  const ascent = Math.round(height * 0.8);
+  const ascent = lineAscent(font, height);
   const descent = height - ascent;
   return {
     height, ascent, descent,

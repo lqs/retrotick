@@ -1,3 +1,4 @@
+import { cursorParent, setClassCursor } from './cursor';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
 import { setFocus } from './activation';
@@ -42,7 +43,7 @@ export function registerWndProc(emu: Emulator): void {
   // Expose for use by other modules (e.g. comdlg32 FindTextW)
   emu.registerWindowMessage = registerMessage;
 
-  const defWindowProc = (wide: boolean): number => {
+  const defWindowProc = (wide: boolean): number | undefined => {
     const hwnd = emu.readArg(0);
     const message = emu.readArg(1);
     const wParam = emu.readArg(2);
@@ -139,8 +140,12 @@ export function registerWndProc(emu: Emulator): void {
         if (hdc) emu.endPaint(hwnd, hdc);
         return 0;
       }
-      case WM_SETCURSOR:
-        return 1;
+      case WM_SETCURSOR: {
+        const parent = cursorParent(emu, hwnd);
+        if (!parent) return setClassCursor(emu, wParam, lParam);
+        return emu.tailCallWndProc(parent.wndProc, parent.hwnd, message, wParam, lParam,
+          handled => (handled ? 1 : setClassCursor(emu, wParam, lParam)));
+      }
       case WM_SETTEXT:
       case WM_GETTEXT:
       case WM_GETTEXTLENGTH:

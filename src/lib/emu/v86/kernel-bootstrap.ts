@@ -70,6 +70,10 @@ import { registerVdmdbg } from '../win32/vdmdbg';
 import { registerWinsta } from '../win32/winsta';
 import { registerUtildll } from '../win32/utildll';
 import { registerNetapi32 } from '../win32/netapi32';
+import { registerRpcrt4 } from '../win32/rpcrt4';
+import { registerWininet } from '../win32/wininet';
+import { registerAvifil32 } from '../win32/avifil32';
+import { registerD3d9 } from '../win32/d3d9';
 
 export interface KernelBootOptions {
     wasmBytes?: ArrayBuffer | Uint8Array;
@@ -99,7 +103,8 @@ function registerAllDlls(emu: Emulator): void {
     registerDinput(emu); registerDplayx(emu); registerMsvfw32(emu);
     registerIphlpapi(emu); registerSecur32(emu); registerSetupapi(emu); registerMpr(emu);
     registerImm32(emu); registerMsimg32(emu); registerVdmdbg(emu); registerWinsta(emu);
-    registerUtildll(emu); registerNetapi32(emu);
+    registerUtildll(emu); registerNetapi32(emu); registerRpcrt4(emu); registerWininet(emu);
+    registerAvifil32(emu); registerD3d9(emu);
 }
 
 /** Set up TEB at the real 0x7FFDE000 and PEB at 0x7FFDF000 (mapped lazily on

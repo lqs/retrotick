@@ -17,6 +17,9 @@ import { emuCompleteThunk } from '../../emu-exec';
 import { drawWithRop2, rectBounds, rop3ToRop2, R2_COPYPEN, R2_NOT } from '../../gdi-rop2';
 import { stretchBlt } from '../../stretch';
 
+/** Colors of a one-bit bitmap */
+const MONO_COLORS = [0x000000, 0xFFFFFF];
+
 export function registerBitmap(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
 
@@ -54,6 +57,13 @@ export function registerBitmap(emu: Emulator): void {
     const ctx = canvas.getContext('2d')!;
     disableSmoothing(ctx);
     const monochrome = (nPlanes === 1 && nBitCount === 1);
+    const bits = emu.readArg(4);
+    if (bits && nPlanes === 1 && (monochrome || nBitCount >= 16)) {
+      const stride = Math.ceil(width * nBitCount / 16) * 2, raw = emu.memory.slice(bits, stride * height);
+      const image = ctx.createImageData(width, height);
+      for (let y = 0; y < height; y++) decodeDibRow(raw, y * stride, 0, width, nBitCount, undefined, MONO_COLORS, image.data, y * width * 4);
+      ctx.putImageData(image, 0, 0);
+    }
     return emu.handles.alloc('bitmap', { width, height, canvas, ctx, monochrome });
   });
 

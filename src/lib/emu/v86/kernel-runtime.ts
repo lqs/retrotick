@@ -19,6 +19,7 @@ import {
 } from './kconst';
 import { accessViolation, toWin32Exception, type Win32Exception } from './faults';
 import type { V86Instance, V86Cpu } from './types';
+import { useFastViews } from './fast-views';
 import { KernelMemory, type KernelMemHost } from './kernel-adapters';
 import { Thread } from '../thread';
 
@@ -117,7 +118,6 @@ export class KernelRuntime implements KernelMemHost {
     private pendingLaunch: KProc | null = null;
     private memEnd = 0;
 
-    private _inHlt!: Uint8Array;
     private _mainLoop!: () => void;
     private _parked = false;        // CPU parked on HALT block, no process running
     private _accountedUntil = nowMs();
@@ -164,7 +164,7 @@ export class KernelRuntime implements KernelMemHost {
         });
         await new Promise<void>((resolve) => this.emu.add_listener('emulator-loaded', () => resolve()));
         this.cpu = this.emu.v86.cpu;
-        this._inHlt = (this.cpu as unknown as { in_hlt: Uint8Array }).in_hlt;
+        useFastViews(this.cpu);
         this._mainLoop = (this.cpu as unknown as { main_loop: () => void }).main_loop;
 
         // The kernel uses one interrupt of its own to take the CPU from a running thread
@@ -413,7 +413,6 @@ export class KernelRuntime implements KernelMemHost {
             // EIP/ESP/regs to divert control flow rather than RET normally.
             const gEip = cpu.instruction_pointer[0] >>> 0;
             const gEsp = cpu.reg32[4] >>> 0;
-            const gReg = [cpu.reg32[0], cpu.reg32[1], cpu.reg32[2], cpu.reg32[3], cpu.reg32[5], cpu.reg32[6], cpu.reg32[7]];
             // Restore ring0 context so api_entry's popal/iret run on the kernel frame.
             cpu.reg32[4] = r0esp | 0;
             cpu.instruction_pointer[0] = ring0EIP | 0;
@@ -430,13 +429,14 @@ export class KernelRuntime implements KernelMemHost {
             const as = this.currentAS;
             as.writeU32(r0esp + 32, gEip);   // return EIP
             as.writeU32(r0esp + 44, gEsp);   // user ESP
-            as.writeU32(r0esp + 28, gReg[0]); // EAX
-            as.writeU32(r0esp + 24, gReg[1]); // ECX
-            as.writeU32(r0esp + 20, gReg[2]); // EDX
-            as.writeU32(r0esp + 16, gReg[3]); // EBX
-            as.writeU32(r0esp + 8,  gReg[4]); // EBP
-            as.writeU32(r0esp + 4,  gReg[5]); // ESI
-            as.writeU32(r0esp + 0,  gReg[6]); // EDI
+            const [eax, ecx, edx, ebx, , ebp, esi, edi] = cpu.reg32; // ESP is the ring0 one again
+            as.writeU32(r0esp + 28, eax);
+            as.writeU32(r0esp + 24, ecx);
+            as.writeU32(r0esp + 20, edx);
+            as.writeU32(r0esp + 16, ebx);
+            as.writeU32(r0esp + 8, ebp);
+            as.writeU32(r0esp + 4, esi);
+            as.writeU32(r0esp + 0, edi);
             if (parking) this.blockCurrent();
         });
 
@@ -944,7 +944,7 @@ export class KernelRuntime implements KernelMemHost {
             }
         }
         proc.state = 'running';
-        this._inHlt[0] = 0;
+        this.cpu.in_hlt[0] = 0;
         if (kick) {
             const stopIdle = (this.emu as unknown as { v86?: { cpu?: { stop_idling?: () => void } } }).v86?.cpu?.stop_idling;
             if (stopIdle) stopIdle();
@@ -1144,7 +1144,7 @@ export class KernelRuntime implements KernelMemHost {
         let iters = 0, timedOut = false;
         while (this._cbDepth > targetDepth && iters < maxIterations) {
             if (this._stopRequested || terminatedInside()) break; // wndproc exited the process
-            this._inHlt[0] = 0;
+            this.cpu.in_hlt[0] = 0;
             this._mainLoop();
             iters++;
             // Check the wall clock EVERY iteration. A busy message-pump loop (e.g.
@@ -1156,7 +1156,7 @@ export class KernelRuntime implements KernelMemHost {
             if (nowMs() - startMs > CB_BUDGET_MS) { timedOut = true; break; }
         }
         this._cbBusy = prevCbBusy;
-        this._inHlt[0] = 0;
+        this.cpu.in_hlt[0] = 0;
         proc.thread.wndProcDepth--;
         if (this._cbDepth > targetDepth) {
             // The callback didn't return normally. Two cases:
@@ -1225,7 +1225,7 @@ export class KernelRuntime implements KernelMemHost {
      *  than running off into garbage (used on ExitProcess / fatal fault). */
     private haltCpu(): void {
         this.cpu.instruction_pointer[0] = HALT_VA;
-        this._inHlt[0] = 1;
+        this.cpu.in_hlt[0] = 1;
     }
 
     /** Flag the running process for termination (ExitProcess). The dispatcher

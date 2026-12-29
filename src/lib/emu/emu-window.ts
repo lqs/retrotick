@@ -441,15 +441,20 @@ export function syncDCToCanvas(emu: Emulator, hdc: number): void {
 export function syncDibToCanvas(emu: Emulator, dc: DCInfo): void {
   const bmp = dc.selectedBitmap ? emu.handles.get<BitmapInfo>(dc.selectedBitmap) : null;
   if (!bmp?.dibBitsPtr || !bmp.dibBpp) return;
-  const w = bmp.width, h = bmp.height, bpp = bmp.dibBpp;
-  if (dc.canvas.width !== w || dc.canvas.height !== h) return;
-  const stride = strideOf(w, bpp);
+  if (dc.canvas.width !== bmp.width || dc.canvas.height !== bmp.height) return;
+  dc.ctx.putImageData(dibSectionPixels(emu, bmp)!, 0, 0);
+}
+
+/** The pixels a DIB section has in guest memory; null for other bitmaps */
+export function dibSectionPixels(emu: Emulator, bmp: BitmapInfo): ImageData | null {
+  if (!bmp.dibBitsPtr || !bmp.dibBpp) return null;
+  const w = bmp.width, h = bmp.height, bpp = bmp.dibBpp, stride = strideOf(w, bpp);
   const raw = emu.memory.slice(bmp.dibBitsPtr, stride * h);
-  const img = dc.ctx.createImageData(w, h);
+  const img = bmp.ctx.createImageData(w, h);
   for (let y = 0; y < h; y++) {
     decodeDibRow(raw, (bmp.dibTopDown ? y : h - 1 - y) * stride, 0, w, bpp, bmp.dibMasks, bmp.dibColorTable ?? [], img.data, y * w * 4);
   }
-  dc.ctx.putImageData(img, 0, 0);
+  return img;
 }
 
 /** Encode the DC's working canvas back into the DIB section's guest buffer. */
@@ -790,118 +795,6 @@ export function loadBitmapResourceByName(emu: Emulator, name: string): number {
     return hBitmap;
   } catch (e: unknown) {
     console.warn(`Failed to load bitmap resource "${name}": ${e instanceof Error ? e.message : String(e)}`);
-    return 0;
-  }
-}
-
-export function loadCursorResourceByName(emu: Emulator, name: string): number {
-  if (!emu.peInfo.resources) return 0;
-
-  const nameUpper = name.toUpperCase();
-
-  // Check cache
-  const cacheKey = `cur:${nameUpper}`;
-  const cached = emu.bitmapNameCache?.get(cacheKey);
-  if (cached && emu.handles.get(cached)) return cached;
-
-  // Find GROUP_CURSOR (type 12) by name
-  const groupType = emu.peInfo.resources.find(r => r.typeId === 12);
-  if (!groupType) return 0;
-  const groupEntry = groupType.entries.find(e => e.name && e.name.toUpperCase() === nameUpper);
-  if (!groupEntry || groupEntry.languages.length === 0) return 0;
-
-  // Build cursor data map (RT_CURSOR = type 1)
-  const cursorType = emu.peInfo.resources.find(r => r.typeId === 1);
-  const cursorDataMap = new Map<number, { fileOffset: number; dataSize: number }>();
-  if (cursorType) {
-    for (const entry of cursorType.entries) {
-      for (const lang of entry.languages) {
-        try {
-          const fileOffset = rvaToFileOffset(lang.dataRva, emu.peInfo.sections);
-          cursorDataMap.set(entry.id!, { fileOffset, dataSize: lang.dataSize });
-        } catch { /* skip */ }
-      }
-    }
-  }
-
-  const lang = groupEntry.languages[0];
-  try {
-    const fileOffset = rvaToFileOffset(lang.dataRva, emu.peInfo.sections);
-    const dv = new DataView(emu.arrayBuffer, fileOffset, lang.dataSize);
-    const idCount = dv.getUint16(4, true);
-
-    // Parse group cursor entries
-    const entries: { wWidth: number; wHeight: number; wPlanes: number; wBitCount: number; dwBytesInRes: number; nID: number }[] = [];
-    for (let i = 0; i < idCount; i++) {
-      const off = 6 + i * 14;
-      entries.push({
-        wWidth: dv.getUint16(off, true), wHeight: dv.getUint16(off + 2, true),
-        wPlanes: dv.getUint16(off + 4, true), wBitCount: dv.getUint16(off + 6, true),
-        dwBytesInRes: dv.getUint32(off + 8, true), nID: dv.getUint16(off + 12, true),
-      });
-    }
-
-    // Build .CUR file
-    const headerSize = 6 + idCount * 16;
-    let totalDataSize = 0;
-    const chunks: ({ fileOffset: number; dataSize: number } | null)[] = [];
-    for (const e of entries) {
-      const chunk = cursorDataMap.get(e.nID);
-      chunks.push(chunk || null);
-      if (chunk) totalDataSize += chunk.dataSize - 4;
-    }
-
-    const cur = new ArrayBuffer(headerSize + totalDataSize);
-    const curDv = new DataView(cur);
-    const curBytes = new Uint8Array(cur);
-    curDv.setUint16(0, 0, true);
-    curDv.setUint16(2, 2, true); // type = cursor
-    curDv.setUint16(4, idCount, true);
-
-    let hotspotX = 0, hotspotY = 0;
-    let dataOff = headerSize;
-    for (let i = 0; i < idCount; i++) {
-      const entryOff = 6 + i * 16;
-      const chunk = chunks[i];
-      const ce = entries[i];
-      let dibSize = 0;
-
-      if (chunk) {
-        const localDv = new DataView(emu.arrayBuffer, chunk.fileOffset, chunk.dataSize);
-        hotspotX = localDv.getUint16(0, true);
-        hotspotY = localDv.getUint16(2, true);
-        dibSize = chunk.dataSize - 4;
-      }
-
-      const width = ce.wWidth;
-      const height = ce.wHeight / 2;
-      curBytes[entryOff] = width >= 256 ? 0 : width;
-      curBytes[entryOff + 1] = height >= 256 ? 0 : height;
-      curBytes[entryOff + 2] = 0;
-      curBytes[entryOff + 3] = 0;
-      curDv.setUint16(entryOff + 4, hotspotX, true);
-      curDv.setUint16(entryOff + 6, hotspotY, true);
-      curDv.setUint32(entryOff + 8, dibSize, true);
-      curDv.setUint32(entryOff + 12, dataOff, true);
-
-      if (chunk) {
-        curBytes.set(new Uint8Array(emu.arrayBuffer, chunk.fileOffset + 4, dibSize), dataOff);
-        dataOff += dibSize;
-      }
-    }
-
-    // Convert to data URL for CSS cursor
-    const blob = new Blob([cur], { type: 'image/x-icon' });
-    const url = URL.createObjectURL(blob);
-    const css = `url(${url}) ${hotspotX} ${hotspotY}, auto`;
-
-    const handle = emu.handles.alloc('cursor', { css });
-    if (!emu.bitmapNameCache) emu.bitmapNameCache = new Map();
-    emu.bitmapNameCache.set(cacheKey, handle);
-    console.log(`[PE] Loaded cursor resource "${name}": hotspot=(${hotspotX},${hotspotY})`);
-    return handle;
-  } catch (e: unknown) {
-    console.warn(`Failed to load cursor resource "${name}": ${e instanceof Error ? e.message : String(e)}`);
     return 0;
   }
 }

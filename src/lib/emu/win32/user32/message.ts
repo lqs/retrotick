@@ -3,6 +3,7 @@ import type { Emulator, WinMsg } from '../../emulator';
 import type { WindowInfo, TreeViewItem, ListViewColumn, ListViewItem } from './types';
 import { builtinDialogCode } from './dialog-code';
 import { writeMsgStruct, getClientSize, selectComboItem } from './_helpers';
+import { WM_SETCURSOR } from '../types';
 import { encodeMBCS } from '../../memory';
 import { emuCompleteThunk } from '../../emu-exec';
 import { getNextCascadePos } from '../../emulator';
@@ -14,12 +15,15 @@ import {
   TBM_GETPOS, TBM_GETRANGEMIN, TBM_GETRANGEMAX,
   TBM_SETPOS, TBM_SETRANGE, TBM_SETRANGEMIN, TBM_SETRANGEMAX,
   WM_GETDLGCODE } from '../types';
+import { choosesCursor, setClassCursor, setCursorParam } from './cursor';
 import { runMessageHooks } from './hooks';
 import { translateMessage } from './translate-message';
 import { prepareCreateStruct, sendNcCalcSize } from './create-messages';
 
 /** How often PeekMessage finds nothing in a frame before it waits for the next one */
 const MAX_IDLE_PEEKS = 64;
+/** Pause of a program that polls without drawing; it may be watching the clock, so not a whole frame */
+const IDLE_PEEK_MS = 2;
 
 export function registerMessage(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -173,13 +177,14 @@ export function registerMessage(emu: Emulator): void {
       idlePeeks = 0;
       return 0;
     }
-    // Programs may look for messages many times before they draw; only one that
-    // has drawn, or that has nothing else to do, waits for the next frame.
+    // Programs may look for messages many times before they draw; one that
+    // has drawn waits for the next frame, one that has nothing to do for a moment.
     if (!emu.screenDirty && idlePeeks < MAX_IDLE_PEEKS) {
       idlePeeks++;
       return 0;
     }
     if (emu.wndProcDepth === 0) {
+      const drawn = emu.screenDirty;
       emu.screenDirty = false;
       idlePeeks = 0;
       const stackBytes = emu._currentThunkStackBytes;
@@ -194,9 +199,11 @@ export function registerMessage(emu: Emulator): void {
         }
       });
       emu._onMessageAvailable = resumeWith0;
-      requestAnimationFrame(() => {
+      const goOn = () => {
         if ((waitThread ? waitThread._onMessageAvailable : emu._onMessageAvailable) === resumeWith0) resumeWith0();
-      });
+      };
+      if (drawn) requestAnimationFrame(goOn);
+      else setTimeout(goOn, IDLE_PEEK_MS);
       return undefined;
     }
     return 0;
@@ -313,7 +320,7 @@ export function registerMessage(emu: Emulator): void {
     return translateMessage(emu, hwnd, message, wParam, lParam);
   });
 
-  const dispatchMessage = (msg: WinMsg, after: (ret: number) => number | undefined = ret => ret): number | undefined => {
+  const dispatchMessage = (msg: WinMsg, after: (ret: number) => number | undefined = ret => ret, chooseCursor = true): number | undefined => {
     const { hwnd, message, wParam, lParam } = msg;
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return after(0);
@@ -341,6 +348,12 @@ export function registerMessage(emu: Emulator): void {
     // Track whether endPaint was called during WM_PAINT
     const trackPaint = message === WM_PAINT && hwnd === emu.mainWindow;
     if (trackPaint) emu._dispatchPaintUsedBeginPaint = false;
+
+    if (chooseCursor && choosesCursor(emu, message)) {
+      const param = setCursorParam(message);
+      if (wnd.wndProc) return emu.tailCallWndProc(wnd.wndProc, hwnd, WM_SETCURSOR, hwnd, param, () => dispatchMessage(msg, after, false));
+      setClassCursor(emu, hwnd, param);
+    }
 
     // For built-in controls (wndProc=0), handle the message internally
     if (!wnd.wndProc) return after(handleBuiltinMessage(hwnd, message, wParam, lParam) ?? 0);
@@ -673,6 +686,10 @@ export function registerMessage(emu: Emulator): void {
       const text = wnd.title || '';
 
       if (message === EM_GETSEL) {
+        if (wnd.domInput && wnd.domInput === document.activeElement) {
+          wnd.editSelStart = wnd.domInput.selectionStart ?? 0;
+          wnd.editSelEnd = wnd.domInput.selectionEnd ?? 0;
+        }
         const start = wnd.editSelStart ?? text.length;
         const end = wnd.editSelEnd ?? text.length;
         if (wParam) emu.memory.writeU32(wParam, start);

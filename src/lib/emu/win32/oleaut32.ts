@@ -84,6 +84,12 @@ export function registerOleaut32(emu: Emulator): void {
     return 0;
   });
 
+  oleaut32.register('SetErrorInfo', 2, () => 0); // S_OK
+  oleaut32.register('CreateErrorInfo', 1, () => {
+    if (emu.readArg(0)) emu.memory.writeU32(emu.readArg(0), 0);
+    return 0x80004001; // E_NOTIMPL
+  });
+
   // GetErrorInfo(dwReserved, pperrinfo) → HRESULT
   oleaut32.register('GetErrorInfo', 2, () => {
     const pperrinfo = emu.readArg(1);

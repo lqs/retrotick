@@ -69,60 +69,6 @@ export function registerResource(emu: Emulator): void {
     return emu.loadBitmapResource(resourceId);
   });
 
-  user32.register('LoadIconA', 2, () => {
-    const _hInstance = emu.readArg(0);
-    const _namePtr = emu.readArg(1);
-    // Return a pseudo icon handle
-    return emu.handles.alloc('icon', {});
-  });
-
-  user32.register('LoadIconW', 2, () => {
-    return emu.handles.alloc('icon', {});
-  });
-
-  // IDC_ constants → CSS cursor names
-  const idcToCss: Record<number, string> = {
-    32512: 'default',     // IDC_ARROW
-    32513: 'text',        // IDC_IBEAM
-    32514: 'wait',        // IDC_WAIT
-    32515: 'crosshair',   // IDC_CROSS
-    32516: 'n-resize',    // IDC_UPARROW
-    32642: 'nwse-resize',  // IDC_SIZENWSE
-    32643: 'nesw-resize',  // IDC_SIZENESW
-    32644: 'ew-resize',   // IDC_SIZEWE
-    32645: 'ns-resize',   // IDC_SIZENS
-    32646: 'move',        // IDC_SIZEALL
-    32648: 'not-allowed', // IDC_NO
-    32649: 'pointer',     // IDC_HAND
-    32650: 'progress',    // IDC_APPSTARTING
-    32651: 'help',        // IDC_HELP
-  };
-
-  function loadCursorImpl(hInstance: number, nameOrId: number): number {
-    let css = 'default';
-    if (hInstance === 0 && nameOrId < 0x10000) {
-      css = idcToCss[nameOrId] || 'default';
-    }
-    return emu.handles.alloc('cursor', { css });
-  }
-
-  user32.register('LoadCursorA', 2, () => {
-    const hInstance = emu.readArg(0);
-    const namePtr = emu.readArg(1);
-    return loadCursorImpl(hInstance, namePtr);
-  });
-
-  user32.register('LoadCursorW', 2, () => {
-    const hInstance = emu.readArg(0);
-    const namePtr = emu.readArg(1);
-    if (hInstance !== 0 && namePtr >= 0x10000) {
-      const name = emu.memory.readUTF16String(namePtr);
-      const result = emu.loadCursorResourceByName(name);
-      if (result) return result;
-    }
-    return loadCursorImpl(hInstance, namePtr);
-  });
-
   user32.register('LoadStringA', 4, () => { // (instance, id, buffer, size)
     const text = loadString(emu, emu.readArg(0), emu.readArg(1));
     const buffer = emu.readArg(2), size = emu.readArg(3);

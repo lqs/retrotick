@@ -22,7 +22,7 @@ import { DosAudio } from './dos/audio';
 import { createDosMouseState } from './dos/mouse';
 import type { FileManager } from './file-manager';
 import { renderChildControls as _renderChildControls, notifyControlOverlays as _notifyControlOverlays } from './emu-render';
-import { getDC as _getDC, getWindowDC as _getWindowDC, promoteToMainWindow as _promoteToMainWindow, setupCanvasSize as _setupCanvasSize, beginPaint as _beginPaint, endPaint as _endPaint, syncDCToCanvas as _syncDCToCanvas, releaseChildDC as _releaseChildDC, dispatchToSehHandler as _dispatchToSehHandler, getBrush as _getBrush, getPen as _getPen, loadBitmapResource as _loadBitmapResource, loadBitmapResourceFromModule as _loadBitmapResourceFromModule, loadBitmapResourceByName as _loadBitmapResourceByName, loadCursorResourceByName as _loadCursorResourceByName, loadStringResource as _loadStringResource, loadIconResource as _loadIconResource } from './emu-window';
+import { getDC as _getDC, getWindowDC as _getWindowDC, promoteToMainWindow as _promoteToMainWindow, setupCanvasSize as _setupCanvasSize, beginPaint as _beginPaint, endPaint as _endPaint, syncDCToCanvas as _syncDCToCanvas, releaseChildDC as _releaseChildDC, dispatchToSehHandler as _dispatchToSehHandler, getBrush as _getBrush, getPen as _getPen, loadBitmapResource as _loadBitmapResource, loadBitmapResourceFromModule as _loadBitmapResourceFromModule, loadBitmapResourceByName as _loadBitmapResourceByName, loadStringResource as _loadStringResource, loadIconResource as _loadIconResource } from './emu-window';
 import { emuLoad, emuFindResourceEntry } from './emu-load';
 import { raiseSehException as _raiseSehException } from './win32/kernel32/process';
 import { allocNeHeap } from './ne-heap';
@@ -830,6 +830,8 @@ export class Emulator {
   /** Top-level windows other than the main one, bottom to top */
   onPopupsChanged?: (popups: PopupWindow[]) => void;
   onMenuChanged?: () => void;
+  /** The program has drawn on the frame of its main window */
+  onFramePaint?: () => void;
   onCrash?: (eip: string, description: string) => void;
   onExit?: () => void;
   onReboot?: () => void;
@@ -1013,7 +1015,7 @@ export class Emulator {
   constructor() {
     this.memory = new Memory();
     // Pre-allocate a default IDC_ARROW cursor so currentCursor is never 0
-    this.currentCursor = this.handles.alloc('cursor', { css: 'default' });
+    this.currentCursor = this.handles.alloc('cursor', {});
   }
 
   initConsoleBuffer(): void {
@@ -1160,9 +1162,7 @@ export class Emulator {
     const newAddr = this.allocHeap(newSize);
     if (oldSize > 0) {
       const copyLen = Math.min(oldSize, newSize);
-      for (let i = 0; i < copyLen; i++) {
-        this.memory.writeU8(newAddr + i, this.memory.readU8(oldAddr + i));
-      }
+      this.memory.copyFrom(newAddr, this.memory.slice(oldAddr, copyLen));
     }
     return newAddr;
   }
@@ -1455,7 +1455,6 @@ export class Emulator {
   loadBitmapResource(resourceId: number): number { return _loadBitmapResource(this, resourceId); }
   loadBitmapResourceFromModule(hInstance: number, resourceId: number): number { return _loadBitmapResourceFromModule(this, hInstance, resourceId); }
   loadBitmapResourceByName(name: string): number { return _loadBitmapResourceByName(this, name); }
-  loadCursorResourceByName(name: string): number { return _loadCursorResourceByName(this, name); }
   loadStringResource(id: number): string | null { return _loadStringResource(this, id); }
   loadIconResource(resourceId: number): number { return _loadIconResource(this, resourceId); }
 

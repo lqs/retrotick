@@ -552,6 +552,14 @@ export function registerFile(emu: Emulator): void {
     return file.size >>> 0;
   });
 
+  kernel32.register('GetFileSizeEx', 2, () => {
+    const file = emu.handles.get<OpenFile>(emu.readArg(0)), address = emu.readArg(1);
+    if (!file || !address) return 0;
+    emu.memory.writeU32(address, file.size >>> 0);
+    emu.memory.writeU32(address + 4, Math.floor(file.size / 0x100000000));
+    return 1;
+  });
+
   kernel32.register('SetEndOfFile', 1, () => {
     const hFile = emu.readArg(0);
     const file = emu.handles.get<OpenFile>(hFile);
@@ -1047,6 +1055,15 @@ export function registerFile(emu: Emulator): void {
   kernel32.register('GetDriveTypeW', 1, () => getDriveType(true));
   kernel32.register('GetDriveTypeA', 1, () => getDriveType(false));
   kernel32.register('GetLogicalDrives', 0, () => LOGICAL_DRIVES);
+  const logicalDriveStrings = (wide: boolean) => () => { // (size, buffer)
+    const size = emu.readArg(0), buffer = emu.readArg(1);
+    const text = Array.from({ length: 26 }, (_, i) => (LOGICAL_DRIVES & (1 << i) ? `${String.fromCharCode(0x41 + i)}:\\\0` : '')).join('');
+    if (!buffer || size <= text.length) return text.length + 1;
+    if (wide) emu.memory.writeUTF16String(buffer, text); else emu.memory.writeCString(buffer, text);
+    return text.length;
+  };
+  kernel32.register('GetLogicalDriveStringsA', 2, logicalDriveStrings(false));
+  kernel32.register('GetLogicalDriveStringsW', 2, logicalDriveStrings(true));
 
   kernel32.register('GetDiskFreeSpaceW', 5, () => {
     const _lpRootPathName = emu.readArg(0);

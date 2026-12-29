@@ -1,3 +1,4 @@
+import { getFrameDC } from '../../frame-dc';
 import { cursorPosition, setCursor, showCursor } from '../../win32/user32/cursor';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
@@ -1234,9 +1235,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
 
   // GetWindowDC(hWnd) — 2 bytes
   user.register('GetWindowDC', 2, () => {
-    // Return same as GetDC
-    const hWnd = emu.readArg16(0);
-    return emu.windowDCs.get(hWnd) || 0;
+    return getFrameDC(emu, emu.readArg16(0) || emu.mainWindow);
   }, 67);
 
   // SetRectEmpty(lpRect) — 4 bytes

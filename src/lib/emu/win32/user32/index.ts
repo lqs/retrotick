@@ -12,6 +12,7 @@ import { registerMenu } from './menu';
 import { registerResource } from './resource';
 import { registerLoadImage } from './load-image';
 import { registerCursor } from './cursor';
+import { registerIcon } from './icon';
 import { registerInput } from './input';
 import { registerWindowLong } from './window-long';
 import { registerClassLong } from './class-long';
@@ -40,6 +41,7 @@ export function registerUser32(emu: Emulator): void {
   registerLoadImage(emu);
   registerInput(emu);
   registerCursor(emu);
+  registerIcon(emu);
   registerWindowLong(emu);
   registerClassLong(emu);
   registerFindWindow(emu);

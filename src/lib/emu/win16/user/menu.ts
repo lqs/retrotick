@@ -1,3 +1,4 @@
+import { clearMenuBar } from '../../frame-dc';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { findMenuItemById } from './index';
@@ -99,7 +100,10 @@ export function registerWin16UserMenu(emu: Emulator, user: Win16Module, h: Win16
   user.register('GetSubMenu', 4, () => 0, 159);
 
   // Ordinal 160: DrawMenuBar(hWnd) — 2 bytes
-  user.register('DrawMenuBar', 2, () => 0, 160);
+  user.register('DrawMenuBar', 2, () => {
+    clearMenuBar(emu, emu.readArg16(0));
+    return 0;
+  }, 160);
 
   // Ordinal 263: GetMenuItemCount(hMenu) — 2 bytes
   user.register('GetMenuItemCount', 2, () => 0, 263);

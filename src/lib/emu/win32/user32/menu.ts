@@ -1,3 +1,4 @@
+import { clearMenuBar } from '../../frame-dc';
 import type { Emulator } from '../../emulator';
 import { encodeMBCS } from '../../memory';
 import type { WindowInfo } from './types';
@@ -110,6 +111,7 @@ export function registerMenu(emu: Emulator): void {
     const hMenu = emu.readArg(1);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (wnd) wnd.hMenu = hMenu;
+    clearMenuBar(emu, hwnd);
     return 1;
   });
 
@@ -119,7 +121,10 @@ export function registerMenu(emu: Emulator): void {
     return wnd?.hMenu || 0;
   });
 
-  user32.register('DrawMenuBar', 1, () => 1);
+  user32.register('DrawMenuBar', 1, () => {
+    clearMenuBar(emu, emu.readArg(0));
+    return 1;
+  });
 
   user32.register('GetSystemMenu', 2, () => {
     // Return a pseudo system menu handle

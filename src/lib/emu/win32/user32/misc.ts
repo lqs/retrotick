@@ -7,7 +7,7 @@ import {
   SM_CXFRAME, SM_CYFRAME, SM_CXEDGE, SM_CYEDGE, SM_CXFIXEDFRAME, SM_CYFIXEDFRAME,
   SM_CXSIZE, SM_CYSIZE,
   SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-  SYS_COLORS,
+  SYS_COLORS, PRIMARY_MONITOR,
 } from '../types';
 
 interface DeferWindowPosEntry { hWnd: number; x: number; y: number; cx: number; cy: number; uFlags: number }
@@ -640,9 +640,9 @@ export function registerMisc(emu: Emulator): void {
 
   // MonitorFromWindow: return a fake monitor handle
   const MONITOR_DEFAULTTOPRIMARY = 1;
-  user32.register('MonitorFromWindow', 2, () => 0xD0000001);
-  user32.register('MonitorFromPoint', 3, () => 0xD0000001);
-  user32.register('MonitorFromRect', 2, () => 0xD0000001);
+  user32.register('MonitorFromWindow', 2, () => PRIMARY_MONITOR);
+  user32.register('MonitorFromPoint', 3, () => PRIMARY_MONITOR);
+  user32.register('MonitorFromRect', 2, () => PRIMARY_MONITOR);
 
   // GetMonitorInfoA/W: fill MONITORINFO struct with screen dimensions
   const getMonitorInfo = () => {

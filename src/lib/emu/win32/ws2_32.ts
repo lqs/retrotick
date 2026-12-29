@@ -5,6 +5,7 @@ const WSASYS_STATUS_LEN = 128;
 const WSADATA_SIZE = WSADESCRIPTION_LEN + 1 + WSASYS_STATUS_LEN + 1 + 2 + 2 + 2 + 4;
 const INVALID_SOCKET = 0xFFFFFFFF;
 const SOCKET_ERROR = -1;
+const FD_SETSIZE = 64;
 
 export function registerWs2_32(emu: Emulator): void {
   const ws2_32 = emu.registerDll('WS2_32.DLL');
@@ -42,6 +43,12 @@ export function registerWs2_32(emu: Emulator): void {
   ws2_32.register('recv', 4, () => SOCKET_ERROR);
   ws2_32.register('shutdown', 2, () => 0);
   ws2_32.register('select', 5, () => 0);
+  ws2_32.register('__WSAFDIsSet', 2, () => {
+    const socket = emu.readArg(0), set = emu.readArg(1); // fd_set: count, then the sockets
+    const count = Math.min(emu.memory.readU32(set), FD_SETSIZE);
+    for (let i = 0; i < count; i++) if (emu.memory.readU32(set + 4 + i * 4) === socket) return 1;
+    return 0;
+  });
   ws2_32.register('setsockopt', 5, () => 0);
   ws2_32.register('ioctlsocket', 3, () => 0);
 

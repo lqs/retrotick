@@ -333,6 +333,7 @@ export function registerProcess(emu: Emulator): void {
   kernel32.register('SetPriorityClass', 2, () => 1);
   kernel32.register('GetThreadPriority', 1, () => 0); // THREAD_PRIORITY_NORMAL
   kernel32.register('SetThreadPriority', 2, () => 1);
+  kernel32.register('SetThreadPriorityBoost', 2, () => 1);
   kernel32.register('SetThreadAffinityMask', 2, () => 1); // previous affinity mask
   /** Returns the previous suspend count */
   const setThreadSuspended = (suspended: boolean): number => {

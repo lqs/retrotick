@@ -127,6 +127,8 @@ export function registerMci(emu: Emulator): void {
     if (!error && flags & mci.MCI_NOTIFY && params) notifyWindow(id, memory.readU32(params), mci.MCI_NOTIFY_SUCCESSFUL);
     return error;
   };
+  winmm.register('mciGetDeviceIDA', 1, () => 0); // devices are not opened by name
+  winmm.register('mciGetDeviceIDW', 1, () => 0);
   winmm.register('mciSendCommandA', 4, sendCommand(false));
   winmm.register('mciSendCommandW', 4, sendCommand(true));
 

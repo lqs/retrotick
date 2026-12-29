@@ -35,6 +35,14 @@ function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
   return undefined;
 }
 
+const CSIDL_FOLDER_MASK = 0xFF;
+/** By CSIDL; the user's own files are on D: */
+const SPECIAL_FOLDERS: Record<number, string> = {
+  0x00: 'D:\\', 0x05: 'D:\\', 0x10: 'D:\\', 0x1A: 'D:\\', 0x1C: 'D:\\', 0x23: 'D:\\', // desktop, documents, application data
+  0x14: 'C:\\WINDOWS\\FONTS', 0x24: 'C:\\WINDOWS', 0x25: 'C:\\WINDOWS\\SYSTEM32',
+  0x26: 'C:\\PROGRAM FILES', 0x2B: 'C:\\PROGRAM FILES\\COMMON FILES',
+};
+
 export function registerShell32(emu: Emulator): void {
   const shell32 = emu.registerDll('SHELL32.DLL');
 
@@ -45,6 +53,15 @@ export function registerShell32(emu: Emulator): void {
   shell32.register('DragFinish', 1, () => 0);
   shell32.register('ShellExecuteW', 6, () => 33); // SE_ERR_NOASSOC > 32 = success
   shell32.register('SHGetFileInfoW', 5, () => 0);
+  shell32.register('SHGetFileInfoA', 5, () => 0);
+  const specialFolder = (wide: boolean) => () => { // (hwnd, path, csidl, create)
+    const path = SPECIAL_FOLDERS[emu.readArg(2) & CSIDL_FOLDER_MASK];
+    if (!path) return 0;
+    if (wide) emu.memory.writeUTF16String(emu.readArg(1), path); else emu.memory.writeCString(emu.readArg(1), path);
+    return 1;
+  };
+  shell32.register('SHGetSpecialFolderPathA', 4, specialFolder(false));
+  shell32.register('SHGetSpecialFolderPathW', 4, specialFolder(true));
   shell32.register('ShellExecuteA', 6, () => 33); // > 32 = success
   shell32.register('Shell_NotifyIconW', 2, () => 1);
   shell32.register('ord_61', 2, () => 0); // RunFileDlg - no-op

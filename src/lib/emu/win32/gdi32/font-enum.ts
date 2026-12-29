@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { buildCharacterMap, CMAP_TAG } from './font-data';
+import { addedFamilies } from './font-resource';
 
 // EnumFonts, EnumFontFamilies and EnumFontFamiliesEx. All three report the same
 // structures: those of the older calls are prefixes of the newer ones.
@@ -36,7 +37,8 @@ export function registerFontEnum(emu: Emulator): void {
     const mem = emu.memory;
     const charSize = wide ? 2 : 1;
     const logFontSize = LF_FACE_OFFSET + ENUM_STRINGS * charSize;
-    const fonts = wanted ? FONTS.filter(f => f.face.toLowerCase() === wanted.toLowerCase()) : FONTS;
+    const all = [...FONTS, ...addedFamilies(emu).map(face => ({ face, family: FF_SWISS, fixed: false }))];
+    const fonts = wanted ? all.filter(f => f.face.toLowerCase() === wanted.toLowerCase()) : all;
     const logFont = buffer ||= emu.allocHeap(LF_FACE_OFFSET + ENUM_STRINGS * 2 + NEWTEXTMETRICEX_SIZE);
     const metric = logFont + logFontSize;
     let result = 1;

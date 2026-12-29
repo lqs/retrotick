@@ -133,6 +133,8 @@ export function registerOle32(emu: Emulator): void {
   ole32.register('RevokeDragDrop', 1, () => 0); // S_OK
   ole32.register('RegisterDragDrop', 2, () => 0); // S_OK
 
+  ole32.register('CoInitializeSecurity', 9, () => 0); // S_OK
+  ole32.register('CoSetProxyBlanket', 8, () => 0); // S_OK
   ole32.register('CoInitialize', 1, () => 0); // S_OK
   ole32.register('CoUninitialize', 0, () => 0);
   ole32.register('StringFromGUID2', 3, () => {

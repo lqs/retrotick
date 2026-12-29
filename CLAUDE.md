@@ -18,7 +18,7 @@ No test runner or linter scripts are configured.
 
 ### Core Layers
 
-**PE/NE Parsing** (`src/lib/pe/`): Binary parsing of Windows executables. `parse.ts` handles PE header parsing and resource directory tree walking. Each `extract-*.ts` file handles one resource type (bitmap, icon, cursor, dialog, menu, string, version, accelerator, AVI, WAV, manifest, Delphi DFM, imports, exports). `decode-dib.ts` handles DIB-to-image conversion. RVA-to-file-offset mapping converts virtual addresses to actual file positions.
+**PE/NE Parsing** (`src/lib/pe/`): Binary parsing of Windows executables. `parse.ts` handles PE header parsing and resource directory tree walking. Each `extract-*.ts` file handles one resource type (bitmap, icon, cursor, dialog, menu, string, version, accelerator, AVI, WAV, manifest, Delphi DFM, imports, exports). `decode-dib.ts` handles DIB-to-image conversion, `decode-icon.ts` icons and cursors. RVA-to-file-offset mapping converts virtual addresses to actual file positions.
 
 **x86 execution**: all x86 code runs on [v86](https://github.com/copy/v86) (npm `v86`, `public/v86.wasm`, which must be copied from the package's `build/` after an update); there is no interpreter of our own. Each kind of program gets its own set-up:
 - DOS (MZ/COM) — `machine/dos-machine.ts`: a bare PC, real mode at power-on. BIOS and DOS services trap to JS (`dos/`)
@@ -28,7 +28,7 @@ No test runner or linter scripts are configured.
 
 `src/lib/emu/machine/` holds what the first two share: `v86-host.ts` (v86 instance, port dispatch), `guest-cpu.ts` / `register-file.ts` (register access), `guest-memory.ts` (JS view of guest RAM), `pic.ts` (8259 state), `trap.ts` (guest → JS trap).
 
-`src/lib/emu/v86/` holds the Win32 kernel: `kernel-runtime.ts` (scheduler, API dispatch, callbacks), `kernel-bootstrap.ts` (process creation), `kernel-pe.ts` (image loading), `kernel-stub.ts` (GDT/IDT/trap stubs), `faults.ts` (CPU exceptions → SEH), `addrspace.ts` (page tables), `kernel-adapters.ts` (CPU/memory views for API handlers), `kconst.ts` (layout constants).
+`src/lib/emu/v86/` holds the Win32 kernel: `kernel-runtime.ts` (scheduler, API dispatch, callbacks), `kernel-bootstrap.ts` (process creation), `kernel-pe.ts` (image loading), `kernel-stub.ts` (GDT/IDT/trap stubs), `faults.ts` (CPU exceptions → SEH), `addrspace.ts` (page tables), `kernel-adapters.ts` (CPU/memory views for API handlers), `fast-views.ts` (plain typed arrays over v86's registers and memory), `kconst.ts` (layout constants).
 
 A program started with CreateProcess gets a window and an emulator of its own (`emu.onCreateProcess`), or shares the console of its parent (`emu.onCreateChildConsole`); without a UI it runs on the parent's kernel.
 
@@ -44,6 +44,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `emu-thunks-pe.ts` — Win32 thunk table builder, IAT verification, TEB init
 - `emu-thunks-ne.ts` — Win16 thunk table builder, resource string reader
 - `emu-render.ts` — fillTextBitmap, renderChildControls, sendDrawItem
+- `frame-dc.ts` — GetWindowDC: drawing on the frame and menu bar of the main window
 - `emu-window.ts` — DC management, canvas setup, SEH dispatch, resource loading
 - `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks
 - `system-files.ts` — files that come with the emulated PC (`public/dos/`). DPMI is not emulated: DJGPP programs start the real `C:\CWSDPMI.EXE`, which runs inside v86
@@ -55,8 +56,8 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
 - `kernel32/` — atom, console, create-process, env, file, file-mapping, heap, locale, module, process, profile, resource, string, sync, sysinfo, temp-file, tls, virtual-memory, waits
-- `user32/` — clipboard, create-window, cursor, dialog, focus, hooks, input, menu, message, misc, paint, rect, register-class, resource, scroll, text, timer, window-long, wndproc
-- `gdi32/` — bitmap, brush, dc, draw, metafile, palette, region, select, text
+- `user32/` — clipboard, create-window, cursor, dialog, focus, hooks, icon, input, menu, message, misc, paint, rect, register-class, resource, scroll, text, timer, window-long, wndproc
+- `gdi32/` — bitmap, brush, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs
@@ -65,20 +66,21 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `opengl32.ts`, `gl-context.ts`, `glu32.ts` — OpenGL 1.x → WebGL2
 - `ddraw/` — DirectDraw 1–7: surfaces, blits, palettes, flips (`display.ts` shows the picture and times the frames)
 - `d3d/` — Direct3D up to version 6 (IDirect3D3), drawn in software
+- `d3d9/` — Direct3D 9 on WebGL2: `device.ts` and `methods-*.ts` are the interface, `renderer.ts` draws, `shader-*.ts` translate shader bytecode to GLSL, `fixed-function.ts` writes shaders for programs without their own. Pictures are stored first line first, as Direct3D has them
 - `dsound/` — DirectSound buffers mixed into Web Audio
 - `dinput/` — DirectInput keyboard and mouse
 - `amstream/` — films (AVI) played through the multimedia streaming interfaces
 - `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed (`waves.ts`, `tones.ts`, `drums.ts`)
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
 - `ole32.ts`, `oleaut32.ts` — COM/OLE stubs
-- `psapi.ts`, `shlwapi.ts`, `iphlpapi.ts`, `msacm32.ts`, `version.ts` — misc
+- `psapi.ts`, `rpcrt4.ts`, `wininet.ts`, `avifil32.ts`, `shlwapi.ts`, `iphlpapi.ts`, `msacm32.ts`, `version.ts` — misc
 - `handles.ts` — Unified handle table
 - `helpers.ts` — Shared helper functions
 - `types.ts` — Win32 constants and type definitions
 
 **Win16 API Stubs** (`src/lib/emu/win16/`): Windows 3.x NE executable support:
 - `kernel/` — atom, dos, error, file, memory, misc, module, profile, registry, resource, string, task
-- `user/` — dialog, menu, message, misc, paint, rect, resource, window
+- `user/` — dialog, menu, message, misc, paint, pending-paint, rect, resource, window
 - `gdi.ts` — graphics device interface
 - `shell.ts`, `commdlg.ts`, `commctrl.ts`, `mmsystem.ts`, `keyboard.ts`, `ddeml.ts`, `win87em.ts`
 - `lzexpand.ts`, `sound.ts`, `ver.ts`, `sconfig.ts` (Workgroup Security)

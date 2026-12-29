@@ -3,6 +3,9 @@ export const WM_NULL = 0x0000;
 export const WM_CREATE = 0x0001;
 export const WM_DESTROY = 0x0002;
 export const WM_MOVE = 0x0003;
+/** Handle of the only monitor */
+export const PRIMARY_MONITOR = 0xD0000001;
+
 export const WM_SIZE = 0x0005;
 export const WM_ACTIVATE = 0x0006;
 export const WM_SETFOCUS = 0x0007;
@@ -240,6 +243,7 @@ export const SM_CYVIRTUALSCREEN = 79;
 // Background modes
 export const TRANSPARENT = 1;
 export const OPAQUE = 2;
+export const R2_COPYPEN = 13;
 
 // Owner-draw constants (DRAWITEMSTRUCT)
 export const ODT_BUTTON = 4;

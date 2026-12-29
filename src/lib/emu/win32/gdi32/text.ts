@@ -1,88 +1,13 @@
 import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
-import { OPAQUE } from '../types';
 import { codePageOfCharset, colorToCSS, getDCFont, readTextA } from './_helpers';
-import { applyFont, fontPixelSize, getTextMetrics, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
+import { cellHeight } from './text-out';
+import { applyFont, getTextMetrics, lineAscent, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
 
 export function registerText(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
 
-  // tmHeight (cell height) — `font.height` is GDI's lfHeight: when negative
-  // it's the character height (cell minus internal leading), positive is
-  // the cell height itself. We approximate by upscaling negative values
-  // 20 % so calls like GetTextMetrics report a plausible tmHeight.
-  const getFontSize = (hdc: number): number => {
-    const f = getDCFont(emu, hdc);
-    const px = fontPixelSize(f);
-    return f.height < 0 ? Math.round(px * 1.2) : px;
-  };
-
-  // TextOut(hdc, x, y, lpString, c)
-  const textOut = (wide: boolean) => () => {
-    const hdc = emu.readArg(0);
-    const x = emu.readArg(1) | 0;
-    const y = emu.readArg(2) | 0;
-    const strPtr = emu.readArg(3);
-    const count = emu.readArg(4);
-
-    const dc = emu.getDC(hdc);
-    if (!dc) return 0;
-
-    const text = wide
-      ? Array.from({ length: count }, (_, i) => String.fromCharCode(emu.memory.readU16(strPtr + i * 2))).join('')
-      : readTextA(emu, hdc, strPtr, count);
-
-    const font = getDCFont(emu, hdc);
-    const fontSize = getFontSize(hdc);
-    applyFont(dc.ctx, font);
-    if (dc.bkMode === OPAQUE) {
-      dc.ctx.fillStyle = colorToCSS(dc.bkColor);
-      const m = dc.ctx.measureText(text);
-      dc.ctx.fillRect(x, y, m.width, fontSize);
-    }
-    dc.ctx.fillStyle = colorToCSS(dc.textColor);
-    dc.ctx.textBaseline = 'top';
-    fillTextBitmap(dc.ctx, text, x, y, !dc.sharpText);
-
-    emu.syncDCToCanvas(hdc);
-    return 1;
-  };
-  gdi32.register('TextOutA', 5, textOut(false));
-  gdi32.register('TextOutW', 5, textOut(true));
-
-  gdi32.register('ExtTextOutA', 8, () => {
-    const hdc = emu.readArg(0);
-    const x = emu.readArg(1) | 0;
-    const y = emu.readArg(2) | 0;
-    const options = emu.readArg(3);
-    const rectPtr = emu.readArg(4);
-    const strPtr = emu.readArg(5);
-    const count = emu.readArg(6);
-
-    const dc = emu.getDC(hdc);
-    if (!dc) return 0;
-
-    // If ETO_OPAQUE (0x2), fill background rect
-    if ((options & 0x2) && rectPtr) {
-      const left = emu.memory.readI32(rectPtr);
-      const top = emu.memory.readI32(rectPtr + 4);
-      const right = emu.memory.readI32(rectPtr + 8);
-      const bottom = emu.memory.readI32(rectPtr + 12);
-      dc.ctx.fillStyle = colorToCSS(dc.bkColor);
-      dc.ctx.fillRect(left, top, right - left, bottom - top);
-    }
-
-    if (strPtr && count > 0) {
-      const text = readTextA(emu, hdc, strPtr, count);
-      applyFont(dc.ctx, getDCFont(emu, hdc));
-      dc.ctx.fillStyle = colorToCSS(dc.textColor);
-      dc.ctx.textBaseline = 'top';
-      fillTextBitmap(dc.ctx, text, x, y, !dc.sharpText);
-    }
-
-    emu.syncDCToCanvas(hdc);
-    return 1;
-  });
+  const getFontSize = (hdc: number): number => cellHeight(emu, hdc);
 
   // DrawTextA is a USER32 function — the full implementation with word-wrap
   // is in user32/text.ts. Only register under GDI32 as a simple fallback.
@@ -159,7 +84,7 @@ export function registerText(emu: Emulator): void {
     // what GDI guarantees (tmHeight = tmAscent + tmDescent). Pull just the
     // character-width metrics from the shared library — those depend on
     // the live font selection, not on our cell-height assumption.
-    const ascent = Math.round(fontSize * 0.8);
+    const ascent = lineAscent(getDCFont(emu, hdc), fontSize);
     const descent = fontSize - ascent;
     if (dc) {
       const tm = getTextMetrics(dc.ctx, getDCFont(emu, hdc));
@@ -235,7 +160,7 @@ export function registerText(emu: Emulator): void {
     return createFont({ height, weight, italic, underline, strikeout, charset, faceName });
   });
 
-  gdi32.register('GetTextExtentPointW', 4, () => {
+  const textExtentW = () => {
     const hdc = emu.readArg(0);
     const strPtr = emu.readArg(1);
     const count = emu.readArg(2);
@@ -254,7 +179,9 @@ export function registerText(emu: Emulator): void {
       }
     }
     return 1;
-  });
+  };
+  gdi32.register('GetTextExtentPointW', 4, textExtentW);
+  gdi32.register('GetTextExtentPoint32W', 4, textExtentW);
 
   gdi32.register('GetTextExtentExPointA', 7, () => {
     const hdc = emu.readArg(0);
@@ -328,53 +255,12 @@ export function registerText(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('ExtTextOutW', 8, () => {
-    const hdc = emu.readArg(0);
-    const x = emu.readArg(1) | 0;
-    const y = emu.readArg(2) | 0;
-    const options = emu.readArg(3);
-    const rectPtr = emu.readArg(4);
-    const strPtr = emu.readArg(5);
-    const count = emu.readArg(6);
-    const dc = emu.getDC(hdc);
-    if (!dc) return 0;
-
-    let text = '';
-    if (strPtr && count > 0) {
-      for (let i = 0; i < count; i++) text += String.fromCharCode(emu.memory.readU16(strPtr + i * 2));
-    }
-    if ((options & 0x2) && rectPtr) {
-      const left = emu.memory.readI32(rectPtr);
-      const top = emu.memory.readI32(rectPtr + 4);
-      const right = emu.memory.readI32(rectPtr + 8);
-      const bottom = emu.memory.readI32(rectPtr + 12);
-      dc.ctx.fillStyle = colorToCSS(dc.bkColor);
-      dc.ctx.fillRect(left, top, right - left, bottom - top);
-    }
-
-    if (text) {
-      applyFont(dc.ctx, getDCFont(emu, hdc));
-      dc.ctx.fillStyle = colorToCSS(dc.textColor);
-      dc.ctx.textBaseline = 'top';
-      fillTextBitmap(dc.ctx, text, x, y, !dc.sharpText);
-    }
-
-    emu.syncDCToCanvas(hdc);
-    return 1;
-  });
-
-  gdi32.register('SetTextAlign', 2, () => 0); // return previous alignment
-  gdi32.register('GetTextAlign', 1, () => 0); // TA_LEFT|TA_TOP
   gdi32.register('SetTextCharacterExtra', 2, () => 0); // return previous spacing
   gdi32.register('SetTextJustification', 3, () => 1);
   gdi32.register('GetNearestColor', 2, () => emu.readArg(1)); // return the color as-is
   gdi32.register('TranslateCharsetInfo', 3, () => 0); // fail
   gdi32.register('GetFontAssocStatus', 1, () => 0); // no font association
 
-  gdi32.register('AddFontResourceA', 1, () => 0);
-  gdi32.register('AddFontResourceW', 1, () => 0);
-  gdi32.register('RemoveFontResourceA', 1, () => 0);
-  gdi32.register('RemoveFontResourceW', 1, () => 0);
 
   gdi32.register('GetTextFaceW', 3, () => {
     const _hdc = emu.readArg(0);
@@ -415,46 +301,6 @@ export function registerText(emu: Emulator): void {
       emu.memory.writeU8(ptr + 54, 0);   // tmStruckOut
       emu.memory.writeU8(ptr + 55, 0);   // tmPitchAndFamily
       emu.memory.writeU8(ptr + 56, 0);   // tmCharSet (ANSI)
-    }
-    return 1;
-  });
-
-  gdi32.register('GetTextExtentPoint32W', 4, () => {
-    const _hdc = emu.readArg(0);
-    const _str = emu.readArg(1);
-    const count = emu.readArg(2);
-    const sizePtr = emu.readArg(3);
-    if (sizePtr) {
-      emu.memory.writeU32(sizePtr, count * 7); // cx
-      emu.memory.writeU32(sizePtr + 4, 16);    // cy
-    }
-    return 1;
-  });
-
-  // GetCharWidthW(hdc, iFirstChar, iLastChar, lpBuffer)
-  gdi32.register('GetCharWidthW', 4, () => {
-    const _hdc = emu.readArg(0);
-    const first = emu.readArg(1);
-    const last = emu.readArg(2);
-    const buf = emu.readArg(3);
-    if (buf) {
-      for (let i = 0; i <= last - first; i++) {
-        emu.memory.writeU32(buf + i * 4, 7); // average char width
-      }
-    }
-    return 1;
-  });
-
-  // GetCharWidth32W — same as GetCharWidthW (newer name)
-  gdi32.register('GetCharWidth32W', 4, () => {
-    const _hdc = emu.readArg(0);
-    const first = emu.readArg(1);
-    const last = emu.readArg(2);
-    const buf = emu.readArg(3);
-    if (buf) {
-      for (let i = 0; i <= last - first; i++) {
-        emu.memory.writeU32(buf + i * 4, 7);
-      }
     }
     return 1;
   });

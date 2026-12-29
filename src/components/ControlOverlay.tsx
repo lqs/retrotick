@@ -398,6 +398,7 @@ export function renderControlOverlay(
       if (wnd) {
         wnd.domInput = el ?? undefined;
         if (el) {
+          el.dataset.hwnd = String(ctrl.childHwnd);
           // Save selection when textarea loses focus (e.g. menu click)
           el.addEventListener('blur', () => {
             wnd.editSelStart = el.selectionStart ?? 0;

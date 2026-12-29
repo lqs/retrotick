@@ -88,7 +88,21 @@ export function holdPointerAtEdge(emu: Emulator, canvas: HTMLCanvasElement, e: P
   emu.rawInput.moveTo(x, y);
   // The mouse goes on moving when the pointer cannot
   const beyond = (position: number, size: number): number => (position < 0 ? -size : position >= size ? size : 0);
-  emu.rawInput.move(beyond(e.clientX - rect.left, rect.width), beyond(e.clientY - rect.top, rect.height));
+  emu.rawInput.moveBeyond(beyond(e.clientX - rect.left, rect.width), beyond(e.clientY - rect.top, rect.height));
+}
+
+const ES_MULTILINE = 0x0004;
+// Keys that mean nothing to a text field, but may to the program it belongs to
+const FIELD_LEAVES = /^(Escape|F\d+)$/, LINE_LEAVES = /^(Enter|NumpadEnter|ArrowUp|ArrowDown|PageUp|PageDown)$/;
+
+/** Handle of the edit control in which a key was pressed, when the program should get that key; otherwise 0 */
+export function editLeavingKey(emu: Emulator, target: EventTarget | null, code: string): number {
+  const hwnd = target instanceof HTMLElement ? Number(target.dataset.hwnd ?? 0) : 0;
+  const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
+  if (!wnd || emu.isNE || emu.dialogState) return 0;
+  if (FIELD_LEAVES.test(code) || (!(wnd.style & ES_MULTILINE) && LINE_LEAVES.test(code))) return hwnd;
+  // A subclassed control may treat Tab and Enter in its own way
+  return wnd.wndProc && /^(Tab|Enter|NumpadEnter)$/.test(code) ? hwnd : 0;
 }
 
 /** Window that receives keyboard input, or 0 when every candidate is disabled */

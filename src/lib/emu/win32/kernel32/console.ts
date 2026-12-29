@@ -6,6 +6,9 @@ const STD_INPUT_HANDLE = 0xFFFFFFF6;
 const STD_OUTPUT_HANDLE = 0xFFFFFFF5;
 const STD_ERROR_HANDLE = 0xFFFFFFF4;
 
+const KEY_EVENT = 0x0001;
+const SIZEOF_INPUT_RECORD = 20;
+
 export function registerConsole(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
@@ -218,7 +221,6 @@ export function registerConsole(emu: Emulator): void {
 
     // Fill one KEY_EVENT INPUT_RECORD from the first key event
     const evt = emu.consoleInputBuffer.shift()!;
-    const KEY_EVENT = 0x0001;
     // Zero out the record (20 bytes)
     for (let i = 0; i < 20; i++) emu.memory.writeU8(bufPtr + i, 0);
     emu.memory.writeU16(bufPtr, KEY_EVENT);           // EventType
@@ -237,6 +239,22 @@ export function registerConsole(emu: Emulator): void {
 
   kernel32.register('ReadConsoleInputA', 4, () => handleReadConsoleInput(false));
   kernel32.register('ReadConsoleInputW', 4, () => handleReadConsoleInput(true));
+
+  kernel32.register('GetLargestConsoleWindowSize', 1, () => (25 << 16) | 80); // COORD
+
+  const writeConsoleInput = (wide: boolean) => () => { // (console, records, count, written)
+    const [records, count, written] = [1, 2, 3].map(i => emu.readArg(i));
+    for (let i = 0; i < count; i++) {
+      const at = records + i * SIZEOF_INPUT_RECORD;
+      if (emu.memory.readU16(at) !== KEY_EVENT || !emu.memory.readU32(at + 4)) continue;
+      const char = wide ? emu.memory.readU16(at + 14) : emu.memory.readU8(at + 14);
+      emu.consoleInputBuffer.push({ vk: emu.memory.readU16(at + 10), scan: emu.memory.readU16(at + 12), char });
+    }
+    if (written) emu.memory.writeU32(written, count);
+    return 1;
+  };
+  kernel32.register('WriteConsoleInputA', 4, writeConsoleInput(false));
+  kernel32.register('WriteConsoleInputW', 4, writeConsoleInput(true));
 
   kernel32.register('FlushConsoleInputBuffer', 1, () => {
     emu.consoleInputBuffer.length = 0;
@@ -290,7 +308,6 @@ export function registerConsole(emu: Emulator): void {
       const evt = emu.consoleInputBuffer[i];
       const base = lpBuffer + i * 20;
       for (let j = 0; j < 20; j++) emu.memory.writeU8(base + j, 0);
-      const KEY_EVENT = 0x0001;
       emu.memory.writeU16(base, KEY_EVENT);
       emu.memory.writeU32(base + 4, 1); // bKeyDown
       emu.memory.writeU16(base + 8, 1); // wRepeatCount

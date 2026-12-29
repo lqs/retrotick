@@ -13,6 +13,11 @@ export function registerImm32(emu: Emulator): void {
   imm32.register('ImmSetCompositionFontW', 2, () => 0);
   imm32.register('ImmGetCompositionStringW', 4, () => 0);
   imm32.register('ImmAssociateContext', 2, () => 0);
+  imm32.register('ImmGetProperty', 2, () => 0);
+  imm32.register('ImmIsUIMessageA', 4, () => 0);
+  imm32.register('ImmSetCandidateWindow', 2, () => 0);
+  imm32.register('ImmGetCandidateListCountW', 2, () => 0);
+  imm32.register('ImmGetCandidateListW', 4, () => 0);
   // A variants
   imm32.register('ImmSetCompositionFontA', 2, () => 0);
   imm32.register('ImmGetCompositionStringA', 4, () => 0);

@@ -7,6 +7,8 @@ const POINTER_SIZE = 4;
 export class ComClass<T> {
   private vtable = 0;
   private readonly objects = new Map<number, T>();
+  /** Addresses of deleted objects, for new ones */
+  private readonly free: number[] = [];
 
   constructor(
     private readonly emu: Emulator, private readonly name: string,
@@ -17,7 +19,7 @@ export class ComClass<T> {
     const { emu } = this;
     let address: number;
     if (this.vtable) {
-      address = emu.allocHeap(POINTER_SIZE);
+      address = this.free.pop() ?? emu.allocHeap(POINTER_SIZE);
       emu.memory.writeU32(address, this.vtable);
     } else {
       const methods = this.methods(() => this.objects.get(emu.readArg(0))!);
@@ -29,6 +31,10 @@ export class ComClass<T> {
   }
 
   get(address: number): T | undefined { return this.objects.get(address); }
+
+  delete(address: number): void {
+    if (this.objects.delete(address)) this.free.push(address);
+  }
 }
 
 /** One object behind several interface versions: a reference count and an address for each version */

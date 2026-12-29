@@ -64,7 +64,11 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `msvcrt.ts` — C runtime (cdecl)
 - `opengl32.ts`, `gl-context.ts`, `glu32.ts` — OpenGL 1.x → WebGL2
 - `ddraw/` — DirectDraw 1–7: surfaces, blits, palettes, flips (`display.ts` shows the picture and times the frames)
+- `d3d/` — Direct3D up to version 6 (IDirect3D3), drawn in software
 - `dsound/` — DirectSound buffers mixed into Web Audio
+- `dinput/` — DirectInput keyboard and mouse
+- `amstream/` — films (AVI) played through the multimedia streaming interfaces
+- `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed (`waves.ts`, `tones.ts`, `drums.ts`)
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
 - `ole32.ts`, `oleaut32.ts` — COM/OLE stubs
 - `psapi.ts`, `shlwapi.ts`, `iphlpapi.ts`, `msacm32.ts`, `version.ts` — misc

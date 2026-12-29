@@ -1,3 +1,4 @@
+import { windowFromPoint } from './window-from-point';
 import { activateWindow, releaseActivation } from './activation';
 import { type Emulator, getNextCascadePos } from '../../emulator';
 import type { WindowInfo } from './types';
@@ -589,7 +590,7 @@ export function registerCreateWindow(emu: Emulator): void {
     return 1;
   });
   user32.register('EnumThreadWindows', 3, () => 1);
-  user32.register('WindowFromPoint', 2, () => 0);
+  user32.register('WindowFromPoint', 2, () => windowFromPoint(emu, emu.readArg(0) | 0, emu.readArg(1) | 0));
   user32.register('ChildWindowFromPoint', 3, () => {
     const hwnd = emu.readArg(0);
     const x = emu.readArg(1);

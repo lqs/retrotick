@@ -1,4 +1,5 @@
 import type { Emulator } from '../emulator';
+import { encodeMBCS } from '../memory';
 import { formatString, scanString, stackArgReader, vaListArgReader } from '../format';
 import { emuCompleteThunk } from '../emu-exec';
 import { raiseSehException } from './kernel32/process';
@@ -592,9 +593,7 @@ export function registerMsvcrt(emu: Emulator): void {
     const fmtPtr = emu.readArg(1);
     const fmt = emu.memory.readCString(fmtPtr);
     const result = formatString(fmt, stackArgReader(i => emu.readArg(i), 2), emu.memory, false);
-    for (let j = 0; j < result.length; j++) emu.memory.writeU8(bufPtr + j, result.charCodeAt(j));
-    emu.memory.writeU8(bufPtr + result.length, 0);
-    return result.length;
+    return emu.memory.writeCString(bufPtr, result);
   });
 
   // swprintf — cdecl varargs: swprintf(buf, fmt, ...) — wide version of sprintf
@@ -1557,12 +1556,12 @@ export function registerMsvcrt(emu: Emulator): void {
   };
 
   const writeNarrowN = (bufPtr: number, count: number, result: string) => {
-    const writeLen = Math.min(result.length, count > 0 ? count - 1 : 0);
+    const bytes = encodeMBCS(result), writeLen = Math.min(bytes.length, count > 0 ? count - 1 : 0);
     if (bufPtr) {
-      for (let j = 0; j < writeLen; j++) emu.memory.writeU8(bufPtr + j, result.charCodeAt(j) & 0xFF);
+      emu.memory.copyFrom(bufPtr, bytes.subarray(0, writeLen));
       if (count > 0) emu.memory.writeU8(bufPtr + writeLen, 0);
     }
-    return result.length;
+    return bytes.length;
   };
 
   msvcrt.register('_vsnprintf', 0, () => {

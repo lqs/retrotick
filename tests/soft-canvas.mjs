@@ -171,8 +171,8 @@ export class SoftContext {
         const ssx = sx + Math.floor(xx * sw / dw);
         const ssy = sy + Math.floor(yy * sh / dh);
         if (ssx < 0 || ssy < 0 || ssx >= src.width || ssy >= src.height) continue;
-        const [fdx, fdy] = this._dev(dx + xx, dy + yy);
-        const tx = Math.round(fdx), ty = Math.round(fdy);
+        const [fdx, fdy] = this._dev(dx + xx + 0.5, dy + yy + 0.5); // centre of the pixel
+        const tx = Math.floor(fdx), ty = Math.floor(fdy);
         if (tx < 0 || ty < 0 || tx >= this.canvas.width || ty >= this.canvas.height) continue;
         if (!this._inClip(tx, ty)) continue;
         const si = (ssy * src.width + ssx) * 4;

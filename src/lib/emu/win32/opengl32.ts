@@ -55,6 +55,7 @@ export function registerOpengl32(emu: Emulator): void {
   // Map of HGLRC handle → GL1Context
   const glContexts = new Map<number, GL1Context>();
   let currentHglrc = 0;
+  let currentHdc = 0;
 
   // wgl context management
   const GL_SCALE = 1; // Supersampling factor for GL rendering
@@ -80,11 +81,13 @@ export function registerOpengl32(emu: Emulator): void {
       // Deactivate
       emu.glContext = null;
       currentHglrc = 0;
+      currentHdc = 0;
     } else {
       const ctx = glContexts.get(hglrc);
       if (ctx) {
         emu.glContext = ctx;
         currentHglrc = hglrc;
+        currentHdc = hdc;
       }
     }
     return 1;
@@ -795,6 +798,16 @@ export function registerOpengl32(emu: Emulator): void {
       // Blit viewport region stretched to fill the main canvas
       // GL viewport Y is bottom-up, canvas Y is top-down: flip by reading from (sx, canvasH - sy - sh)
       const srcY = glc.canvas.height - sy - sh;
+      const dc = emu.getDC(currentHdc);
+      if (dc && !dc.hwnd && dc.canvas !== emu.canvas) {
+        // Rendering to a bitmap: the program copies it to the window itself
+        dc.ctx.save();
+        dc.ctx.resetTransform();
+        dc.ctx.drawImage(glc.canvas, sx, srcY, sw, sh, sx, dc.canvas.height - sy - sh, sw, sh);
+        dc.ctx.restore();
+        emu.syncDCToCanvas(currentHdc);
+        return;
+      }
       emu.canvasCtx.drawImage(glc.canvas, sx, srcY, sw, sh, 0, 0, emu.canvas.width, emu.canvas.height);
     }
   };

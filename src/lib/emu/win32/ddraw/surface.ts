@@ -1,9 +1,10 @@
 import type { ComMethods } from '../com-object';
+import { IID_IDIRECT3DTEXTURE, IID_IDIRECT3DTEXTURE2 } from '../d3d/constants';
 import type { DCInfo } from '../gdi32/types';
 import {
   DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED, DDERR_INVALIDPARAMS, DDERR_INVALIDRECT, DDERR_NOCLIPPERATTACHED, DDERR_NOCOLORKEY,
   DDERR_NODC, DDERR_NOOVERLAYHW, DDERR_NOPALETTEATTACHED, DDERR_NORASTEROPHW, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_NOTLOCKED,
-  DDERR_SURFACENOTATTACHED, DDERR_UNSUPPORTED, DDERR_WASSTILLDRAWING, DDSCAPS_FLIP, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE,
+  DDERR_SURFACENOTATTACHED, DDERR_UNSUPPORTED, DDERR_WASSTILLDRAWING, DDSCAPS_FLIP, DDSCAPS_TEXTURE, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE,
   IID_IUNKNOWN, SURFACE_VERSIONS,
 } from './constants';
 import { addressOf, type Context, type Surface, type View } from './context';
@@ -36,6 +37,24 @@ export function paletteOf(ctx: Context, surface: Surface): PaletteColors {
   return own?.colors ?? DEFAULT_PALETTE;
 }
 
+const textureAddresses = new WeakMap<Surface, number>();
+
+/** QueryInterface(this, iid, out) */
+export function querySurface(ctx: Context, surface: Surface, current = 1): number {
+  const { emu } = ctx, iid = emu.memory.readU32(emu.readArg(1)), out = emu.readArg(2);
+  const version = iid === IID_IUNKNOWN ? current : SURFACE_VERSIONS[iid];
+  if (!out) return DDERR_INVALIDPARAMS;
+  let address = version ? addressOf(ctx.surfaces, surface, version) : 0;
+  if ((iid === IID_IDIRECT3DTEXTURE2 || iid === IID_IDIRECT3DTEXTURE) && surface.caps & DDSCAPS_TEXTURE) {
+    address = textureAddresses.get(surface) ?? ctx.textures.create(surface);
+    textureAddresses.set(surface, address);
+  }
+  emu.memory.writeU32(out, address);
+  if (!address) return E_NOINTERFACE;
+  surface.identity.references++;
+  return DD_OK;
+}
+
 export function presentSurface(ctx: Context, surface: Surface, area: Rect = boundsOf(surface)): void {
   if (surface.isPrimary) ctx.display.present(surface, area, paletteOf(ctx, surface));
 }
@@ -45,7 +64,7 @@ function flip(ctx: Context, front: Surface, target: Surface | undefined): void {
   if (target) ring.push(target);
   else for (let next = front.attached[0]; next && next !== front; next = next.attached[0]) ring.push(next);
   const first = front.pixels;
-  ring.forEach((surface, i) => { surface.pixels = i + 1 < ring.length ? ring[i + 1].pixels : first; });
+  ring.forEach((surface, i) => { surface.pixels = i + 1 < ring.length ? ring[i + 1].pixels : first; surface.revision++; });
   ctx.display.noteFlip();
   presentSurface(ctx, front);
 }
@@ -71,6 +90,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
       if (isEmpty(to) || isEmpty(from) || !contains(boundsOf(src), from)) return DDERR_INVALIDRECT;
       const palettes = { sourcePalette: paletteOf(ctx, src), destPalette: paletteOf(ctx, dst) };
       for (const area of clip) blit(emu.memory, dst, to, src, from, area, { ...options, ...palettes });
+      dst.revision++;
       presentSurface(ctx, dst, to);
       return DD_OK;
     };
@@ -83,9 +103,9 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
       if (!clipper && !contains(bounds, to)) return DDERR_INVALIDRECT;
       const clip = ((clipper && clipRects(emu, clipper)) ?? [bounds]).map(r => intersect(r, bounds));
       const fxField = (offset: number): number => (fx ? emu.memory.readU32(fx + offset) : 0);
-      if (flags & (DDBLT_ALPHA | DDBLT_DEPTHFILL)) return DDERR_UNSUPPORTED;
+      if (flags & DDBLT_ALPHA) return DDERR_UNSUPPORTED;
 
-      let fill = flags & DDBLT_COLORFILL ? fxField(FX.fillColor) : undefined;
+      let fill = flags & (DDBLT_COLORFILL | DDBLT_DEPTHFILL) ? fxField(FX.fillColor) : undefined;
       if (flags & DDBLT_ROP) {
         const rop = fxField(FX.rop);
         if (rop === BLACKNESS) fill = 0;
@@ -94,6 +114,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
       }
       if (fill !== undefined) {
         for (const area of clip.map(r => intersect(r, to))) if (!isEmpty(area)) fillRect(emu.memory, dst, area, fill);
+        dst.revision++;
         presentSurface(ctx, dst, to);
         return DD_OK;
       }
@@ -155,6 +176,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
         canvas, ctx: canvasCtx, hwnd: 0,
         selectedBitmap: 0, selectedPen: 0, selectedBrush: 0, selectedFont: 0, selectedPalette: 0,
         textColor: 0, bkColor: WHITE, bkMode: OPAQUE_BACKGROUND, penPosX: 0, penPosY: 0, rop2: R2_COPYPEN,
+        sharpText: s.sourceKey !== undefined,
       };
       s.dc = { handle: emu.handles.alloc('dc', dc), before };
       return out(1, s.dc.handle);
@@ -168,6 +190,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
       const dc = emu.handles.get<DCInfo>(handle);
       if (dc) storeChanges(emu.memory, s, before, dc.ctx.getImageData(0, 0, s.width, s.height), paletteOf(ctx, s));
       emu.handles.free(handle);
+      s.revision++;
       presentSurface(ctx, s);
       return DD_OK;
     };
@@ -199,13 +222,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
     };
 
     return {
-      0: () => { // QueryInterface(this, iid, out)
-        const iid = emu.memory.readU32(emu.readArg(1));
-        const version = iid === IID_IUNKNOWN ? get().version : SURFACE_VERSIONS[iid];
-        if (!version) { out(2, 0); return E_NOINTERFACE; }
-        surface().identity.references++;
-        return out(2, addressOf(ctx.surfaces, surface(), version));
-      },
+      0: () => querySurface(ctx, surface(), get().version),
       1: () => ++surface().identity.references,
       2: release,
       3: () => { // AddAttachedSurface(this, surface)
@@ -283,6 +300,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
         const s = surface(), area = s.lockedArea;
         if (!area) return DDERR_NOTLOCKED;
         s.lockedArea = null;
+        s.revision++;
         presentSurface(ctx, s, area);
         return DD_OK;
       },

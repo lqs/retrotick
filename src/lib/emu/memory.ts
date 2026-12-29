@@ -2,14 +2,12 @@ import type { IMemory } from './backend';
 
 // ANSI code page encoding name for TextDecoder
 let _ansiEncoding = 'windows-1252';
-let _ansiDecoder: TextDecoder | null = null;
 
 /** Set the ANSI code page directly from a Windows codepage number (e.g. 936, 1252) */
 export function setAnsiCodePageFromCP(codePage: number): void {
   const encoding = CP_TO_ENCODING[codePage];
   if (encoding && encoding !== _ansiEncoding) {
     _ansiEncoding = encoding;
-    _ansiDecoder = null;
   }
 }
 
@@ -21,6 +19,14 @@ const CP_TO_ENCODING: Record<number, string> = {
   1256: 'windows-1256', 1257: 'windows-1257', 1258: 'windows-1258',
   874: 'windows-874', 1361: 'euc-kr',
 };
+
+/** Number of the ANSI code page */
+export function getAnsiCodePage(): number {
+  return Number(Object.keys(CP_TO_ENCODING).find(codePage => CP_TO_ENCODING[Number(codePage)] === _ansiEncoding));
+}
+
+/** TextDecoder name of a code page; undefined for one that is not known */
+export const encodingOfCodePage = (codePage: number): string | undefined => CP_TO_ENCODING[codePage];
 
 /** TextDecoder name of the ANSI code page */
 export function getAnsiEncoding(): string { return _ansiEncoding; }
@@ -42,7 +48,6 @@ export function isLeadByte(byte: number, codePage?: number): boolean {
 export function setAnsiEncoding(encoding: string): void {
   if (encoding !== _ansiEncoding) {
     _ansiEncoding = encoding;
-    _ansiDecoder = null;
   }
 }
 
@@ -85,7 +90,6 @@ export function setAnsiCodePage(languageId: number): void {
   const encoding = LANG_TO_ENCODING[primary] || 'windows-1252';
   if (encoding !== _ansiEncoding) {
     _ansiEncoding = encoding;
-    _ansiDecoder = null; // reset cached decoder
   }
 }
 
@@ -107,81 +111,54 @@ const LANG_TO_ENCODING: Record<number, string> = {
   0x2A: /* Vietnamese */'windows-1258',
 };
 
-// Reverse lookup table: Unicode codepoint → MBCS byte(s)
-let _reverseTable: Map<number, number[]> | null = null;
-let _reverseEncoding = '';
+const decoders = new Map<string, TextDecoder>();
 
-function getReverseTable(): Map<number, number[]> {
-  if (_reverseTable && _reverseEncoding === _ansiEncoding) return _reverseTable;
-  _reverseTable = new Map();
-  _reverseEncoding = _ansiEncoding;
-  const decoder = new TextDecoder(_ansiEncoding);
-  // Single-byte 0x80-0xFF
-  for (let b = 0x80; b <= 0xFF; b++) {
-    const ch = decoder.decode(new Uint8Array([b]));
-    if (ch.length === 1 && ch !== '\uFFFD') {
-      _reverseTable.set(ch.charCodeAt(0), [b]);
-    }
-  }
-  // Double-byte for CJK encodings
-  const isMBCS = ['shift-jis', 'gbk', 'big5', 'euc-kr'].includes(_ansiEncoding);
-  if (isMBCS) {
-    const leadMin = _ansiEncoding === 'euc-kr' ? 0xA1 : 0x81;
-    const leadMax = _ansiEncoding === 'shift-jis' ? 0xEF : 0xFE;
-    for (let b1 = leadMin; b1 <= leadMax; b1++) {
-      // Skip Shift-JIS gap (0xA0-0xDF are single-byte katakana)
-      if (_ansiEncoding === 'shift-jis' && b1 >= 0xA0 && b1 <= 0xDF) continue;
-      for (let b2 = 0x40; b2 <= 0xFE; b2++) {
-        const ch = decoder.decode(new Uint8Array([b1, b2]));
-        if (ch.length === 1 && ch !== '\uFFFD') {
-          _reverseTable.set(ch.charCodeAt(0), [b1, b2]);
-        }
-      }
-    }
-  }
-  return _reverseTable;
+function decoderFor(encoding: string): TextDecoder {
+  let decoder = decoders.get(encoding);
+  if (!decoder) decoders.set(encoding, decoder = new TextDecoder(encoding));
+  return decoder;
 }
 
-/** Encode a Unicode string back to MBCS bytes using the active code page */
-export function encodeMBCS(s: string): Uint8Array {
-  const out: number[] = [];
-  const rev = getReverseTable();
+/** Bytes of each character above ASCII, per encoding */
+const encoders = new Map<string, Map<number, number[]>>();
+
+function encoderFor(encoding: string): Map<number, number[]> {
+  const known = encoders.get(encoding);
+  if (known) return known;
+  const table = new Map<number, number[]>(), decoder = decoderFor(encoding), leadBytes = LEAD_BYTES[encoding] ?? [];
+  const add = (bytes: number[]): void => {
+    const text = decoder.decode(new Uint8Array(bytes));
+    if (text.length === 1 && text !== '\uFFFD') table.set(text.charCodeAt(0), bytes);
+  };
+  for (const [first, last] of leadBytes) {
+    for (let lead = first; lead <= last; lead++) for (let trail = 0x40; trail <= 0xFE; trail++) add([lead, trail]);
+  }
+  for (let byte = 0x80; byte <= 0xFF; byte++) add([byte]);
+  encoders.set(encoding, table);
+  return table;
+}
+
+/** Encode a string to bytes in the ANSI code page or the encoding given; `unknown` stands for what it does not have */
+export function encodeMBCS(s: string, encoding = _ansiEncoding, unknown = 0x3F): Uint8Array {
+  const out: number[] = [], table = encoderFor(encoding);
   for (let i = 0; i < s.length; i++) {
-    const cp = s.charCodeAt(i);
-    if (cp < 0x80) {
-      out.push(cp);
-    } else {
-      const bytes = rev.get(cp);
-      if (bytes) {
-        for (const b of bytes) out.push(b);
-      } else {
-        out.push(0x3F); // '?'
-      }
-    }
+    const unit = s.charCodeAt(i);
+    if (unit < 0x80) out.push(unit);
+    else out.push(...(table.get(unit) ?? [unknown]));
   }
   return new Uint8Array(out);
 }
 
-/** Decode MBCS bytes using the detected ANSI code page */
-export function decodeMBCS(bytes: Uint8Array): string {
-  // Fast path: all ASCII
-  let allAscii = true;
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] > 0x7F) { allAscii = false; break; }
-  }
-  if (allAscii) {
-    let s = '';
-    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-    return s;
-  }
-  try {
-    if (!_ansiDecoder) _ansiDecoder = new TextDecoder(_ansiEncoding);
-    return _ansiDecoder.decode(bytes);
-  } catch (_) {
-    let s = '';
-    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-    return s;
-  }
+/** Decode bytes in the ANSI code page or the encoding given */
+export function decodeMBCS(bytes: Uint8Array, encoding = _ansiEncoding): string {
+  if (bytes.every(byte => byte < 0x80)) return asciiText(bytes);
+  return decoderFor(encoding).decode(bytes);
+}
+
+function asciiText(bytes: Uint8Array): string {
+  let text = '';
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return text;
 }
 
 // Sparse 32-bit memory using 64KB segments, lazily allocated
@@ -374,12 +351,14 @@ export class Memory implements IMemory {
     return decodeMBCS(bytes);
   }
 
-  writeCString(addr: number, s: string): void {
+  /** Returns the length in bytes */
+  writeCString(addr: number, s: string): number {
     const bytes = encodeMBCS(s);
     for (let i = 0; i < bytes.length; i++) {
       this.writeU8(addr + i, bytes[i]);
     }
     this.writeU8(addr + bytes.length, 0);
+    return bytes.length;
   }
 
   readUTF16String(addr: number): string {

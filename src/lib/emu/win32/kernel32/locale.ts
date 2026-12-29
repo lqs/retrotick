@@ -1,12 +1,15 @@
 import type { Emulator } from '../../emulator';
-import { isLeadByte, leadByteRanges } from '../../memory';
+import { getAnsiCodePage, isLeadByte, leadByteRanges } from '../../memory';
 import { loadSettings, getLocalePreset } from '../../../regional-settings';
 
 export function registerLocale(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
+  const WINDOWS_1252 = 1252;
   kernel32.register('GetACP', 0, () => {
-    return getLocalePreset(emu.configuredLcid).ansiCodePage;
+    // Programs without a detected code page get the one of the regional settings
+    const codePage = getAnsiCodePage();
+    return codePage === WINDOWS_1252 ? getLocalePreset(emu.configuredLcid).ansiCodePage : codePage;
   });
 
   const CP_ACP = 0, CP_THREAD_ACP = 3;
@@ -402,6 +405,7 @@ export function registerLocale(emu: Emulator): void {
   kernel32.register('IsDBCSLeadByte', 1, () => isLeadByte(emu.readArg(0) & 0xFF) ? 1 : 0);
   kernel32.register('IsDBCSLeadByteEx', 2, () => isLeadByte(emu.readArg(1) & 0xFF, codePageArg(0)) ? 1 : 0);
   kernel32.register('GetUserDefaultLangID', 0, () => emu.configuredLcid & 0xFFFF);
+  kernel32.register('GetSystemDefaultLangID', 0, () => emu.configuredLcid & 0xFFFF);
 
   // --- Date/Time formatting helpers ---
 

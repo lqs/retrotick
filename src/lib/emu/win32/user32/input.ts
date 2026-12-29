@@ -39,6 +39,16 @@ export function registerInput(emu: Emulator): void {
     return 1;
   });
 
+  user32.register('SetKeyboardState', 1, () => { // (state)
+    const state = emu.readArg(0);
+    for (let vk = 0; vk < 256; vk++) {
+      if (emu.memory.readU8(state + vk) & 0x80) emu.keyStates.add(vk); else emu.keyStates.delete(vk);
+    }
+    return 1;
+  });
+  // The browser already gives the primary button as the left one
+  user32.register('SwapMouseButton', 1, () => 0);
+
   // MapVirtualKey(uCode, uMapType), MapVirtualKeyEx(uCode, uMapType, dwhkl)
   for (const [name, argCount] of [['MapVirtualKeyA', 2], ['MapVirtualKeyW', 2], ['MapVirtualKeyExA', 3], ['MapVirtualKeyExW', 3]] as const) {
     user32.register(name, argCount, () => mapVirtualKey(emu.readArg(0), emu.readArg(1)));
@@ -49,8 +59,8 @@ export function registerInput(emu: Emulator): void {
     const [lParam, buffer, size] = [0, 1, 2].map(i => emu.readArg(i));
     if (!buffer || size <= 0) return 0;
     const name = keyName(lParam).slice(0, size - 1);
-    if (wide) emu.memory.writeUTF16String(buffer, name);
-    else emu.memory.writeCString(buffer, name);
+    if (!wide) return emu.memory.writeCString(buffer, name);
+    emu.memory.writeUTF16String(buffer, name);
     return name.length;
   };
   user32.register('GetKeyNameTextA', 3, getKeyNameText(false));

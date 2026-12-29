@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { applyFont, fontPixelSize, type GdiCtx } from '../../../gdi';
+import { fillTextBitmap } from '../../emu-render';
 import { colorToCSS, getDCFont } from '../gdi32/_helpers';
 import {
   OPAQUE, DT_CENTER, DT_RIGHT, DT_VCENTER, DT_BOTTOM, DT_WORDBREAK, DT_SINGLELINE,
@@ -100,7 +101,7 @@ export function drawText(emu: Emulator, hdc: number, text: string, rectPtr: numb
       ctx.fillRect(x, y, w, lineH);
     }
     ctx.fillStyle = colorToCSS(dc.textColor);
-    ctx.fillText(line, x, y + lineH / 2);
+    fillTextBitmap(ctx, line, x, y + lineH / 2, !dc.sharpText);
     if (underline >= 0) {
       const ux = Math.round(x + ctx.measureText(line.slice(0, underline)).width);
       ctx.fillRect(ux, y + Math.round((lineH + size) / 2) - 1, Math.round(ctx.measureText(line[underline]).width), 1);

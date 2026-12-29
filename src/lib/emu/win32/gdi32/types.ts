@@ -13,6 +13,8 @@ export interface DCInfo {
   penPosX: number;
   penPosY: number;
   rop2: number;
+  /** Draw text without smoothing: the edges would mix with the color key of the surface */
+  sharpText?: boolean;
   textAlign?: number;
   textCharExtra?: number;
   textJustBreakCount?: number;
@@ -57,6 +59,7 @@ export interface BitmapInfo {
   monochrome?: boolean;
   dibBitsPtr?: number;  // emulator memory address of DIB section pixel data
   dibBpp?: number;      // bits per pixel of DIB section
+  dibMasks?: [number, number, number]; // red, green and blue of a 16-bit pixel; 5 bits each by default
   dibTopDown?: boolean; // DIB created with negative height (top-down row order)
   dibColorTable?: number[]; // palette colors (0x00BBGGRR) for <=8bpp DIB sections
   dimX?: number;        // logical dimension set by SetBitmapDimension

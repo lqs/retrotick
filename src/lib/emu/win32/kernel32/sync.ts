@@ -27,6 +27,13 @@ export function registerSync(emu: Emulator): void {
     return old;
   });
 
+  kernel32.register('InterlockedExchangeAdd', 2, () => {
+    const ptr = emu.readArg(0);
+    const old = emu.memory.readU32(ptr);
+    emu.memory.writeU32(ptr, (old + emu.readArg(1)) >>> 0);
+    return old;
+  });
+
   kernel32.register('InterlockedCompareExchange', 3, () => {
     const ptr = emu.readArg(0);
     const exchange = emu.readArg(1);

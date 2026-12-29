@@ -5,6 +5,7 @@ import { registerCreateProcess } from './create-process';
 import { registerHeap } from './heap';
 import { registerVirtualMemory } from './virtual-memory';
 import { registerString } from './string';
+import { registerTextConversion } from './text-conversion';
 import { registerSync } from './sync';
 import { registerWaits } from './waits';
 import { registerCriticalSections } from './critical-section';
@@ -27,6 +28,7 @@ export function registerKernel32(emu: Emulator): void {
   registerHeap(emu);
   registerVirtualMemory(emu);
   registerString(emu);
+  registerTextConversion(emu);
   registerSync(emu);
   registerWaits(emu);
   registerCriticalSections(emu);

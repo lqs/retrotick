@@ -10,6 +10,7 @@
  * `wide` controls whether %s reads UTF-16 and %S reads ANSI (wide=true)
  * or %s reads ANSI and %S reads UTF-16 (wide=false).
  */
+import { encodeMBCS } from './memory';
 
 import type { Memory } from './memory';
 
@@ -281,6 +282,15 @@ export function scanString(
   return matched;
 }
 
+/** Widths count characters of UTF-16 text, and bytes of ANSI text */
+const lengthIn = (text: string, wide: boolean): number => (wide ? text.length : encodeMBCS(text).length);
+
+function cutTo(length: number, text: string, wide: boolean): string {
+  let cut = text.slice(0, length);
+  while (cut && lengthIn(cut, wide) > length) cut = cut.slice(0, -1);
+  return cut;
+}
+
 export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: boolean): string {
   let result = '';
   let i = 0;
@@ -394,14 +404,14 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
         // %s: wide context → read wide; ANSI context → read ANSI
         const p = args.readU32();
         val = p ? (wide ? mem.readUTF16String(p) : mem.readCString(p)) : '(null)';
-        if (precision >= 0 && val.length > precision) val = val.slice(0, precision);
+        if (precision >= 0) val = cutTo(precision, val, wide);
         break;
       }
       case 'S': {
         // %S: opposite of %s
         const p = args.readU32();
         val = p ? (wide ? mem.readCString(p) : mem.readUTF16String(p)) : '(null)';
-        if (precision >= 0 && val.length > precision) val = val.slice(0, precision);
+        if (precision >= 0) val = cutTo(precision, val, wide);
         break;
       }
       case 'c': {
@@ -417,7 +427,7 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
       case 'n': {
         // %n writes the number of characters so far to a pointer
         const p = args.readU32();
-        if (p) mem.writeU32(p, result.length);
+        if (p) mem.writeU32(p, lengthIn(result, wide));
         continue;
       }
       default:
@@ -449,7 +459,7 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
     }
 
     // Apply width padding
-    const totalLen = sign.length + val.length;
+    const totalLen = sign.length + lengthIn(val, wide);
     if (width > totalLen) {
       const padLen = width - totalLen;
       if (flagMinus) {

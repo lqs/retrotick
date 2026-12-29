@@ -1,0 +1,50 @@
+export const MM_MCINOTIFY = 0x3B9;
+export const MCI_NOTIFY_SUCCESSFUL = 1, MCI_NOTIFY_SUPERSEDED = 2, MCI_NOTIFY_ABORTED = 4;
+
+// Commands
+export const MCI_OPEN = 0x0803, MCI_CLOSE = 0x0804, MCI_PLAY = 0x0806, MCI_SEEK = 0x0807, MCI_STOP = 0x0808, MCI_PAUSE = 0x0809;
+export const MCI_GETDEVCAPS = 0x080B, MCI_SET = 0x080D, MCI_SYSINFO = 0x0810, MCI_STATUS = 0x0814, MCI_RESUME = 0x0855;
+export const MCI_ALL_DEVICE_ID = 0xFFFFFFFF;
+
+// Flags
+export const MCI_NOTIFY = 0x1, MCI_WAIT = 0x2, MCI_FROM = 0x4, MCI_TO = 0x8;
+export const MCI_OPEN_ELEMENT = 0x200, MCI_OPEN_TYPE_ID = 0x1000, MCI_OPEN_TYPE = 0x2000;
+export const MCI_SEEK_TO_START = 0x100, MCI_SEEK_TO_END = 0x200;
+export const MCI_STATUS_ITEM = 0x100, MCI_STATUS_START = 0x200;
+export const MCI_SET_TIME_FORMAT = 0x400;
+export const MCI_SYSINFO_QUANTITY = 0x100;
+
+// Status items
+export const MCI_STATUS_LENGTH = 1, MCI_STATUS_POSITION = 2, MCI_STATUS_NUMBER_OF_TRACKS = 3, MCI_STATUS_MODE = 4;
+export const MCI_STATUS_MEDIA_PRESENT = 5, MCI_STATUS_TIME_FORMAT = 6, MCI_STATUS_READY = 7, MCI_STATUS_CURRENT_TRACK = 8;
+export const MCI_SEQ_STATUS_DIVTYPE = 0x400A;
+
+// Capabilities
+export const MCI_GETDEVCAPS_CAN_RECORD = 1, MCI_GETDEVCAPS_HAS_AUDIO = 2, MCI_GETDEVCAPS_HAS_VIDEO = 3, MCI_GETDEVCAPS_DEVICE_TYPE = 4;
+export const MCI_GETDEVCAPS_USES_FILES = 5, MCI_GETDEVCAPS_COMPOUND_DEVICE = 6, MCI_GETDEVCAPS_CAN_EJECT = 7;
+export const MCI_GETDEVCAPS_CAN_PLAY = 8, MCI_GETDEVCAPS_CAN_SAVE = 9;
+
+// Values
+export const MCI_DEVTYPE_SEQUENCER = 523;
+export const MCI_MODE_NOT_READY = 524, MCI_MODE_STOP = 525, MCI_MODE_PLAY = 526, MCI_MODE_PAUSE = 529;
+export const MCI_FORMAT_MILLISECONDS = 0, MCI_SEQ_FORMAT_SONGPTR = 0x4001;
+export const MCI_SEQ_DIV_PPQN = 1216, MCI_SEQ_DIV_SMPTE_24 = 1217;
+
+// Errors
+export const MCIERR_INVALID_DEVICE_ID = 257, MCIERR_UNRECOGNIZED_COMMAND = 261;
+export const MCIERR_MISSING_PARAMETER = 273, MCIERR_UNSUPPORTED_FUNCTION = 274, MCIERR_FILE_NOT_FOUND = 275, MCIERR_DEVICE_NOT_READY = 276;
+export const MCIERR_OUTOFRANGE = 282, MCIERR_INVALID_FILE = 296, MCIERR_NULL_PARAMETER_BLOCK = 297, MCIERR_DEVICE_NOT_INSTALLED = 306;
+
+export const MCI_ERROR_TEXTS: Record<number, string> = {
+  0: 'The specified command was carried out.',
+  [MCIERR_INVALID_DEVICE_ID]: 'Invalid MCI device ID.',
+  [MCIERR_UNRECOGNIZED_COMMAND]: 'The driver cannot recognize the specified command.',
+  [MCIERR_MISSING_PARAMETER]: 'A required parameter is missing.',
+  [MCIERR_UNSUPPORTED_FUNCTION]: 'The device does not support this command.',
+  [MCIERR_FILE_NOT_FOUND]: 'Cannot find the specified file.',
+  [MCIERR_DEVICE_NOT_READY]: 'The device is not ready.',
+  [MCIERR_OUTOFRANGE]: 'The specified parameter is out of range.',
+  [MCIERR_INVALID_FILE]: 'The file cannot be played on the specified MCI device.',
+  [MCIERR_NULL_PARAMETER_BLOCK]: 'A null parameter block was passed to MCI.',
+  [MCIERR_DEVICE_NOT_INSTALLED]: 'The specified device is not installed.',
+};

@@ -152,19 +152,20 @@ export class V86Memory implements IMemory {
         }
         return decodeMBCS(this.rt.vm.vmRead(va, count));
     }
-    writeCString(addr: number, s: string): void {
+    writeCString(addr: number, s: string): number {
         this.ensureFresh();
         const bytes = encodeMBCS(s);
         const va = addr >>> 0;
         if (va + bytes.length + 1 <= IDENTITY_LIMIT) {
             this.mem8.set(bytes, va);
             this.mem8[va + bytes.length] = 0;
-            return;
+            return bytes.length;
         }
         const full = new Uint8Array(bytes.length + 1);
         full.set(bytes);
         full[bytes.length] = 0;
         this.rt.vm.vmCopy(va, full);
+        return bytes.length;
     }
     readUTF16String(addr: number): string {
         let s = '';

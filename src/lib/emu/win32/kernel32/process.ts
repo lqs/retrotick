@@ -1,6 +1,11 @@
 import type { Emulator } from '../../emulator';
+import { saveOpenFiles } from './file-mapping';
 import type { ChildProcessHandle } from './create-process';
 import type { KernelRuntime } from '../../v86/kernel-runtime';
+import { ERROR_INVALID_HANDLE } from '../types';
+
+const CURRENT_THREAD = 0xFFFFFFFE; // pseudo-handle
+const STILL_ACTIVE = 259;
 
 /** Build EXCEPTION_RECORD + CONTEXT and dispatch to the SEH handler chain.
  *  The caller must already have popped its own thunk frame off the stack;
@@ -72,6 +77,7 @@ export function registerProcess(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
   kernel32.register('ExitProcess', 1, () => {
+    saveOpenFiles(emu);
     emu.exitCode = emu.readArg(0);
     emu.exitedNormally = true;
     emu.halted = true;
@@ -97,6 +103,7 @@ export function registerProcess(emu: Emulator): void {
     // Check if this is the current process (pseudo-handle or no valid child)
     const CURRENT_PROCESS_PSEUDO = 0xFFFFFFFF;
     if (hProcess === CURRENT_PROCESS_PSEUDO || hProcess === 0) {
+      saveOpenFiles(emu);
       emu.exitCode = uExitCode;
       emu.exitedNormally = true;
       emu.halted = true;
@@ -135,7 +142,18 @@ export function registerProcess(emu: Emulator): void {
     return 1;
   });
 
-  kernel32.register('TerminateThread', 2, () => 1);
+  const threadOf = (handle: number) => {
+    const kernel = emu._v86Runtime as KernelRuntime;
+    if (handle === CURRENT_THREAD) return kernel.current ?? undefined;
+    const tid = emu.handles.get<{ ktid?: number }>(handle)?.ktid;
+    return tid === undefined ? undefined : kernel.procByTid(tid);
+  };
+  kernel32.register('TerminateThread', 2, () => { // (thread, exitCode)
+    const thread = threadOf(emu.readArg(0));
+    if (!thread) { emu.lastError = ERROR_INVALID_HANDLE; return 0; }
+    (emu._v86Runtime as KernelRuntime).terminateThread(thread, emu.readArg(1));
+    return 1;
+  });
 
   // RaiseException — dispatch to SEH handler chain via FS:[0]
   kernel32.register('RaiseException', 4, () => {
@@ -306,9 +324,9 @@ export function registerProcess(emu: Emulator): void {
   });
 
   // Thread/priority stubs
-  kernel32.register('GetCurrentThread', 0, () => 0xFFFFFFFE); // pseudo-handle
+  kernel32.register('GetCurrentThread', 0, () => CURRENT_THREAD);
   kernel32.register('ExitThread', 1, () => {
-    (emu._v86Runtime as KernelRuntime).requestThreadExit();
+    (emu._v86Runtime as KernelRuntime).requestThreadExit(emu.readArg(0));
     return undefined;
   });
   kernel32.register('GetPriorityClass', 1, () => 0x20); // NORMAL_PRIORITY_CLASS
@@ -470,9 +488,9 @@ export function registerProcess(emu: Emulator): void {
 
   // GetExitCodeThread(hThread, lpExitCode) → BOOL
   kernel32.register('GetExitCodeThread', 2, () => {
-    const lpExitCode = emu.readArg(1);
-    const STILL_ACTIVE = 259;
-    if (lpExitCode) emu.memory.writeU32(lpExitCode, STILL_ACTIVE);
+    const thread = threadOf(emu.readArg(0)), exitCode = emu.readArg(1);
+    if (!thread) { emu.lastError = ERROR_INVALID_HANDLE; return 0; }
+    if (exitCode) emu.memory.writeU32(exitCode, thread.state === 'zombie' ? thread.exitCode : STILL_ACTIVE);
     return 1;
   });
 

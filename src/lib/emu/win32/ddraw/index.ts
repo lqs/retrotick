@@ -1,8 +1,10 @@
 import type { Emulator } from '../../emulator';
 import { ComClass, Identity } from '../com-class';
+import { createDirect3D } from '../d3d';
+import { TEXTURE_ARGS, textureMethods } from '../d3d/texture';
 import { DDERR_INVALIDPARAMS, DDRAW_VERSIONS, DD_OK, E_NOINTERFACE } from './constants';
 import { addressOf, type Clipper, type Context, type DirectDraw, type Palette, type Surface, type View } from './context';
-import { SurfaceFactory, directDrawArgs, directDrawMethods } from './directdraw';
+import { SurfaceFactory, directDrawArgs, directDrawMethods, queryDirectDraw } from './directdraw';
 import { Display } from './display';
 import { CLIPPER_ARGS, PALETTE_ARGS, clipperMethods, paletteMethods } from './palette-clipper';
 import { SURFACE_ARGS, presentSurface, surfaceMethods } from './surface';
@@ -18,27 +20,40 @@ class DirectDrawClasses extends ComClass<View<DirectDraw>> {
   override get(address: number): View<DirectDraw> | undefined { return this.first.get(address) ?? super.get(address); }
 }
 
-function createContext(emu: Emulator): Context {
+export interface DirectDrawParts { ctx: Context; factory: SurfaceFactory }
+
+const parts = new WeakMap<Emulator, DirectDrawParts>();
+
+/** The one DirectDraw of a process, for the other parts of DirectX that draw on its surfaces */
+export function directDrawOf(emu: Emulator): DirectDrawParts {
+  let found = parts.get(emu);
+  if (!found) parts.set(emu, found = createParts(emu));
+  return found;
+}
+
+function createParts(emu: Emulator): DirectDrawParts {
   const lazy = (): Context => ctx;
   const ddMethods = directDrawMethods(lazy, () => factory);
   const paletteChanged = (palette: Palette): void => {
     for (const { primary } of ctx.objects) if (primary && ctx.palettes.get(primary.palette) === palette) presentSurface(ctx, primary);
   };
+  let direct3dOf: Context['direct3dOf'] | null = null;
   const ctx: Context = {
     emu, display: new Display(emu), objects: new Set(),
     directDraws: new DirectDrawClasses(emu, new ComClass(emu, 'IDirectDraw', directDrawArgs(1), ddMethods), ddMethods),
     surfaces: new ComClass<View<Surface>>(emu, 'IDirectDrawSurface7', SURFACE_ARGS, surfaceMethods(lazy, s => factory.destroy(s))),
+    textures: new ComClass<Surface>(emu, 'IDirect3DTexture2', TEXTURE_ARGS, textureMethods(lazy, s => factory.destroy(s))),
+    direct3dOf: object => (direct3dOf ??= createDirect3D(ctx, owner => queryDirectDraw(ctx, owner, 1)))(object),
     palettes: new ComClass<Palette>(emu, 'IDirectDrawPalette', PALETTE_ARGS, paletteMethods(lazy, paletteChanged)),
     clippers: new ComClass<Clipper>(emu, 'IDirectDrawClipper', CLIPPER_ARGS, clipperMethods(lazy)),
   };
   const factory = new SurfaceFactory(ctx);
-  return ctx;
+  return { ctx, factory };
 }
 
 export function registerDdraw(emu: Emulator): void {
   const ddraw = emu.registerDll('DDRAW.DLL');
-  let ctx: Context | null = null;
-  const context = (): Context => (ctx ??= createContext(emu));
+  const context = (): Context => directDrawOf(emu).ctx;
 
   const create = (out: number, version: number): number => {
     if (!out) return DDERR_INVALIDPARAMS;

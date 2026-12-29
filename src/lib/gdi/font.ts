@@ -3,10 +3,14 @@
 // CSS font shorthand is produced by `toCSSFont` so canvas measurement and
 // fillText pick up exactly the same font selection.
 
+import { pixelFont } from './pixel-font';
+
 export const FW_NORMAL = 400;
 export const FW_BOLD = 700;
 
 export const DEFAULT_PIXEL_HEIGHT = 13;
+/** Height of a line compared with that of its characters */
+const CELL_TO_CHARACTER = 1.2;
 
 /** Display DPI assumed for px ↔ point math. Mirrors GDI's screen LOGPIXELSY
  *  default and keeps HLP halfPoints conversions identical to WinHelp's
@@ -23,6 +27,11 @@ export interface GdiFont {
   underline: boolean;
   strikeout: boolean;
   faceName: string;
+  charset?: number;
+  /** ANSI code page of the character set; tells which language the glyphs are for */
+  codePage?: number;
+  /** Drawn on a bitmap of the emulated screen: small sizes use pixel fonts */
+  onBitmap?: boolean;
 }
 
 export function makeFont(partial: Partial<GdiFont> = {}): GdiFont {
@@ -33,6 +42,9 @@ export function makeFont(partial: Partial<GdiFont> = {}): GdiFont {
     underline: !!partial.underline,
     strikeout: !!partial.strikeout,
     faceName: partial.faceName || 'Tahoma',
+    charset: partial.charset,
+    codePage: partial.codePage,
+    onBitmap: partial.onBitmap,
   };
 }
 
@@ -104,6 +116,8 @@ export function fontFamilyFallback(faceName: string): string {
  *  fonts present on macOS / Win11 / Ubuntu / common Linux distros. */
 export function toCSSFont(font: GdiFont): string {
   const px = fontPixelSize(font);
+  const pixel = font.onBitmap ? pixelFont(font, font.height > 0 ? Math.round(px / CELL_TO_CHARACTER) : px) : null;
+  if (pixel) return `${font.weight >= FW_BOLD ? 'bold ' : ''}${pixel.size}px ${pixel.families}, ${fontFamilyFallback(font.faceName)}`;
   const style = font.italic ? 'italic ' : '';
   const weight = font.weight >= FW_BOLD ? 'bold ' : '';
   return `${style}${weight}${px}px ${fontFamilyFallback(font.faceName)}`;

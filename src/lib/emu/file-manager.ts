@@ -57,7 +57,7 @@ export interface FileManager {
   onFileDelete?: (fileName: string) => void;
   onFileSaveExternal?: (name: string, data: ArrayBuffer) => void;
 
-  /** Called when a modified file handle is closed — persists data */
+  /** Store a file that was written to; called when its handle is closed and when it is flushed */
   persistOnClose(file: OpenFile): void;
 
   // ---- Path operations ----
@@ -183,6 +183,7 @@ export class DefaultFileManager implements FileManager {
         this.onFileSaveExternal(name, data.slice().buffer);
       }
     }
+    file.modified = false;
   }
 
   // ---- Path operations ----

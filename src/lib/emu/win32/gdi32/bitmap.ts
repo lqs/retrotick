@@ -10,10 +10,12 @@ import type { DCInfo } from './types';
 import type { WindowInfo } from '../user32/types';
 import { colorToCSS, disableSmoothing } from './_helpers';
 import { decodeDib } from '../../../pe/decode-dib';
+import { decodeDibRow, encodeDibRow, readMasks, strideOf } from './dib-pixels';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
 import { resolvePaletteColors } from './palette';
 import { emuCompleteThunk } from '../../emu-exec';
 import { drawWithRop2, rectBounds, rop3ToRop2, R2_COPYPEN, R2_NOT } from '../../gdi-rop2';
+import { stretchBlt } from '../../stretch';
 
 export function registerBitmap(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -93,6 +95,7 @@ export function registerBitmap(emu: Emulator): void {
     const bmp: BitmapInfo = {
       width: w, height: h, canvas, ctx,
       dibBitsPtr: pixelBuf, dibBpp: bpp, dibTopDown: rawHeight < 0, dibColorTable,
+      dibMasks: bpp === 16 ? readMasks(emu.memory, bmiPtr) : undefined,
     };
     return emu.handles.alloc('bitmap', bmp);
   });
@@ -198,12 +201,12 @@ export function registerBitmap(emu: Emulator): void {
     const biWidth = Math.abs(emu.memory.readI32(bmiPtr + 4));
     const biHeight = emu.memory.readI32(bmiPtr + 8);
     const biBitCount = emu.memory.readU16(bmiPtr + 14);
-    const biCompression = emu.memory.readU32(bmiPtr + 16);
     const biClrUsed = emu.memory.readU32(bmiPtr + 32);
     const isBottomUp = biHeight > 0;
     const absHeight = Math.abs(biHeight);
 
-    if (biCompression !== 0) return 0; // Only support BI_RGB
+    const masks = readMasks(emu.memory, bmiPtr);
+    if (!masks) return 0;
 
     // Build palette for indexed formats
     const numColors = biClrUsed || (biBitCount <= 8 ? (1 << biBitCount) : 0);
@@ -222,15 +225,7 @@ export function registerBitmap(emu: Emulator): void {
       }
     }
 
-    // Calculate row stride in the DIB data
-    let paddedRow: number;
-    if (biBitCount === 1) paddedRow = ((Math.ceil(biWidth / 8)) + 3) & ~3;
-    else if (biBitCount === 4) paddedRow = ((Math.ceil(biWidth / 2)) + 3) & ~3;
-    else if (biBitCount === 8) paddedRow = (biWidth + 3) & ~3;
-    else if (biBitCount === 24) paddedRow = (biWidth * 3 + 3) & ~3;
-    else if (biBitCount === 32) paddedRow = biWidth * 4;
-    else return 0;
-
+    const paddedRow = strideOf(biWidth, biBitCount), colors = palette.map(([r, g, b]) => (r << 16) | (g << 8) | b);
     const drawW = Math.min(width, biWidth - xSrc);
     const drawH = Math.min(height, absHeight);
     if (drawW <= 0 || drawH <= 0) return 0;
@@ -251,35 +246,7 @@ export function registerBitmap(emu: Emulator): void {
 
       const rowStart = bitsPtr + bufferRow * paddedRow;
 
-      for (let x = 0; x < drawW; x++) {
-        const sx = xSrc + x;
-        const off = (y * drawW + x) * 4;
-        let r = 0, g = 0, b = 0;
-
-        if (biBitCount === 4) {
-          const byteVal = emu.memory.readU8(rowStart + (sx >> 1));
-          const idx = (sx & 1) === 0 ? (byteVal >> 4) & 0x0F : byteVal & 0x0F;
-          [r, g, b] = palette[idx] || [0, 0, 0];
-        } else if (biBitCount === 8) {
-          const idx = emu.memory.readU8(rowStart + sx);
-          [r, g, b] = palette[idx] || [0, 0, 0];
-        } else if (biBitCount === 1) {
-          const idx = (emu.memory.readU8(rowStart + (sx >> 3)) >> (7 - (sx & 7))) & 1;
-          [r, g, b] = palette[idx] || [0, 0, 0];
-        } else if (biBitCount === 24) {
-          const srcOff = rowStart + sx * 3;
-          b = emu.memory.readU8(srcOff);
-          g = emu.memory.readU8(srcOff + 1);
-          r = emu.memory.readU8(srcOff + 2);
-        } else if (biBitCount === 32) {
-          const srcOff = rowStart + sx * 4;
-          b = emu.memory.readU8(srcOff);
-          g = emu.memory.readU8(srcOff + 1);
-          r = emu.memory.readU8(srcOff + 2);
-        }
-
-        px[off] = r; px[off + 1] = g; px[off + 2] = b; px[off + 3] = 255;
-      }
+      decodeDibRow(emu.memory.slice(rowStart, paddedRow), 0, xSrc, drawW, biBitCount, masks, colors, px, y * drawW * 4);
     }
 
     dcPutImageData(dc, imgData, xDest, yDest);
@@ -297,11 +264,11 @@ export function registerBitmap(emu: Emulator): void {
     const biWidth = Math.abs(emu.memory.readI32(bmiPtr + 4));
     const biHeight = emu.memory.readI32(bmiPtr + 8);
     const biBitCount = emu.memory.readU16(bmiPtr + 14);
-    const biCompression = emu.memory.readU32(bmiPtr + 16);
     const biClrUsed = emu.memory.readU32(bmiPtr + 32);
     const isBottomUp = biHeight > 0;
     const absHeight = Math.abs(biHeight);
-    if (biCompression !== 0) return null; // BI_RGB only
+    const masks = readMasks(emu.memory, bmiPtr);
+    if (!masks) return null;
 
     const numColors = biClrUsed || (biBitCount <= 8 ? (1 << biBitCount) : 0);
     let palette: [number, number, number][];
@@ -318,14 +285,7 @@ export function registerBitmap(emu: Emulator): void {
       }
     }
 
-    let paddedRow: number;
-    if (biBitCount === 1) paddedRow = ((Math.ceil(biWidth / 8)) + 3) & ~3;
-    else if (biBitCount === 4) paddedRow = ((Math.ceil(biWidth / 2)) + 3) & ~3;
-    else if (biBitCount === 8) paddedRow = (biWidth + 3) & ~3;
-    else if (biBitCount === 24) paddedRow = (biWidth * 3 + 3) & ~3;
-    else if (biBitCount === 32) paddedRow = biWidth * 4;
-    else return null;
-
+    const paddedRow = strideOf(biWidth, biBitCount), colors = palette.map(([r, g, b]) => (r << 16) | (g << 8) | b);
     const drawW = Math.min(w, biWidth - xSrc);
     const drawH = Math.min(h, absHeight - ySrc);
     if (drawW <= 0 || drawH <= 0) return null;
@@ -336,33 +296,7 @@ export function registerBitmap(emu: Emulator): void {
       const imageRow = ySrc + y; // y=0 at top of image
       const dataRow = isBottomUp ? (absHeight - 1 - imageRow) : imageRow;
       const rowStart = bitsPtr + dataRow * paddedRow;
-      for (let x = 0; x < drawW; x++) {
-        const sx = xSrc + x;
-        const off = (y * drawW + x) * 4;
-        let r = 0, g = 0, b = 0;
-        if (biBitCount === 4) {
-          const byteVal = emu.memory.readU8(rowStart + (sx >> 1));
-          const idx = (sx & 1) === 0 ? (byteVal >> 4) & 0x0F : byteVal & 0x0F;
-          [r, g, b] = palette[idx] || [0, 0, 0];
-        } else if (biBitCount === 8) {
-          const idx = emu.memory.readU8(rowStart + sx);
-          [r, g, b] = palette[idx] || [0, 0, 0];
-        } else if (biBitCount === 1) {
-          const idx = (emu.memory.readU8(rowStart + (sx >> 3)) >> (7 - (sx & 7))) & 1;
-          [r, g, b] = palette[idx] || [0, 0, 0];
-        } else if (biBitCount === 24) {
-          const srcOff = rowStart + sx * 3;
-          b = emu.memory.readU8(srcOff);
-          g = emu.memory.readU8(srcOff + 1);
-          r = emu.memory.readU8(srcOff + 2);
-        } else if (biBitCount === 32) {
-          const srcOff = rowStart + sx * 4;
-          b = emu.memory.readU8(srcOff);
-          g = emu.memory.readU8(srcOff + 1);
-          r = emu.memory.readU8(srcOff + 2);
-        }
-        px[off] = r; px[off + 1] = g; px[off + 2] = b; px[off + 3] = 255;
-      }
+      decodeDibRow(emu.memory.slice(rowStart, paddedRow), 0, xSrc, drawW, biBitCount, masks, colors, px, y * drawW * 4);
     }
     return imgData;
   }
@@ -705,6 +639,7 @@ export function registerBitmap(emu: Emulator): void {
       }
     }
 
+    const masks = readMasks(emu.memory, lpbmi), pixel = new Uint8ClampedArray(4), encoded = new Uint8Array(2);
     const lines = Math.min(cScanLines, srcHeight);
     for (let y = 0; y < lines; y++) {
       const srcRow = lpvBits + (uStartScan + y) * srcStride;
@@ -712,7 +647,10 @@ export function registerBitmap(emu: Emulator): void {
 
       for (let x = 0; x < bmp.width && x < srcWidth; x++) {
         let r = 0, g = 0, b = 0;
-        if (srcBpp === 24) {
+        if (srcBpp === 16) {
+          decodeDibRow(emu.memory.slice(srcRow + x * 2, 2), 0, 0, 1, srcBpp, masks, [], pixel, 0);
+          [r, g, b] = pixel;
+        } else if (srcBpp === 24) {
           b = emu.memory.readU8(srcRow + x * 3);
           g = emu.memory.readU8(srcRow + x * 3 + 1);
           r = emu.memory.readU8(srcRow + x * 3 + 2);
@@ -740,6 +678,10 @@ export function registerBitmap(emu: Emulator): void {
           emu.memory.writeU8(dstRow + x * 3, b);
           emu.memory.writeU8(dstRow + x * 3 + 1, g);
           emu.memory.writeU8(dstRow + x * 3 + 2, r);
+        } else if (dstBpp === 16) {
+          pixel.set([r, g, b]);
+          encodeDibRow(pixel, 0, 1, dstBpp, bmp.dibMasks, encoded, 0);
+          emu.memory.copyFrom(dstRow + x * 2, encoded);
         } else if (dstBpp === 32) {
           emu.memory.writeU8(dstRow + x * 4, b);
           emu.memory.writeU8(dstRow + x * 4 + 1, g);
@@ -751,26 +693,18 @@ export function registerBitmap(emu: Emulator): void {
     return lines;
   });
 
+  // StretchBlt(hdcDest, x, y, width, height, hdcSrc, x, y, width, height, rop)
   gdi32.register('StretchBlt', 11, () => {
-    const hdcDest = emu.readArg(0);
-    const xDst = emu.readArg(1) | 0;
-    const yDst = emu.readArg(2) | 0;
-    const wDst = emu.readArg(3);
-    const hDst = emu.readArg(4);
-    const hdcSrc = emu.readArg(5);
-    const xSrc = emu.readArg(6) | 0;
-    const ySrc = emu.readArg(7) | 0;
-    const wSrc = emu.readArg(8);
-    const hSrc = emu.readArg(9);
-    const _rop = emu.readArg(10);
-
-    const dstDC = emu.getDC(hdcDest);
-    const srcDC = emu.getDC(hdcSrc);
+    const hdcDest = emu.readArg(0), dstDC = emu.getDC(hdcDest), srcDC = emu.getDC(emu.readArg(5));
     if (!dstDC || !srcDC) return 0;
-
+    const areaArg = (index: number) => {
+      const [x, y, width, height] = [0, 1, 2, 3].map(i => emu.readArg(index + i) | 0);
+      return { x, y, width, height };
+    };
+    const from = areaArg(6);
     syncDibToCanvas(emu, srcDC);
-    const src = toCanvasPoint(srcDC, xSrc, ySrc);
-    dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, wSrc, hSrc, xDst, yDst, wDst, hDst);
+    syncDibToCanvas(emu, dstDC);
+    stretchBlt(dstDC, areaArg(1), srcDC.canvas, { ...from, ...toCanvasPoint(srcDC, from.x, from.y) }, emu.readArg(10));
     emu.syncDCToCanvas(hdcDest);
     return 1;
   });

@@ -1,6 +1,8 @@
+const BI_BITFIELDS = 3;
+
 /** Decode a DIB (Device-Independent Bitmap) byte array into an OffscreenCanvas.
  *  Supports BITMAPCOREHEADER (12 bytes) and BITMAPINFOHEADER (40+ bytes),
- *  1/4/8/24/32 bpp uncompressed, plus RLE8 (compression=1) and RLE4 (compression=2).
+ *  1/4/8/16/24/32 bpp uncompressed, plus RLE8 (compression=1) and RLE4 (compression=2).
  */
 export function decodeDib(dibData: Uint8Array): {
   canvas: OffscreenCanvas;
@@ -88,6 +90,19 @@ export function decodeDib(dibData: Uint8Array): {
         const [r, g, b] = palette[idx] || [0, 0, 0];
         const off = (y * width + x) * 4;
         px[off] = r; px[off + 1] = g; px[off + 2] = b; px[off + 3] = 255;
+      }
+    }
+  } else if ((compression === 0 || compression === BI_BITFIELDS) && bitCount === 16) {
+    // Without masks 5 bits for each color; the masks follow the header, or are part of a longer one
+    const masks = compression === 0 ? [0x7C00, 0x03E0, 0x001F] : [0, 4, 8].map(offset => dv.getUint32(40 + offset, true));
+    const start = compression === BI_BITFIELDS && headerSize === 40 ? pixelDataStart + 12 : pixelDataStart;
+    const paddedRow = (width * 2 + 3) & ~3;
+    for (let y = 0; y < height; y++) {
+      const rowStart = start + (isBottomUp ? (height - 1 - y) : y) * paddedRow;
+      for (let x = 0; x < width; x++) {
+        const pixel = dv.getUint16(rowStart + x * 2, true), off = (y * width + x) * 4;
+        masks.forEach((mask, i) => { px[off + i] = Math.round(((pixel & mask) * 255) / mask); });
+        px[off + 3] = 255;
       }
     }
   } else if (compression === 0 && bitCount === 24) {

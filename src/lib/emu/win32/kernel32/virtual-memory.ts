@@ -1,6 +1,6 @@
 import type { Emulator } from '../../emulator';
 import type { KernelRuntime } from '../../v86/kernel-runtime';
-import { ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY } from '../types';
+import { ERROR_ACCESS_DENIED, ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY } from '../types';
 
 const PAGE_SIZE = 0x1000, ALLOCATION_GRANULARITY = 0x10000;
 const MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000, MEM_DECOMMIT = 0x4000, MEM_RELEASE = 0x8000;
@@ -99,10 +99,17 @@ export function registerVirtualMemory(emu: Emulator): void {
     return 1;
   });
 
-  kernel32.register('VirtualProtect', 4, () => { // (address, size, protect, oldProtect)
-    const old = kernel()?.kSetProtect(emu.readArg(0), emu.readArg(1), emu.readArg(2)) ?? PAGE_EXECUTE_READWRITE;
-    if (emu.readArg(3)) emu.memory.writeU32(emu.readArg(3), old);
+  const protect = (first: number): number => { // (address, size, protect, oldProtect) from argument `first`
+    const [address, size, protection, oldProtection] = [0, 1, 2, 3].map(i => emu.readArg(first + i));
+    const old = kernel()?.kSetProtect(address, size, protection) ?? PAGE_EXECUTE_READWRITE;
+    if (oldProtection) emu.memory.writeU32(oldProtection, old);
     return 1;
+  };
+  kernel32.register('VirtualProtect', 4, () => protect(0));
+  // VirtualProtectEx(process, ...): only for the calling process
+  kernel32.register('VirtualProtectEx', 5, () => {
+    const process = emu.handles.get<{ kpid?: number; subsystem?: number }>(emu.readArg(0));
+    return process?.kpid !== undefined || process?.subsystem !== undefined ? fail(ERROR_ACCESS_DENIED) : protect(1);
   });
 
   // Nothing is ever paged out

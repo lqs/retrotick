@@ -3,7 +3,7 @@
 // targets the kernel backend: per-process AddressSpace, int 0x2E API gate,
 // real Windows TEB/PEB addresses.
 
-import { Emulator } from '../emulator';
+import { Emulator, type DllStart, type LoadedLibrary } from '../emulator';
 import type { Memory } from '../memory';
 import { preloadStrings } from '../emu-thunks-pe';
 import { handleSehDispatchReturn } from '../emu-window';
@@ -52,6 +52,7 @@ import { registerWs2_32 } from '../win32/ws2_32';
 import { registerOpengl32 } from '../win32/opengl32';
 import { registerGlu32 } from '../win32/glu32';
 import { registerDdraw } from '../win32/ddraw';
+import { registerDinput } from '../win32/dinput';
 import { registerUxtheme } from '../win32/uxtheme';
 import { registerMsacm32 } from '../win32/msacm32';
 import { registerWinspool } from '../win32/winspool';
@@ -95,7 +96,7 @@ function registerAllDlls(emu: Emulator): void {
     registerOleaut32(emu); registerOle32(emu); registerNtdll(emu); registerWs2_32(emu);
     registerOpengl32(emu); registerGlu32(emu); registerDdraw(emu);
     registerUxtheme(emu); registerMsacm32(emu); registerWinspool(emu); registerDsound(emu);
-    registerDplayx(emu); registerMsvfw32(emu);
+    registerDinput(emu); registerDplayx(emu); registerMsvfw32(emu);
     registerIphlpapi(emu); registerSecur32(emu); registerSetupapi(emu); registerMpr(emu);
     registerImm32(emu); registerMsimg32(emu); registerVdmdbg(emu); registerWinsta(emu);
     registerUtildll(emu); registerNetapi32(emu);
@@ -263,7 +264,7 @@ export function createProcessOnKernel(
     // address space below; their real exports resolve imports to actual code.
     const siblingByName = new Map<string, Map<string, number>>();
     const siblingByOrd = new Map<string, Map<number, number>>();
-    const dllMainCalls: { entryVA: number; hModule: number }[] = [];
+    const dllMainCalls: DllStart[] = [];
 
     // Resolve each import to a thunk id wrapping the emu.apiDefs handler, a real
     // sibling-DLL export, or a direct data cell for known CRT data exports.
@@ -334,27 +335,31 @@ export function createProcessOnKernel(
 
     // DLL loading shared by bootstrap (static, before entry) and runtime
     // (LoadLibrary). Loads one DLL into this process's address space, resolves its
-    // imports, registers its exports for GetProcAddress / IAT resolution. Returns
-    // its entry VA (0 if none) so the caller can run DllMain — at bootstrap via the
-    // boot stub, at runtime synchronously via callRing3Callback.
+    // imports, registers its exports for GetProcAddress / IAT resolution. DllMain
+    // calls to make are added to `starts`, those of the DLLs it depends on first; the
+    // caller makes them — at bootstrap in the boot stub, at runtime in LoadLibrary.
     const dllDone = new Set<string>();
     let nextDllBase = FIRST_DLL_BASE;
+    const dllPaths = new Map<string, string>(); // relative to the program's folder
     const findDllBytes = (upperName: string): ArrayBuffer | undefined => {
         for (const [fname, data] of emu.additionalFiles) {
-            if (fname.replace(/.*[/\\]/, '').toUpperCase() === upperName) return data;
+            if (fname.replace(/.*[/\\]/, '').toUpperCase() === upperName) {
+                dllPaths.set(upperName, fname);
+                return data;
+            }
         }
         return undefined;
     };
-    const loadKernelDLL = (upperName: string, bytes: ArrayBuffer): { base: number; entryVA: number } | null => {
+    const loadKernelDLL = (upperName: string, bytes: ArrayBuffer, starts: DllStart[]): number => {
         if (dllDone.has(upperName)) {
             const m = emu.loadedModules.get(upperName.toLowerCase());
-            return m ? { base: m.base, entryVA: 0 } : null;
+            return m ? m.base : 0;
         }
         dllDone.add(upperName);
         try {
             // Load any sub-dependencies present in additionalFiles first.
             for (const sub of scanImportDLLs(bytes)) {
-                if (!dllDone.has(sub)) { const sb = findDllBytes(sub); if (sb) loadKernelDLL(sub, sb); }
+                if (!dllDone.has(sub)) { const sb = findDllBytes(sub); if (sb) loadKernelDLL(sub, sb, starts); }
             }
             const dllPeInfo = parsePE(bytes);
             detectCodePageOfDll(dllPeInfo, bytes);
@@ -370,7 +375,7 @@ export function createProcessOnKernel(
             }
             siblingByName.set(upperName, byName);
             siblingByOrd.set(upperName, byOrd);
-            emu.loadedModules.set(upperName.toLowerCase(), { base: dllPe.imageBase, imageBase: dllPe.imageBase, resourceRva: dllPeInfo.optionalHeader.dataDirectories?.[2]?.virtualAddress ?? 0, sizeOfImage: dllPe.sizeOfImage });
+            emu.loadedModules.set(upperName.toLowerCase(), { path: dllPaths.get(upperName), base: dllPe.imageBase, imageBase: dllPe.imageBase, resourceRva: dllPeInfo.optionalHeader.dataDirectories?.[2]?.virtualAddress ?? 0, sizeOfImage: dllPe.sizeOfImage });
             emu.loadedDllExports.set(upperName.toLowerCase(), { base: dllPe.imageBase, exports });
             // Advance past EVERYTHING this load placed — the image AND its int-0x2E
             // thunk pool (which sits right after the image). Using imageBase+sizeOfImage
@@ -378,36 +383,30 @@ export function createProcessOnKernel(
             // point at thunks overwritten by the next image → wild indirect calls.
             nextDllBase = ((dllPe.stackTop + 0xFFFF) & ~0xFFFF) >>> 0;
             console.log(`[kernel-dll] loaded ${upperName} @0x${dllPe.imageBase.toString(16)}, ${exports.length} exports`);
-            return { base: dllPe.imageBase, entryVA: dllPe.entryVA !== dllPe.imageBase ? dllPe.entryVA : 0 };
-        } catch (e) { console.warn(`[kernel-dll] failed to load ${upperName}:`, (e as Error).message); return null; }
+            if (dllPe.entryVA !== dllPe.imageBase) starts.push({ entryVA: dllPe.entryVA, hModule: dllPe.imageBase });
+            return dllPe.imageBase;
+        } catch (e) { console.warn(`[kernel-dll] failed to load ${upperName}:`, (e as Error).message); return 0; }
     };
 
     // Statically load the sibling DLLs the EXE imports; DllMain runs via the boot
     // stub before the entry point.
     for (const dllName of scanImportDLLs(ab)) {
         const bytes = findDllBytes(dllName);
-        if (!bytes) continue;
-        const r = loadKernelDLL(dllName, bytes);
-        if (r && r.entryVA) dllMainCalls.push({ entryVA: r.entryVA, hModule: r.base });
+        if (bytes) loadKernelDLL(dllName, bytes, dllMainCalls);
     }
 
     // Runtime LoadLibrary hook.
-    // Loads the DLL into this AS and runs its DllMain(DLL_PROCESS_ATTACH) now via a
-    // synchronous ring3 callback. Returns the module base, or 0 if unavailable.
-    emu._kernelLoadLibrary = (rawName: string, data?: ArrayBuffer): number => {
+    // Loads the DLL into this AS; the LoadLibrary handler makes the DllMain calls.
+    emu._kernelLoadLibrary = (rawName: string, data?: ArrayBuffer): LoadedLibrary | null => {
         const base0 = rawName.replace(/^.*[\\/]/, '');
         const upper = (base0.includes('.') ? base0 : base0 + '.dll').toUpperCase();
         const existing = emu.loadedModules.get(upper.toLowerCase());
-        if (existing) return existing.base;
+        if (existing) return { base: existing.base, starts: [] };
         const bytes = data ?? findDllBytes(upper);
-        if (!bytes) return 0;
-        const r = loadKernelDLL(upper, bytes);
-        if (!r) return 0;
-        if (r.entryVA) {
-            try { rt.callRing3Callback(r.entryVA, [r.base, 1 /* DLL_PROCESS_ATTACH */, 0], emu); }
-            catch (e) { console.warn(`[kernel-dll] ${upper} DllMain threw:`, (e as Error).message); }
-        }
-        return r.base;
+        if (!bytes) return null;
+        const starts: DllStart[] = [];
+        const base = loadKernelDLL(upper, bytes, starts);
+        return base ? { base, starts } : null;
     };
 
     const loaded = loadPEIntoAddressSpace(ab, proc.as, resolve);

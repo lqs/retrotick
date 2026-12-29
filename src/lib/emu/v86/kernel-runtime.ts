@@ -7,7 +7,7 @@
 
 import { InterruptControllers } from '../machine/pic';
 import { FrameAllocator } from './frame';
-import { AddressSpace, buildSharedKernelTables, type SharedKernel, kernelStackTop } from './addrspace';
+import { AddressSpace, buildSharedKernelTables, type SharedKernel } from './addrspace';
 import {
     installKernelImage, buildBootBios, installBootGdtPtr, patchFsBase, patchTssEsp0, INIT_ESP,
 } from './kernel-stub';
@@ -42,7 +42,11 @@ export interface KCpuSnapshot {
 /** How long a thread may keep the CPU while others are ready */
 const QUANTUM_MS = 15;
 
+/** Memory of a thread in its process, used again after it has ended */
+interface ThreadMemory { tebVA: number; tlsArray: number; stackBase: number; stackSize: number }
+
 export interface KProc {
+    memory?: ThreadMemory; // none for main threads
     pid: number;
     cpuMs: number;      // time spent running
     tid: number;        // thread id (each schedulable entity; main thread tid = pid+1)
@@ -197,7 +201,7 @@ export class KernelRuntime implements KernelMemHost {
         const proc: KProc = {
             pid: this.nextPid, tid: this.nextPid + 1, as,
             entryVA: 0, userStackTop: 0, tebVA: 0,
-            ring0StackTop: kernelStackTop(this.procs.length),
+            ring0StackTop: this.shared.allocStack(),
             cbReturnVA: USER_SHIM_VA,
             state: 'new', snap: null, parkedR0esp: 0, pendingRet: undefined, cbState: null,
             protect: new Map(), reserved: new Map(),
@@ -240,7 +244,10 @@ export class KernelRuntime implements KernelMemHost {
     private nextTebIndex = 1; // index 0 = a process's main-thread TEB at TEB_VA_BASE
     private nextTid = 0x400;
     private _pendingThreadExit = false;
-    requestThreadExit(): void { this._pendingThreadExit = true; }
+    requestThreadExit(exitCode: number): void {
+        if (this.current) this.current.exitCode = exitCode;
+        this._pendingThreadExit = true;
+    }
 
     /** CreateThread: a thread is a schedulable entity sharing its process's
      *  address space + Emulator view, with its own ring0/ring3 stack, TEB, and
@@ -248,59 +255,99 @@ export class KernelRuntime implements KernelMemHost {
      *  launcher (ECX=entry, EDX=stack-with-param). */
     createThread(parent: KProc, entry: number, param: number, stackSize = 0x100000, suspended = false): KProc {
         const as = parent.as;
-        // TEBs descend a page at a time from TEB_VA_BASE (0x7FFDE000). The
-        // callback-return shim page (USER_SHIM_VA = 0x7FFDC000) sits in that descent
-        // — the 3rd thread would otherwise get its TEB mapped over the shim, so a
-        // callback returning to cbReturnVA (=USER_SHIM_VA) would execute the TEB as
-        // code and wild-jump. Skip the shim page (and stay clear of PEB/KUSER above).
-        while (((TEB_VA_BASE - this.nextTebIndex * PAGE_SIZE) >>> 0) === USER_SHIM_VA) this.nextTebIndex++;
+        const { memory, reused } = this.allocThreadMemory(parent, stackSize);
         const t: KProc = {
             pid: parent.pid, tid: this.nextTid++, as, emu: parent.emu,
             protect: parent.protect, reserved: parent.reserved,
             parentPid: parent.parentPid, exitCode: 0, waiters: [], cpuMs: 0, thunkSites: parent.thunkSites,
             cbReturnVA: parent.cbReturnVA,
-            ring0StackTop: kernelStackTop(this.procs.length),
-            tebVA: (TEB_VA_BASE - this.nextTebIndex * PAGE_SIZE) >>> 0,
+            ring0StackTop: this.shared.allocStack(),
+            memory, tebVA: memory.tebVA,
             entryVA: entry, userStackTop: 0,
             state: 'new', snap: null, parkedR0esp: 0, pendingRet: undefined, cbState: null,
             urgent: false, thread: new Thread(this.nextTid - 1), suspended,
         };
         parent.emu.threads.push(t.thread);
-        this.nextTebIndex++;
         // Ring3 stack (top page mapped now; rest demand-paged). Initial frame:
         // [esp] = thread-exit shim (cbReturnVA), [esp+4] = param.
-        const stackBase = parent.emu.allocVirtual(0, stackSize) >>> 0;
+        const { stackBase, tlsArray } = memory;
         const stackTop = (stackBase + stackSize) >>> 0;
-        as.mapRange(stackTop - PAGE_SIZE, 1, PTE_PRESENT | PTE_RW | PTE_USER);
+        if (reused) {
+            as.writeBytes(t.tebVA, new Uint8Array(PAGE_SIZE));
+            parent.emu.memory.copyFrom(tlsArray, new Uint8Array(TLS_SLOTS * 4));
+        } else {
+            as.mapRange(stackTop - PAGE_SIZE, 1, PTE_PRESENT | PTE_RW | PTE_USER);
+            as.mapRange(t.tebVA, 1, PTE_PRESENT | PTE_RW | PTE_USER);
+        }
         as.writeU32(stackTop - 8, parent.cbReturnVA); // ThreadProc return → exit shim
         as.writeU32(stackTop - 4, param);
         t.userStackTop = (stackTop - 8) >>> 0;
         // Minimal TEB for the thread.
-        as.mapRange(t.tebVA, 1, PTE_PRESENT | PTE_RW | PTE_USER);
         as.writeU32(t.tebVA + 0x00, 0xFFFFFFFF);  // SEH chain head
         as.writeU32(t.tebVA + 0x04, stackTop);     // stack base
         as.writeU32(t.tebVA + 0x08, stackBase);    // stack limit
         as.writeU32(t.tebVA + 0x18, t.tebVA);      // self
         as.writeU32(t.tebVA + 0x20, t.pid);
         as.writeU32(t.tebVA + 0x24, t.tid);
-        as.writeU32(t.tebVA + 0x2C, parent.emu.allocHeap(TLS_SLOTS * 4)); // TLS array
+        as.writeU32(t.tebVA + 0x2C, tlsArray);
         as.writeU32(t.tebVA + 0x30, PEB_VA);       // PEB
         parent.emu._initThreadTls?.(t.tebVA);
         this.procs.push(t);
         return t;
     }
 
+    private freeThreadMemory = new WeakMap<AddressSpace, ThreadMemory[]>();
+
+    private allocThreadMemory(parent: KProc, stackSize: number): { memory: ThreadMemory; reused: boolean } {
+        const free = this.freeThreadMemory.get(parent.as) ?? [];
+        const index = free.findIndex(m => m.stackSize === stackSize);
+        if (index >= 0) return { memory: free.splice(index, 1)[0], reused: true };
+        // TEBs descend a page at a time from TEB_VA_BASE (0x7FFDE000), around the
+        // callback-return shim page that sits in that descent.
+        while (((TEB_VA_BASE - this.nextTebIndex * PAGE_SIZE) >>> 0) === USER_SHIM_VA) this.nextTebIndex++;
+        const tebVA = (TEB_VA_BASE - this.nextTebIndex++ * PAGE_SIZE) >>> 0;
+        const memory = {
+            tebVA, stackSize,
+            tlsArray: parent.emu.allocHeap(TLS_SLOTS * 4) as number,
+            stackBase: (parent.emu.allocVirtual(0, stackSize) as number) >>> 0,
+        };
+        return { memory, reused: false };
+    }
+
+    /** The thread has ended: its stacks and TEB are free for the next one */
+    private endThread(t: KProc): void {
+        if (t.state === 'zombie') return;
+        t.state = 'zombie';
+        this.shared.freeStack(t.ring0StackTop);
+        if (!t.memory) return;
+        const free = this.freeThreadMemory.get(t.as) ?? [];
+        free.push(t.memory);
+        this.freeThreadMemory.set(t.as, free);
+    }
+
     /** ExitThread: terminate one thread; the process lives on while other
      *  threads remain. If it was the last thread, the process exits. */
     exitThread(t: KProc): void {
-        t.state = 'zombie';
-        setTimeout(() => t.emu?._waitObjectsChanged?.(), 0); // once another thread has the CPU
-        const threads: Thread[] = t.emu?.threads ?? [];
-        if (threads.includes(t.thread)) threads.splice(threads.indexOf(t.thread), 1);
+        this.retireThread(t);
         const siblings = this.procs.filter(p => p.pid === t.pid && p.state !== 'zombie');
         if (siblings.length === 0) { if (t.emu) t.emu.exitedNormally = true; this.exitCurrent(); return; }
         const next = this.pickNext();
         if (next) this.runProc(next, false); else this.goIdle();
+    }
+
+    private retireThread(t: KProc): void {
+        this.endThread(t);
+        setTimeout(() => t.emu?._waitObjectsChanged?.(), 0); // once another thread has the CPU
+        const threads: Thread[] = t.emu?.threads ?? [];
+        if (threads.includes(t.thread)) threads.splice(threads.indexOf(t.thread), 1);
+    }
+
+    /** TerminateThread: end a thread wherever it is */
+    terminateThread(t: KProc, exitCode: number): void {
+        if (t.state === 'zombie') return;
+        if (t === this.current) { this.requestThreadExit(exitCode); return; }
+        t.exitCode = exitCode;
+        this.retireThread(t);
     }
 
     registerThunk(h: KThunkHandler): number {
@@ -460,6 +507,7 @@ export class KernelRuntime implements KernelMemHost {
                 this._cbDepth--;
             } else if (this.current) {
                 // A ThreadProc returned to its exit shim → terminate the thread.
+                this.current.exitCode = cpu.reg32[0] >>> 0;
                 this.exitThread(this.current);
             }
         });
@@ -740,7 +788,7 @@ export class KernelRuntime implements KernelMemHost {
     private exitCurrent(): void {
         const dead = this.current;
         if (dead) {
-            for (const p of this.procs) if (p === dead || (dead.emu && p.emu === dead.emu)) p.state = 'zombie';
+            for (const p of this.procs) if (p === dead || (dead.emu && p.emu === dead.emu)) this.endThread(p);
             for (const w of dead.waiters) { w.pendingRet = 0 /* WAIT_OBJECT_0 */; if (w.state === 'blocked') w.state = 'ready'; }
             dead.waiters = [];
             // Notify the UI the process ended. Without this the EmulatorView
@@ -771,7 +819,7 @@ export class KernelRuntime implements KernelMemHost {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         let notifyEmu: any = null;
         for (const dead of victims) {
-            dead.state = 'zombie';
+            this.endThread(dead);
             dead.exitCode = exitCode;
             for (const w of dead.waiters) { w.pendingRet = 0 /* WAIT_OBJECT_0 */; if (w.state === 'blocked') w.state = 'ready'; }
             dead.waiters = [];

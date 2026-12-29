@@ -29,7 +29,13 @@ function wr32(emu: V86Instance, pa: number, val: number): void {
  *  into the top half of every process page directory. Built once at boot. */
 export interface SharedKernel {
     pdes: Map<number, number>;
+    /** Top of a ring0 stack for one thread (stacks grow down) */
+    allocStack(): number;
+    freeStack(top: number): void;
 }
+
+const BOOT_STACK_BYTES = 0x20000;                 // stays below PHYS_KERNEL_PT
+const KERNEL_TABLE_END = KVBASE + 0x400000;       // what one page table maps
 
 /** Build the shared kernel page table(s). PDE 768 (0xC0000000..0xC0400000) maps
  *  the kernel image + a pool of ring0 stacks, supervisor-only (no USER bit, so
@@ -46,22 +52,28 @@ export function buildSharedKernelTables(emu: V86Instance, frames: FrameAllocator
     for (let off = 0; off < KERNEL_IMAGE_SIZE; off += PAGE_SIZE) {
         mapKernel(KVBASE + off, PHYS_KERNEL_IMAGE + off);
     }
-    // Ring0 kernel stacks at KERNEL_STACK_REGION (0x20000 = 256 KB → 16 threads
-    // × 8 KB; stays below PHYS_KERNEL_PT at physical 0x80000).
-    const STACK_BYTES = 0x20000;
-    for (let off = 0; off < STACK_BYTES; off += PAGE_SIZE) {
+    // Ring0 kernel stacks at KERNEL_STACK_REGION: the boot code runs on the first
+    // ones; the others get memory when a thread first needs them.
+    for (let off = 0; off < BOOT_STACK_BYTES; off += PAGE_SIZE) {
         mapKernel(KERNEL_STACK_REGION + off, PHYS_KERNEL_STACKS + off);
     }
+    const freeStacks: number[] = [];
+    let mappedStacks = 0;
+    const allocStack = (): number => {
+        const free = freeStacks.pop();
+        if (free !== undefined) return free;
+        const base = KERNEL_STACK_REGION + mappedStacks * KERNEL_STACK_SIZE;
+        if (base + KERNEL_STACK_SIZE > KERNEL_TABLE_END) throw new Error('Too many threads');
+        for (let va = base; va < base + KERNEL_STACK_SIZE; va += PAGE_SIZE) {
+            if (va - KERNEL_STACK_REGION >= BOOT_STACK_BYTES) mapKernel(va, frames.alloc());
+        }
+        mappedStacks++;
+        return base + KERNEL_STACK_SIZE;
+    };
 
     const pdes = new Map<number, number>();
     pdes.set(KERNEL_PDE_INDEX, (pt & PTE_FRAME_MASK) | PTE_PRESENT | PTE_RW); // supervisor PDE
-    return { pdes };
-}
-
-/** Allocate a per-thread ring0 stack from the kernel stack region. Returns the
- *  stack top VA (stacks grow down). Index 0 → highest stack. */
-export function kernelStackTop(index: number): number {
-    return KERNEL_STACK_REGION + (index + 1) * KERNEL_STACK_SIZE;
+    return { pdes, allocStack, freeStack: top => { freeStacks.push(top); } };
 }
 
 export class AddressSpace {

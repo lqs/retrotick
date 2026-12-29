@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { emuFindResourceEntryForModule } from '../../emu-load';
+import { ERROR_CALL_NOT_IMPLEMENTED } from '../types';
 
 export function findResourceForModule(emu: Emulator, hModule: number, typeId: number | string, nameId: number | string): { dataRva: number; dataSize: number; imageBase: number } | null {
   // Check if hModule points to a loaded DLL
@@ -96,4 +97,12 @@ export function registerResource(emu: Emulator): void {
 
   // EnumResourceNamesW(hModule, lpType, lpEnumFunc, lParam) → BOOL
   kernel32.register('EnumResourceNamesW', 4, () => 0);
+
+  // Changing the resources of a file is not supported
+  const unsupported = (): number => { emu.lastError = ERROR_CALL_NOT_IMPLEMENTED; return 0; };
+  for (const suffix of ['A', 'W']) {
+    kernel32.register(`BeginUpdateResource${suffix}`, 2, unsupported);
+    kernel32.register(`UpdateResource${suffix}`, 6, unsupported);
+    kernel32.register(`EndUpdateResource${suffix}`, 2, unsupported);
+  }
 }

@@ -19,6 +19,7 @@ export interface Surface extends PixelBuffer {
   palette: number;         // interface address, or 0
   clipper: number;         // interface address, or 0
   lockedArea: Rect | null;
+  revision: number;        // counts changes of the pixels
   dc: { handle: number; before: ImageData } | null;
 }
 
@@ -33,6 +34,9 @@ export interface Context {
   objects: Set<DirectDraw>;
   directDraws: ComClass<View<DirectDraw>>;
   surfaces: ComClass<View<Surface>>;
+  textures: ComClass<Surface>;
+  /** The IDirect3D3 interface of a DirectDraw object */
+  direct3dOf(object: DirectDraw): number;
   palettes: ComClass<Palette>;
   clippers: ComClass<Clipper>;
 }

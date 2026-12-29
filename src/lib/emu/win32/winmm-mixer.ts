@@ -1,6 +1,5 @@
 import type { Win32Dll } from '../emulator';
-
-const MMSYSERR_BADDEVICEID = 2, MMSYSERR_INVALHANDLE = 5;
+import { MMSYSERR_BADDEVICEID, MMSYSERR_INVALHANDLE } from './winmm-constants';
 
 /** The mixer API of a PC whose sound device has no mixer */
 export function registerMixer(winmm: Win32Dll): void {

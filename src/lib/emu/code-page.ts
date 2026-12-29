@@ -1,6 +1,7 @@
 import type { PEInfo } from '../pe/types';
+import { loadPixelFonts } from '../gdi';
 import { extractStrings } from '../pe/extract-string';
-import { getAnsiEncoding, guessEncodingFromBytes, setAnsiCodePage, setAnsiCodePageFromCP, setAnsiEncoding } from './memory';
+import { getAnsiCodePage, getAnsiEncoding, guessEncodingFromBytes, setAnsiCodePage, setAnsiCodePageFromCP, setAnsiEncoding } from './memory';
 
 const WINDOWS_1252 = 1252, LATIN_ENCODING = 'windows-1252';
 const SCANNED_BYTES = 0x10000;
@@ -37,5 +38,7 @@ export function detectCodePageOfDll(peInfo: PEInfo, arrayBuffer: ArrayBuffer): v
   if (getAnsiEncoding() !== LATIN_ENCODING || !peInfo.resources) return;
   const text = extractStrings(peInfo, arrayBuffer).map(s => s.string).join('');
   const encoding = encodingOfText(text);
-  if (encoding) setAnsiEncoding(encoding);
+  if (!encoding) return;
+  setAnsiEncoding(encoding);
+  void loadPixelFonts(getAnsiCodePage());
 }

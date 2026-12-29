@@ -44,28 +44,6 @@ export function registerResource(emu: Emulator): void {
     return emu.loadBitmapResource(resourceId);
   });
 
-  user32.register('LoadImageA', 6, () => {
-    const hInst = emu.readArg(0);
-    const namePtr = emu.readArg(1);
-    const type = emu.readArg(2);
-    const _cx = emu.readArg(3);
-    const _cy = emu.readArg(4);
-    const _flags = emu.readArg(5);
-
-    if (type === 0) { // IMAGE_BITMAP
-      let resourceId: number;
-      if (namePtr < 0x10000) {
-        resourceId = namePtr;
-      } else {
-        const name = emu.memory.readCString(namePtr);
-        resourceId = parseInt(name) || 0;
-      }
-      return emu.loadBitmapResource(resourceId);
-    }
-
-    return 0;
-  });
-
   user32.register('LoadBitmapW', 2, () => {
     const hInstance = emu.readArg(0);
     const namePtr = emu.readArg(1);
@@ -89,99 +67,6 @@ export function registerResource(emu: Emulator): void {
       return emu.loadBitmapResourceByName(resourceId);
     }
     return emu.loadBitmapResource(resourceId);
-  });
-
-  user32.register('LoadImageW', 6, () => {
-    const hInst = emu.readArg(0);
-    const namePtr = emu.readArg(1);
-    const type = emu.readArg(2);
-    const _cx = emu.readArg(3);
-    const _cy = emu.readArg(4);
-    const _flags = emu.readArg(5);
-    const IMAGE_BITMAP = 0;
-    const IMAGE_ICON = 1;
-    const IMAGE_CURSOR = 2;
-    if (type === IMAGE_BITMAP) {
-      let result: number;
-      if (namePtr < 0x10000) {
-        result = emu.loadBitmapResource(namePtr);
-      } else {
-        const name = emu.memory.readUTF16String(namePtr);
-        const parsed = parseInt(name);
-        if (!isNaN(parsed)) {
-          result = emu.loadBitmapResource(parsed);
-        } else {
-          result = emu.loadBitmapResourceByName(name);
-        }
-      }
-      return result;
-    }
-    if (type === IMAGE_ICON) {
-      const resourceId = namePtr < 0x10000 ? namePtr : 0;
-      // Try to extract actual icon image data
-      let dataUrl: string | undefined;
-      if (resourceId && emu.peInfo && emu.arrayBuffer) {
-        try {
-          // Find the group icon resource containing this icon ID
-          const RT_GROUP_ICON = 14, RT_ICON = 3;
-          const groupType = emu.peInfo.resources?.find(r => r.typeId === RT_GROUP_ICON);
-          const iconType = emu.peInfo.resources?.find(r => r.typeId === RT_ICON);
-          if (groupType && iconType) {
-            for (const ge of groupType.entries) {
-              if (ge.id !== resourceId) continue;
-              for (const lang of ge.languages) {
-                const fileOff = rvaToFileOffset(lang.dataRva, emu.peInfo!.sections);
-                const dv = new DataView(emu.arrayBuffer, fileOff, lang.dataSize);
-                const idCount = dv.getUint16(4, true);
-                // Build .ico file
-                const iconEntries: { nID: number; grpOff: number; dataSize: number }[] = [];
-                for (let i = 0; i < idCount; i++) {
-                  const off = 6 + i * 14;
-                  const dwBytes = dv.getUint32(off + 8, true);
-                  const nID = dv.getUint16(off + 12, true);
-                  iconEntries.push({ nID, grpOff: off, dataSize: dwBytes });
-                }
-                // Pick smallest icon (16x16 preferred)
-                const headerSize = 6 + 16; // single-entry ico
-                let bestIdx = 0;
-                let bestSize = 999;
-                for (let i = 0; i < idCount; i++) {
-                  const w = dv.getUint8(6 + i * 14) || 256;
-                  if (w <= bestSize && w >= 16) { bestSize = w; bestIdx = i; }
-                }
-                const chosen = iconEntries[bestIdx];
-                const iconData = iconType.entries.find(e => e.id === chosen.nID);
-                if (iconData) {
-                  const iconLang = iconData.languages[0];
-                  const iconOff = rvaToFileOffset(iconLang.dataRva, emu.peInfo!.sections);
-                  const icoSize = headerSize + iconLang.dataSize;
-                  const ico = new Uint8Array(icoSize);
-                  const icoDv = new DataView(ico.buffer);
-                  icoDv.setUint16(0, 0, true);
-                  icoDv.setUint16(2, 1, true); // type = icon
-                  icoDv.setUint16(4, 1, true); // count = 1
-                  // Copy GRPICONDIRENTRY (first 12 bytes)
-                  for (let j = 0; j < 12; j++) ico[6 + j] = dv.getUint8(chosen.grpOff + j);
-                  icoDv.setUint32(18, headerSize, true); // data offset
-                  ico.set(new Uint8Array(emu.arrayBuffer, iconOff, iconLang.dataSize), headerSize);
-                  // Convert to data URL
-                  let binary = '';
-                  for (let i = 0; i < ico.length; i++) binary += String.fromCharCode(ico[i]);
-                  dataUrl = 'data:image/x-icon;base64,' + btoa(binary);
-                }
-                break;
-              }
-              break;
-            }
-          }
-        } catch (_e) { /* ignore extraction failures */ }
-      }
-      return emu.handles.alloc('icon', { resourceId, dataUrl });
-    }
-    if (type === IMAGE_CURSOR) {
-      return emu.handles.alloc('cursor', { resourceId: namePtr < 0x10000 ? namePtr : 0 });
-    }
-    return 0;
   });
 
   user32.register('LoadIconA', 2, () => {
@@ -360,6 +245,7 @@ const SC_FIRST = 0xF000;
     return 0;
   }
 
+  user32.register('TranslateAccelerator', 3, translateAccelImpl);
   user32.register('TranslateAcceleratorA', 3, translateAccelImpl);
   user32.register('TranslateAcceleratorW', 3, translateAccelImpl);
 

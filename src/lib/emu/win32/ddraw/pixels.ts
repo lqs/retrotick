@@ -2,7 +2,7 @@ import type { Emulator } from '../../emulator';
 
 type Memory = Emulator['memory'];
 export interface Rect { left: number; top: number; right: number; bottom: number }
-export interface PixelFormat { bpp: number; r: number; g: number; b: number; a: number }
+export interface PixelFormat { bpp: number; r: number; g: number; b: number; a: number; depth?: boolean }
 /** 256 RGBA pixels in canvas byte order */
 export type PaletteColors = Uint32Array;
 /** The part of a surface that holds its pixels */
@@ -128,6 +128,20 @@ export function storeChanges(memory: Memory, s: PixelBuffer, before: ImageData, 
       row[x] = encode(now[at + x]);
     }
     if (row) writeRow(memory, s, 0, y, row);
+  }
+}
+
+/** Draw a picture of RGBA pixels, stretched to `area` */
+export function drawImage(memory: Memory, s: PixelBuffer, area: Rect, image: { pixels: Uint32Array; width: number; height: number }, palette: PaletteColors): void {
+  const to = intersect(area, boundsOf(s));
+  if (isEmpty(to)) return;
+  const encode = encoder(s.format, palette);
+  const scaleX = image.width / (area.right - area.left), scaleY = image.height / (area.bottom - area.top);
+  const columns = Uint32Array.from({ length: to.right - to.left }, (_, x) => Math.floor((to.left - area.left + x) * scaleX));
+  for (let y = to.top; y < to.bottom; y++) {
+    const row = readRow(memory, s, to.left, y, columns.length), from = Math.floor((y - area.top) * scaleY) * image.width;
+    for (let x = 0; x < columns.length; x++) row[x] = encode(image.pixels[from + columns[x]]);
+    writeRow(memory, s, to.left, y, row);
   }
 }
 

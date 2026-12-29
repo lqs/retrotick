@@ -25,6 +25,9 @@ import { GeneralSettingsWindow } from './GeneralSettingsWindow';
 import { Desktop } from './Desktop';
 import { Taskbar } from './win2k/Taskbar';
 import { FOLDER_ICON_16, EXE_ICON_16 } from './DesktopIcon';
+import { importRegFile, isRegFile } from '../lib/reg-file';
+import { RegistryStore } from '../lib/registry-store';
+import { loadRegistry, saveRegistry } from '../lib/registry-db';
 import { MessageBox, MB_OK, MB_YESNO, MB_ICONQUESTION, MB_ICONERROR, IDYES } from './win2k/MessageBox';
 import { exportWorkbench, importWorkbench, downloadWorkbench, pickWorkbenchFile, type WorkbenchProgress } from '../lib/workbench';
 import { downloadSingleFile, downloadItemsAsZip, shouldDownloadAsZip, type DownloadItem } from '../lib/download';
@@ -197,6 +200,18 @@ export function App() {
     // .hlp files take a separate path
     if (fileName && fileName.toLowerCase().endsWith('.hlp')) {
       handleOpenHelp(arrayBuffer, fileName);
+      return;
+    }
+    if (isRegFile(fileName)) {
+      setConfirmDialog({
+        text: t().confirmImportReg.replace('{0}', displayName(fileName!)),
+        onYes: async () => {
+          const registry = new RegistryStore();
+          const saved = await loadRegistry();
+          if (saved) registry.deserialize(saved);
+          if (importRegFile(registry, arrayBuffer)) await saveRegistry(registry.serialize());
+        },
+      });
       return;
     }
     try {

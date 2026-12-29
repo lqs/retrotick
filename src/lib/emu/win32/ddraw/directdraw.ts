@@ -1,10 +1,11 @@
 import type { ComMethods } from '../com-object';
 import { Identity } from '../com-class';
+import { IID_IDIRECT3D3 } from '../d3d/constants';
 import {
-  DDERR_INVALIDCAPS, DDERR_INVALIDMODE, DDERR_INVALIDPARAMS, DDERR_INVALIDPIXELFORMAT, DDERR_NOEXCLUSIVEMODE, DDERR_NOOVERLAYHW,
+  DDERR_INVALIDMODE, DDERR_INVALIDPARAMS, DDERR_INVALIDPIXELFORMAT, DDERR_NOEXCLUSIVEMODE, DDERR_NOOVERLAYHW,
   DDERR_NOTFOUND, DDERR_PRIMARYSURFACEALREADYEXISTS, DDRAW_VERSIONS, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP,
   DDSCAPS_FRONTBUFFER, DDSCAPS_LOCALVIDMEM, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_PALETTE, DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY,
-  DDSCAPS_TEXTURE, DDSCAPS_VIDEOMEMORY, DDSCAPS_VISIBLE, DDSCL_EXCLUSIVE, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE, IID_IUNKNOWN,
+  DDSCAPS_TEXTURE, DDSCAPS_VIDEOMEMORY, DDSCAPS_VISIBLE, DDSCAPS_ZBUFFER, DDSCAPS_3DDEVICE, DDSCL_EXCLUSIVE, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE, IID_IUNKNOWN,
   REFRESH_RATE, VIDEO_MEMORY,
 } from './constants';
 import { addressOf, type Context, type DirectDraw, type Surface, type View } from './context';
@@ -19,14 +20,15 @@ const DDRAW_ARGS = [3, 1, 1, 1, 4, 5, 4, 3, 5, 5, 1, 3, 2, 3, 2, 2, 2, 2, 2, 1, 
 export const directDrawArgs = (version: number): number[] =>
   DDRAW_ARGS.map((count, method) => (method === SET_DISPLAY_MODE && version === 1 ? 4 : count)); // has no refresh rate and flags
 
-const DDSCAPS_OVERLAY = 0x80, DDSCAPS_ZBUFFER = 0x20000;
+const DDSCAPS_OVERLAY = 0x80;
 const MODES: [number, number][] = [[320, 200], [320, 240], [400, 300], [512, 384], [640, 400], [640, 480], [800, 600], [1024, 768], [1280, 1024]];
 const MODE_DEPTHS = [8, 16, 32], SUPPORTED_DEPTHS = [8, 16, 24, 32];
 const DDENUMRET_CANCEL = 0;
+const DEPTH_BITS = 16;
 const DDWAITVB_BLOCKEND = 4;
 
 const CAPS = { all: 4, colorKey: 12, effects: 16, palette: 24, videoTotal: 60, videoFree: 64, rops: 100, surface: 132 };
-const DDCAPS_SUPPORTED = 0x00000040 | 0x00000200 | 0x00000400 | 0x00008000 | 0x00400000 | 0x04000000; // BLT, BLTSTRETCH, GDI, PALETTE, COLORKEY, BLTCOLORFILL
+const DDCAPS_SUPPORTED = 0x00000001 | 0x00000040 | 0x00000200 | 0x00000400 | 0x00008000 | 0x00400000 | 0x04000000; // 3D, BLT, BLTSTRETCH, GDI, PALETTE, COLORKEY, BLTCOLORFILL
 const DDCAPS_CANBLTSYSMEM = 0x80000000;
 const DDCKEYCAPS_SUPPORTED = 0x00000001 | 0x00000200; // DESTBLT, SRCBLT
 const DDFXCAPS_SUPPORTED = 0x00000040 | 0x00000100 | 0x00000200 | 0x00000800 | 0x00002000 | 0x00008000; // mirror, shrink and stretch
@@ -54,16 +56,15 @@ export class SurfaceFactory {
     const desc = readSurfaceDesc(emu.memory, descAddress);
     const { caps } = desc;
     if (caps & DDSCAPS_OVERLAY) return DDERR_NOOVERLAYHW;
-    if (caps & DDSCAPS_ZBUFFER) return DDERR_INVALIDCAPS;
     const isPrimary = (caps & DDSCAPS_PRIMARYSURFACE) !== 0;
     if (isPrimary && owner.primary) return DDERR_PRIMARYSURFACEALREADYEXISTS;
     const width = isPrimary ? display.width : desc.width, height = isPrimary ? display.height : desc.height;
     if (!width || !height) return DDERR_INVALIDPARAMS;
-    const format = desc.formatAddress && !isPrimary ? readPixelFormat(emu.memory, desc.formatAddress) : defaultFormat(display.bpp);
+    const format = this.formatFor(caps, desc, isPrimary);
     if (!format) return DDERR_INVALIDPIXELFORMAT;
 
     const memoryCaps = caps & DDSCAPS_SYSTEMMEMORY ? 0 : DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
-    const plain = caps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_TEXTURE) ? 0 : DDSCAPS_OFFSCREENPLAIN;
+    const plain = caps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER) ? 0 : DDSCAPS_OFFSCREENPLAIN;
     const chained = desc.backBuffers > 0 ? DDSCAPS_FRONTBUFFER : 0;
     const surface = this.allocate(owner, width, height, format, caps | memoryCaps | plain | chained | (isPrimary ? DDSCAPS_VISIBLE : 0), desc);
     surface.sourceKey = desc.sourceKey;
@@ -73,7 +74,7 @@ export class SurfaceFactory {
 
     let last = surface;
     for (let i = 0; i < desc.backBuffers; i++) {
-      const back = this.allocate(owner, width, height, format, DDSCAPS_FLIP | DDSCAPS_COMPLEX | memoryCaps | (i === 0 ? DDSCAPS_BACKBUFFER : 0));
+      const back = this.allocate(owner, width, height, format, DDSCAPS_FLIP | DDSCAPS_COMPLEX | memoryCaps | (caps & DDSCAPS_3DDEVICE) | (i === 0 ? DDSCAPS_BACKBUFFER : 0));
       last.attached.push(back);
       last = back;
     }
@@ -82,12 +83,19 @@ export class SurfaceFactory {
     return DD_OK;
   }
 
+  private formatFor(caps: number, desc: ReturnType<typeof readSurfaceDesc>, isPrimary: boolean): PixelFormat | undefined {
+    const { emu, display } = this.ctx;
+    const format = desc.formatAddress && !isPrimary ? readPixelFormat(emu.memory, desc.formatAddress) : undefined;
+    if (caps & DDSCAPS_ZBUFFER) return format ?? (desc.depthBits === DEPTH_BITS ? { ...defaultFormat(0), bpp: DEPTH_BITS, depth: true } : undefined);
+    return desc.formatAddress && !isPrimary ? format : defaultFormat(display.bpp);
+  }
+
   private allocate(owner: DirectDraw, width: number, height: number, format: PixelFormat, caps: number, given: { pixels?: number; pitch?: number } = {}): Surface {
     const ownsPixels = !given.pixels;
     const pitch = (!ownsPixels && given.pitch) || pitchFor(width, format.bpp);
     const surface: Surface = {
       identity: new Identity(), owner, width, height, pitch, format, caps: caps >>> 0, isPrimary: false, ownsPixels,
-      pixels: given.pixels || this.memory.allocate(pitch * height), attached: [], palette: 0, clipper: 0, lockedArea: null, dc: null,
+      pixels: given.pixels || this.memory.allocate(pitch * height), attached: [], palette: 0, clipper: 0, lockedArea: null, revision: 0, dc: null,
     };
     if (ownsPixels) fillRect(this.ctx.emu.memory, surface, boundsOf(surface), 0);
     return surface;
@@ -102,6 +110,19 @@ export class SurfaceFactory {
     for (const s of chain) if (s.ownsPixels) this.memory.release(s.pixels, s.pitch * s.height);
     if (owner.primary === surface) owner.primary = null;
   };
+}
+
+/** QueryInterface(this, iid, out) */
+export function queryDirectDraw(ctx: Context, object: DirectDraw, current: number): number {
+  const { emu } = ctx, iid = emu.memory.readU32(emu.readArg(1)), out = emu.readArg(2);
+  const version = iid === IID_IUNKNOWN ? current : DDRAW_VERSIONS[iid];
+  if (!out) return DDERR_INVALIDPARAMS;
+  // Other versions of IDirect3D are missing; without them programs take their software path
+  const address = version ? addressOf(ctx.directDraws, object, version) : iid === IID_IDIRECT3D3 ? ctx.direct3dOf(object) : 0;
+  emu.memory.writeU32(out, address);
+  if (!address) return E_NOINTERFACE;
+  object.identity.references++;
+  return DD_OK;
 }
 
 export function directDrawMethods(context: () => Context, factory: () => SurfaceFactory) {
@@ -127,7 +148,8 @@ export function directDrawMethods(context: () => Context, factory: () => Surface
         if (offset + 4 <= size) set(offset, (memory.readU32(address + offset) | (1 << (rop & 31))) >>> 0);
       }
       set(CAPS.surface, DDSCAPS_BACKBUFFER | DDSCAPS_COMPLEX | DDSCAPS_FLIP | DDSCAPS_FRONTBUFFER | DDSCAPS_OFFSCREENPLAIN
-        | DDSCAPS_PALETTE | DDSCAPS_PRIMARYSURFACE | DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY | DDSCAPS_VISIBLE);
+        | DDSCAPS_PALETTE | DDSCAPS_PRIMARYSURFACE | DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY | DDSCAPS_VISIBLE
+        | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER | DDSCAPS_3DDEVICE);
       if (hardware) { set(CAPS.videoTotal, VIDEO_MEMORY); set(CAPS.videoFree, VIDEO_MEMORY); }
     };
 
@@ -155,15 +177,7 @@ export function directDrawMethods(context: () => Context, factory: () => Surface
     };
 
     return {
-      0: () => { // QueryInterface(this, iid, out)
-        const iid = memory.readU32(emu.readArg(1)), out = emu.readArg(2);
-        const version = iid === IID_IUNKNOWN ? get().version : DDRAW_VERSIONS[iid];
-        // Without IDirect3D programs take their software path
-        if (!version) { if (out) memory.writeU32(out, 0); return E_NOINTERFACE; }
-        get().object.identity.references++;
-        memory.writeU32(out, addressOf(ctx.directDraws, get().object, version));
-        return DD_OK;
-      },
+      0: () => queryDirectDraw(ctx, get().object, get().version),
       1: () => ++get().object.identity.references,
       2: () => {
         const { identity } = get().object;

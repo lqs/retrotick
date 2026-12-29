@@ -1,3 +1,4 @@
+import { decodeMBCS, encodingOfCodePage, getAnsiCodePage } from '../../memory';
 import type { PaletteInfo, DCInfo } from './types';
 import { makeFont, type GdiFont, FW_NORMAL } from '../../../gdi';
 import type { Emulator } from '../../emulator';
@@ -84,6 +85,20 @@ export function disableSmoothing(ctx: CanvasRenderingContext2D | OffscreenCanvas
   ctx.imageSmoothingEnabled = false;
 }
 
+/** Code pages of the font character sets that have one of their own */
+const CHARSET_CODE_PAGES: Record<number, number> = {
+  128: 932, 129: 949, 130: 1361, 134: 936, 136: 950, 161: 1253, 162: 1254, 163: 1258, 177: 1255, 178: 1256, 186: 1257, 204: 1251, 222: 874, 238: 1250,
+};
+
+/** Code page of the text that a font is for */
+export const codePageOfCharset = (charset = 0): number => CHARSET_CODE_PAGES[charset] ?? getAnsiCodePage();
+
+/** Read text for output with the ANSI functions: its bytes are in the code page of the selected font's character set */
+export function readTextA(emu: Emulator, hdc: number, address: number, count: number): string {
+  const font = emu.handles.get<{ charset?: number }>(emu.getDC(hdc)?.selectedFont ?? 0);
+  return decodeMBCS(emu.memory.slice(address, count), encodingOfCodePage(CHARSET_CODE_PAGES[font?.charset ?? 0]));
+}
+
 /** Pull the GdiFont currently selected into the supplied HDC. Falls back to
  *  the GDI default (Tahoma 13 px) when no font is selected or the handle
  *  has no recognisable LOGFONT-shaped fields. Shared between the x86 GDI
@@ -93,9 +108,9 @@ export function getDCFont(emu: Emulator, hdc: number): GdiFont {
   if (!dc) return makeFont();
   const stored = emu.handles.get<{
     height?: number; weight?: number; italic?: boolean;
-    underline?: boolean; strikeout?: boolean; faceName?: string;
+    underline?: boolean; strikeout?: boolean; faceName?: string; charset?: number;
   }>(dc.selectedFont);
-  if (!stored) return makeFont();
+  if (!stored) return makeFont({ onBitmap: true, codePage: getAnsiCodePage() });
   const height = stored.height ?? -13;
   return makeFont({
     height,
@@ -104,6 +119,9 @@ export function getDCFont(emu: Emulator, hdc: number): GdiFont {
     underline: !!stored.underline,
     strikeout: !!stored.strikeout,
     faceName: stored.faceName || 'Tahoma',
+    charset: stored.charset,
+    codePage: codePageOfCharset(stored.charset),
+    onBitmap: true,
   });
 }
 

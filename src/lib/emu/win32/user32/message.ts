@@ -18,6 +18,9 @@ import { runMessageHooks } from './hooks';
 import { translateMessage } from './translate-message';
 import { prepareCreateStruct, sendNcCalcSize } from './create-messages';
 
+/** How often PeekMessage finds nothing in a frame before it waits for the next one */
+const MAX_IDLE_PEEKS = 64;
+
 export function registerMessage(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
@@ -120,6 +123,7 @@ export function registerMessage(emu: Emulator): void {
     return undefined;
   });
 
+  let idlePeeks = 0;
   user32.register('PeekMessageA', 5, () => {
     const pMsg = emu.readArg(0);
     const hWnd = emu.readArg(1);
@@ -166,9 +170,18 @@ export function registerMessage(emu: Emulator): void {
     // pending" and ramps its interval up forever).
     if (emu.frameYielded) {
       emu.frameYielded = false;
+      idlePeeks = 0;
+      return 0;
+    }
+    // Programs may look for messages many times before they draw; only one that
+    // has drawn, or that has nothing else to do, waits for the next frame.
+    if (!emu.screenDirty && idlePeeks < MAX_IDLE_PEEKS) {
+      idlePeeks++;
       return 0;
     }
     if (emu.wndProcDepth === 0) {
+      emu.screenDirty = false;
+      idlePeeks = 0;
       const stackBytes = emu._currentThunkStackBytes;
       emu.waitingForMessage = true;
       const waitThread = emu.currentThread;
@@ -378,6 +391,8 @@ export function registerMessage(emu: Emulator): void {
       if (wide) emu.memory.writeUTF16String(ptr, text); else emu.memory.writeCString(ptr, text);
     };
 
+    const lengthOf = (text: string): number => (wide ? text.length : encodeMBCS(text).length);
+
     // MDIClient message handling
     const cls = (wnd.classInfo?.baseClassName || wnd.classInfo?.className || '').toUpperCase();
     if (message === WM_GETDLGCODE) return builtinDialogCode(cls, wnd.style);
@@ -550,9 +565,9 @@ export function registerMessage(emu: Emulator): void {
       // For EDIT controls, return length with \r\n line endings (matching EM_GETHANDLE buffer)
       const cls = (wnd.classInfo?.baseClassName || wnd.classInfo?.className || '').toUpperCase();
       if (cls === 'EDIT') {
-        return text.replace(/\r?\n/g, '\r\n').length;
+        return encodeMBCS(text.replace(/\r?\n/g, '\r\n')).length;
       }
-      return text.length;
+      return encodeMBCS(text).length;
     }
 
     // BM_SETCHECK (0x00F1)
@@ -980,12 +995,12 @@ export function registerMessage(emu: Emulator): void {
         }
         const text = wnd.lbItems![wParam];
         if (lParam) writeText(lParam, text);
-        return text.length;
+        return lengthOf(text);
       }
       if (message === LB_GETTEXTLEN) {
         if (wParam >= wnd.lbItems!.length) return LB_ERR;
         if (isOwnerDrawNoStrings32) return 4;
-        return wnd.lbItems![wParam].length;
+        return lengthOf(wnd.lbItems![wParam]);
       }
       if (message === LB_SETCURSEL) {
         if (!isMultiSel) {
@@ -1181,12 +1196,12 @@ export function registerMessage(emu: Emulator): void {
         if (wParam >= 0 && wParam < wnd.cbItems!.length) {
           const text = wnd.cbItems![wParam];
           if (lParam) writeText(lParam, text);
-          return text.length;
+          return lengthOf(text);
         }
         return CB_ERR;
       }
       if (message === CB_GETLBTEXTLEN) {
-        if (wParam >= 0 && wParam < wnd.cbItems!.length) return wnd.cbItems![wParam].length;
+        if (wParam >= 0 && wParam < wnd.cbItems!.length) return lengthOf(wnd.cbItems![wParam]);
         return CB_ERR;
       }
       if (message === CB_FINDSTRING || message === CB_FINDSTRINGEXACT) {

@@ -4,11 +4,34 @@ import { ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_ADDRESS, ERRO
 
 const DEFAULT_SIZE = 0x10000;
 
-interface FileMapping { addr: number; size: number; name: string }
+interface FileMapping { addr: number; size: number; name: string; file: OpenFile | null } // file: only when views change it
+
+const PAGE_READWRITE = 0x04, PAGE_EXECUTE_READWRITE = 0x40, PROTECTION = 0xFF;
+
+/** Write what a program changed in its views of a file back to the file */
+function saveMapping(emu: Emulator, { addr, size, file }: FileMapping): void {
+  if (!file) return;
+  const now = emu.memory.slice(addr, size), before = file.data;
+  if (before && before.length >= size && now.every((byte, i) => byte === before[i])) return;
+  const data = new Uint8Array(Math.max(size, file.size));
+  if (before) data.set(before.subarray(0, data.length));
+  data.set(now);
+  file.data = data;
+  file.size = data.length;
+  file.modified = true;
+  emu.fs.persistOnClose(file);
+}
+
+/** Save the files a program leaves open when it ends */
+export function saveOpenFiles(emu: Emulator): void {
+  for (const [, mapping] of emu.handles.findByType<FileMapping>('fileMapping')) saveMapping(emu, mapping);
+  for (const [, file] of emu.handles.findByType<OpenFile>('file')) emu.fs.persistOnClose(file);
+}
 
 export function registerFileMapping(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
   const named = new Map<string, FileMapping>();
+  const writable = new Set<FileMapping>(); // a view outlives the handles of its mapping and file
 
   const readName = (address: number, wide: boolean): string =>
     (!address ? '' : wide ? emu.memory.readUTF16String(address) : emu.memory.readCString(address));
@@ -20,11 +43,13 @@ export function registerFileMapping(emu: Emulator): void {
     emu.lastError = existing ? ERROR_ALREADY_EXISTS : 0;
     if (existing) return emu.handles.alloc('fileMapping', existing);
 
-    const file = emu.handles.get<OpenFile>(emu.readArg(0));
+    const file = emu.handles.get<OpenFile>(emu.readArg(0)), protection = emu.readArg(2) & PROTECTION;
+    const writes = protection === PAGE_READWRITE || protection === PAGE_EXECUTE_READWRITE;
     const size = emu.readArg(4) || file?.data?.length || file?.size || DEFAULT_SIZE;
-    const mapping: FileMapping = { addr: emu.allocVirtual(0, size), size, name };
+    const mapping: FileMapping = { addr: emu.allocVirtual(0, size), size, name, file: writes ? file : null };
     if (file?.data) emu.memory.copyFrom(mapping.addr, file.data.subarray(0, size));
     if (name) named.set(name, mapping);
+    if (mapping.file) writable.add(mapping);
     return emu.handles.alloc('fileMapping', mapping);
   };
   kernel32.register('CreateFileMappingA', 6, createFileMapping(false));
@@ -51,5 +76,13 @@ export function registerFileMapping(emu: Emulator): void {
   // MapViewOfFileEx(mapping, access, offsetHigh, offsetLow, size, address): a mapping has one address,
   // so a view asked for elsewhere fails, as it does where the address range is taken
   kernel32.register('MapViewOfFileEx', 6, () => mapView(emu.readArg(5)));
-  kernel32.register('UnmapViewOfFile', 1, () => 1);
+
+  // UnmapViewOfFile(address), FlushViewOfFile(address, size)
+  const saveView = (): number => {
+    const address = emu.readArg(0);
+    for (const mapping of writable) if (address >= mapping.addr && address < mapping.addr + mapping.size) saveMapping(emu, mapping);
+    return 1;
+  };
+  kernel32.register('UnmapViewOfFile', 1, saveView);
+  kernel32.register('FlushViewOfFile', 2, saveView);
 }

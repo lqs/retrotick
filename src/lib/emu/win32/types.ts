@@ -360,11 +360,14 @@ export const ERROR_NOT_ENOUGH_MEMORY = 8;
 export const ERROR_NO_MORE_FILES = 18;
 export const ERROR_FILE_EXISTS = 80;
 export const ERROR_INVALID_PARAMETER = 87;
+export const ERROR_CALL_NOT_IMPLEMENTED = 120;
+export const ERROR_INSUFFICIENT_BUFFER = 122;
 export const ERROR_NEGATIVE_SEEK = 131;
 export const ERROR_ALREADY_EXISTS = 183;
 export const ERROR_MORE_DATA = 234;
 export const ERROR_NO_MORE_ITEMS = 259;
 export const ERROR_DIRECTORY = 267;
+export const ERROR_ACCESS_DENIED = 5;
 export const ERROR_INVALID_ADDRESS = 487;
 export const HKEY_CURRENT_USER = 0x80000001;
 

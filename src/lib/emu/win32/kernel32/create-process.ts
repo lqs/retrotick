@@ -210,6 +210,23 @@ export function registerCreateProcess(emu: Emulator): void {
     return 1;
   });
 
+  // WriteProcessMemory(process, address, buffer, size, bytesWritten)
+  kernel32.register('WriteProcessMemory', 5, () => {
+    const [process, address, buffer, size, bytesWritten] = [0, 1, 2, 3, 4].map(i => emu.readArg(i));
+    const handle = emu.handles.get<Partial<ChildProcessHandle> & { kpid?: number }>(process);
+    const other = handle?.kpid === undefined ? null : (emu._v86Runtime as KernelRuntime).procByPid(handle.kpid);
+    // The memory of a program on an emulator of its own is out of reach
+    if (handle?.subsystem !== undefined) {
+      if (bytesWritten) emu.memory.writeU32(bytesWritten, 0);
+      emu.lastError = ERROR_PARTIAL_COPY;
+      return 0;
+    }
+    const target = (other?.emu ?? emu).memory;
+    for (let i = 0; i < size; i++) target.writeU8(address + i, emu.memory.readU8(buffer + i));
+    if (bytesWritten) emu.memory.writeU32(bytesWritten, size);
+    return 1;
+  });
+
   // WinExec(lpCmdLine, uCmdShow)
   kernel32.register('WinExec', 2, () => start({
     application: '', commandLine: emu.memory.readCString(emu.readArg(0)), currentDirectory: '', environment: null, processInformation: 0,

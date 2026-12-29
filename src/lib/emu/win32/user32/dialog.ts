@@ -1020,34 +1020,34 @@ export function registerDialog(emu: Emulator): void {
     return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
   });
 
-  const sendDlgItemMessage = () => {
+  const sendDlgItemMessage = (sender: 'SendMessageA' | 'SendMessageW') => () => {
     const hwndDlg = emu.readArg(0);
     const controlId = emu.readArg(1);
     const msg = emu.readArg(2);
     const wParam = emu.readArg(3);
     const lParam = emu.readArg(4);
-    // Resolve child hwnd, then delegate to SendMessageW handler
+    // Resolve child hwnd, then delegate to SendMessage
     const wnd = emu.handles.get<WindowInfo>(hwndDlg);
     if (wnd?.children) {
       const childHwnd = wnd.children.get(controlId);
       if (childHwnd) {
-        // Rewrite stack args so SendMessageW sees (childHwnd, msg, wParam, lParam)
-        const sendMessageW = emu.apiDefs.get('USER32.DLL:SendMessageW')?.handler;
-        if (sendMessageW) {
+        // Rewrite stack args so SendMessage sees (childHwnd, msg, wParam, lParam)
+        const sendMessage = emu.apiDefs.get(`USER32.DLL:${sender}`)?.handler;
+        if (sendMessage) {
           const esp = emu.cpu.reg[4] >>> 0;
           // Overwrite arg0..arg3 (don't touch retAddr at [esp])
           emu.memory.writeU32(esp + 4, childHwnd);
           emu.memory.writeU32(esp + 8, msg);
           emu.memory.writeU32(esp + 12, wParam);
           emu.memory.writeU32(esp + 16, lParam);
-          return sendMessageW(emu);
+          return sendMessage(emu);
         }
       }
     }
     return 0;
   };
-  user32.register('SendDlgItemMessageA', 5, sendDlgItemMessage);
-  user32.register('SendDlgItemMessageW', 5, sendDlgItemMessage);
+  user32.register('SendDlgItemMessageA', 5, sendDlgItemMessage('SendMessageA'));
+  user32.register('SendDlgItemMessageW', 5, sendDlgItemMessage('SendMessageW'));
 
   user32.register('SetDlgItemTextA', 3, () => {
     const hwndDlg = emu.readArg(0);

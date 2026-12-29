@@ -417,22 +417,27 @@ export function registerAdvapi32(emu: Emulator): void {
   });
 
   // --- RegQueryInfoKeyA ---
-  advapi32.register('RegQueryInfoKeyA', 12, () => {
-    // Just report "0 subkeys, 0 values" — enough for programs that enumerate
-    const lpcSubKeys = emu.readArg(3);
-    const lpcMaxSubKeyLen = emu.readArg(4);
-    const lpcMaxClassLen = emu.readArg(5);
-    const lpcValues = emu.readArg(6);
-    const lpcMaxValueNameLen = emu.readArg(7);
-    const lpcMaxValueLen = emu.readArg(8);
-    if (lpcSubKeys) emu.memory.writeU32(lpcSubKeys, 0);
-    if (lpcMaxSubKeyLen) emu.memory.writeU32(lpcMaxSubKeyLen, 0);
-    if (lpcMaxClassLen) emu.memory.writeU32(lpcMaxClassLen, 0);
-    if (lpcValues) emu.memory.writeU32(lpcValues, 0);
-    if (lpcMaxValueNameLen) emu.memory.writeU32(lpcMaxValueNameLen, 0);
-    if (lpcMaxValueLen) emu.memory.writeU32(lpcMaxValueLen, 0);
+  // RegQueryInfoKey(key, class, classSize, reserved, subKeys, longestSubKey, longestClass,
+  //   values, longestValueName, longestValue, securityDescriptorSize, lastWriteTime)
+  const queryInfoKey = (): number => {
+    const hKey = emu.readArg(0), s = store();
+    const all = <T>(item: (index: number) => T | null): T[] => {
+      const found: T[] = [];
+      for (let next = item(0); next !== null; next = item(found.length)) found.push(next);
+      return found;
+    };
+    const subKeys = s ? all(i => s.enumKey(hKey, i)) : [], values = s ? all(i => s.enumValue(hKey, i)) : [];
+    const longest = (sizes: number[]): number => Math.max(0, ...sizes);
+    const results: [argument: number, value: number][] = [
+      [2, 0], [4, subKeys.length], [5, longest(subKeys.map(name => name.length))], [6, 0],
+      [7, values.length], [8, longest(values.map(v => v.name.length))], [9, longest(values.map(v => v.data.length))], [10, 0],
+    ];
+    for (const [argument, value] of results) if (emu.readArg(argument)) emu.memory.writeU32(emu.readArg(argument), value);
+    if (emu.readArg(1)) emu.memory.writeU16(emu.readArg(1), 0);
     return ERROR_SUCCESS;
-  });
+  };
+  advapi32.register('RegQueryInfoKeyA', 12, queryInfoKey);
+  advapi32.register('RegQueryInfoKeyW', 12, queryInfoKey);
 
   // --- RegCloseKey ---
   advapi32.register('RegCloseKey', 1, () => {
@@ -654,22 +659,6 @@ export function registerAdvapi32(emu: Emulator): void {
 
   // RegQueryInfoKeyW(hKey, lpClass, lpcClass, lpReserved, lpcSubKeys, lpcMaxSubKeyLen,
   //   lpcMaxClassLen, lpcValues, lpcMaxValueNameLen, lpcMaxValueLen, lpcbSecurityDescriptor, lpftLastWriteTime)
-  advapi32.register('RegQueryInfoKeyW', 12, () => {
-    const hKey = emu.readArg(0);
-    const lpcSubKeys = emu.readArg(4);
-    const lpcValues = emu.readArg(7);
-    const s = store();
-    let nSubKeys = 0;
-    let nValues = 0;
-    if (s) {
-      while (s.enumKey(hKey, nSubKeys) !== null) nSubKeys++;
-      while (s.enumValue(hKey, nValues) !== null) nValues++;
-    }
-    if (lpcSubKeys) emu.memory.writeU32(lpcSubKeys, nSubKeys);
-    if (lpcValues) emu.memory.writeU32(lpcValues, nValues);
-    return ERROR_SUCCESS;
-  });
-
   // W (Unicode) create variants
   advapi32.register('RegCreateKeyW', 3, () => {
     const hKey = emu.readArg(0);

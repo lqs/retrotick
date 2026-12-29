@@ -1,5 +1,5 @@
 import type { Emulator } from '../../emulator';
-import { HEAP_ZERO_MEMORY } from '../types';
+import { ERROR_NO_MORE_ITEMS, HEAP_ZERO_MEMORY } from '../types';
 
 const HEAP_HANDLE = 0x10000;
 
@@ -48,6 +48,9 @@ export function registerHeap(emu: Emulator): void {
   });
 
   kernel32.register('HeapDestroy', 1, () => 1);
+
+  // HeapWalk(heap, entry): the blocks of a heap are not listed
+  kernel32.register('HeapWalk', 2, () => { emu.lastError = ERROR_NO_MORE_ITEMS; return 0; });
 
   kernel32.register('HeapValidate', 3, () => 1); // always valid
 

@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { encodeMBCS } from '../../memory';
 import { isMemoryPath, type OpenFile } from '../../file-manager';
 import { emuCompleteThunk } from '../../emu-exec';
 import {
@@ -472,7 +473,7 @@ export function registerFile(emu: Emulator): void {
   });
 
   // ---- CloseHandle ----
-  kernel32.register('CloseHandle', 1, () => {
+  const closeHandle = (): number => {
     const handle = emu.readArg(0);
     const type = emu.handles.getType(handle);
     if (type === 'file') {
@@ -486,7 +487,10 @@ export function registerFile(emu: Emulator): void {
     }
     emu.handles.free(handle);
     return 1;
-  });
+  };
+  kernel32.register('CloseHandle', 1, closeHandle);
+  // Closes a handle of any kind, and some programs close their files with it
+  kernel32.register('FindCloseChangeNotification', 1, closeHandle);
 
   // ---- GetFileType ----
   kernel32.register('GetFileType', 1, () => {
@@ -497,7 +501,11 @@ export function registerFile(emu: Emulator): void {
   });
 
   kernel32.register('SetHandleCount', 1, () => emu.readArg(0));
-  kernel32.register('FlushFileBuffers', 1, () => 1);
+  kernel32.register('FlushFileBuffers', 1, () => {
+    const handle = emu.readArg(0);
+    if (emu.handles.getType(handle) === 'file') fs.persistOnClose(emu.handles.get<OpenFile>(handle)!);
+    return 1;
+  });
 
   // ---- SetFilePointer ----
   kernel32.register('SetFilePointer', 4, () => {
@@ -808,18 +816,19 @@ export function registerFile(emu: Emulator): void {
     const lpFilePart = emu.readArg(3);
     if (!lpFileName) return 0;
     const name = emu.resolvePath(emu.memory.readCString(lpFileName));
-    if (lpBuffer && nBufferLength > name.length) {
+    const length = encodeMBCS(name).length;
+    if (lpBuffer && nBufferLength > length) {
       emu.memory.writeCString(lpBuffer, name);
       if (lpFilePart) {
         const lastSlash = name.lastIndexOf('\\');
         if (lastSlash >= 0 && lastSlash < name.length - 1) {
-          emu.memory.writeU32(lpFilePart, lpBuffer + lastSlash + 1);
+          emu.memory.writeU32(lpFilePart, lpBuffer + encodeMBCS(name.slice(0, lastSlash + 1)).length);
         } else {
           emu.memory.writeU32(lpFilePart, 0);
         }
       }
     }
-    return name.length;
+    return length;
   });
 
   kernel32.register('GetShortPathNameW', 3, () => {
@@ -841,21 +850,13 @@ export function registerFile(emu: Emulator): void {
     const longPath = emu.readArg(0);
     const shortPath = emu.readArg(1);
     const bufSize = emu.readArg(2);
-    const str = emu.memory.readCString(longPath);
-    if (shortPath && bufSize > str.length) {
-      for (let i = 0; i < str.length; i++) emu.memory.writeU8(shortPath + i, str.charCodeAt(i));
-      emu.memory.writeU8(shortPath + str.length, 0);
-    }
-    return str.length;
+    return writeCString(shortPath, emu.memory.readCString(longPath), bufSize);
   });
 
   // ---- Directory APIs ----
   const writeCString = (ptr: number, str: string, maxLen: number): number => {
-    if (maxLen === 0 || ptr === 0) return str.length + 1;
-    if (str.length + 1 > maxLen) return str.length + 1;
-    for (let i = 0; i < str.length; i++) emu.memory.writeU8(ptr + i, str.charCodeAt(i));
-    emu.memory.writeU8(ptr + str.length, 0);
-    return str.length;
+    const needed = encodeMBCS(str).length + 1;
+    return ptr === 0 || needed > maxLen ? needed : emu.memory.writeCString(ptr, str);
   };
 
   kernel32.register('GetTempPathA', 2, () => {
@@ -920,16 +921,16 @@ export function registerFile(emu: Emulator): void {
     }
     if (!found) return 0;
     const fullPath = `C:\\WINDOWS\\${fileName}`;
-    const needed = fullPath.length + 1;
+    const needed = encodeMBCS(fullPath).length + 1;
     if (nBufferLength < needed) return needed;
     if (lpBuffer) {
       emu.memory.writeCString(lpBuffer, fullPath);
       if (lpFilePart) {
         const lastSlash = fullPath.lastIndexOf('\\');
-        emu.memory.writeU32(lpFilePart, lpBuffer + lastSlash + 1);
+        emu.memory.writeU32(lpFilePart, lpBuffer + encodeMBCS(fullPath.slice(0, lastSlash + 1)).length);
       }
     }
-    return fullPath.length;
+    return needed - 1;
   });
 
   kernel32.register('SearchPathW', 6, () => {
@@ -1028,6 +1029,8 @@ export function registerFile(emu: Emulator): void {
   kernel32.register('RemoveDirectoryW', 1, () => doRemoveDirectory(true));
 
   // ---- Drive / disk APIs ----
+  const LOGICAL_DRIVES = 0x0200000C; // C:, D: and Z:
+  const DRIVE_NO_ROOT_DIR = 1;
   const DRIVE_FIXED = 3;
   const DRIVE_CDROM = 5;
   function getDriveType(wide: boolean) {
@@ -1036,12 +1039,14 @@ export function registerFile(emu: Emulator): void {
       const ch = wide ? emu.memory.readU16(ptr) : emu.memory.readU8(ptr);
       // D: is the virtual file drive — report as CD-ROM for games that scan for their CD
       if (ch === 0x44 || ch === 0x64) return DRIVE_CDROM; // 'D' or 'd'
+      const drive = (ch & ~0x20) - 0x41;
+      if (drive >= 0 && drive < 26 && !(LOGICAL_DRIVES & (1 << drive))) return DRIVE_NO_ROOT_DIR;
     }
     return DRIVE_FIXED;
   }
   kernel32.register('GetDriveTypeW', 1, () => getDriveType(true));
   kernel32.register('GetDriveTypeA', 1, () => getDriveType(false));
-  kernel32.register('GetLogicalDrives', 0, () => 0x0200000C);
+  kernel32.register('GetLogicalDrives', 0, () => LOGICAL_DRIVES);
 
   kernel32.register('GetDiskFreeSpaceW', 5, () => {
     const _lpRootPathName = emu.readArg(0);
@@ -1297,8 +1302,6 @@ export function registerFile(emu: Emulator): void {
   // GetCompressedFileSizeW(lpFileName, lpFileSizeHigh) — 2 args
   kernel32.register('GetCompressedFileSizeW', 2, () => 0xFFFFFFFF); // INVALID_FILE_SIZE
 
-  // FindCloseChangeNotification(hChangeHandle) — 1 arg
-  kernel32.register('FindCloseChangeNotification', 1, () => 1);
 
   // FindNextChangeNotification(hChangeHandle) — 1 arg
   kernel32.register('FindNextChangeNotification', 1, () => 1);

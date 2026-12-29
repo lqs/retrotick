@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { decodeMBCS, encodeMBCS, isLeadByte } from '../../memory';
+import { readTextA } from '../gdi32/_helpers';
 import { formatString, stackArgReader, vaListArgReader } from '../../format';
 import type { WindowInfo } from './types';
 import { drawText } from './draw-text';
@@ -97,8 +98,7 @@ export function registerText(emu: Emulator): void {
 
   user32.register('GetWindowTextLengthA', 1, () => {
     const hwnd = emu.readArg(0);
-    const title = getWindowTitle(hwnd);
-    return title?.length || 0;
+    return encodeMBCS(getWindowTitle(hwnd) ?? '').length;
   });
 
   user32.register('GetWindowTextLengthW', 1, () => {
@@ -112,23 +112,17 @@ export function registerText(emu: Emulator): void {
     const fmtPtr = emu.readArg(1);
     const fmt = emu.memory.readCString(fmtPtr);
     const result = formatString(fmt, stackArgReader(i => emu.readArg(i), 2), emu.memory, false);
-    if (bufPtr) {
-      emu.memory.writeCString(bufPtr, result);
-    }
-    return result.length;
+    return bufPtr ? emu.memory.writeCString(bufPtr, result) : encodeMBCS(result).length;
   });
 
   // wvsprintfA — va_list version
-  user32.register('wvsprintfA', 0, () => {
+  user32.register('wvsprintfA', 3, () => {
     const bufPtr = emu.readArg(0);
     const fmtPtr = emu.readArg(1);
     const vaList = emu.readArg(2);
     const fmt = emu.memory.readCString(fmtPtr);
     const result = formatString(fmt, vaListArgReader(emu.memory, vaList), emu.memory, false);
-    if (bufPtr) {
-      emu.memory.writeCString(bufPtr, result);
-    }
-    return result.length;
+    return bufPtr ? emu.memory.writeCString(bufPtr, result) : encodeMBCS(result).length;
   });
 
   // wsprintfW - varargs implementation with width/precision/padding
@@ -151,8 +145,11 @@ export function registerText(emu: Emulator): void {
     return result.length;
   });
 
-  const readTextA = (ptr: number, count: number) =>
-    count === -1 ? emu.memory.readCString(ptr) : emu.memory.readBytesMBCS(ptr, count);
+  const readA = (ptr: number, count: number) => {
+    let length = 0;
+    while (length !== count && emu.memory.readU8(ptr + length) !== 0) length++;
+    return readTextA(emu, emu.readArg(0), ptr, length);
+  };
   const readTextW = (ptr: number, count: number) => {
     if (count === -1) return emu.memory.readUTF16String(ptr);
     let text = '';
@@ -164,7 +161,7 @@ export function registerText(emu: Emulator): void {
     return text;
   };
   // The Ex versions add a DRAWTEXTPARAMS pointer (tab size and margins), not used here
-  for (const [suffix, read] of [['A', readTextA], ['W', readTextW]] as const) {
+  for (const [suffix, read] of [['A', readA], ['W', readTextW]] as const) {
     const handler = () => drawText(emu, emu.readArg(0), read(emu.readArg(1), emu.readArg(2) | 0),
       emu.readArg(3), emu.readArg(4));
     user32.register(`DrawText${suffix}`, 5, handler);

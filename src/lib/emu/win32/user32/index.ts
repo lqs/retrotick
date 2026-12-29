@@ -10,6 +10,7 @@ import { registerTimer } from './timer';
 import { registerRect } from './rect';
 import { registerMenu } from './menu';
 import { registerResource } from './resource';
+import { registerLoadImage } from './load-image';
 import { registerCursor } from './cursor';
 import { registerInput } from './input';
 import { registerWindowLong } from './window-long';
@@ -36,6 +37,7 @@ export function registerUser32(emu: Emulator): void {
   registerRect(emu);
   registerMenu(emu);
   registerResource(emu);
+  registerLoadImage(emu);
   registerInput(emu);
   registerCursor(emu);
   registerWindowLong(emu);

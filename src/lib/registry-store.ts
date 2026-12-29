@@ -1,12 +1,17 @@
 export interface RegistryValue {
   type: number; // REG_SZ=1, REG_EXPAND_SZ=2, REG_BINARY=3, REG_DWORD=4, REG_MULTI_SZ=7
   data: Uint8Array;
+  /** As it was written; the store looks names up in lower case */
+  name?: string;
 }
 
 export interface RegistryKey {
+  name?: string;
   values: Map<string, RegistryValue>;
   subKeys: Set<string>;
 }
+
+type SavedValue = { type: number; data: number[]; name?: string };
 
 // Predefined root key handles
 const HKEY_CLASSES_ROOT = 0x80000000;
@@ -43,8 +48,12 @@ export class RegistryStore {
     }
   }
 
+  private clean(path: string): string {
+    return path.replace(/\/+/g, '\\').replace(/\\+$/, '');
+  }
+
   private normalize(path: string): string {
-    return path.toLowerCase().replace(/\/+/g, '\\').replace(/\\+$/, '');
+    return this.clean(path).toLowerCase();
   }
 
   private ensureKey(path: string): RegistryKey {
@@ -78,13 +87,13 @@ export class RegistryStore {
 
     // Ensure all intermediate keys exist and register subkey relationships
     if (subKey) {
-      const parts = this.normalize(subKey).split('\\');
+      const parts = this.clean(subKey).split('\\');
       let current = parentPath;
       for (const part of parts) {
         const parentKey = this.ensureKey(current);
-        const next = current + '\\' + part;
-        parentKey.subKeys.add(part);
-        this.ensureKey(next);
+        const lower = part.toLowerCase(), next = current + '\\' + lower;
+        parentKey.subKeys.add(lower);
+        this.ensureKey(next).name ??= part;
         current = next;
       }
     }
@@ -113,7 +122,8 @@ export class RegistryStore {
     if (path === null) return false;
     const key = this.keys.get(path);
     if (!key) return false;
-    key.values.set(name.toLowerCase(), { type, data: new Uint8Array(data) });
+    const lower = name.toLowerCase();
+    key.values.set(lower, { type, data: new Uint8Array(data), name: key.values.get(lower)?.name ?? name });
     this.onChange?.();
     return true;
   }
@@ -161,7 +171,8 @@ export class RegistryStore {
     const key = this.keys.get(path);
     if (!key) return null;
     const arr = Array.from(key.subKeys);
-    return index < arr.length ? arr[index] : null;
+    if (index >= arr.length) return null;
+    return this.keys.get(`${path}\\${arr[index]}`)?.name ?? arr[index];
   }
 
   enumValue(handle: number, index: number): { name: string; type: number; data: Uint8Array } | null {
@@ -172,18 +183,18 @@ export class RegistryStore {
     const entries = Array.from(key.values.entries());
     if (index >= entries.length) return null;
     const [name, val] = entries[index];
-    return { name, type: val.type, data: val.data };
+    return { name: val.name ?? name, type: val.type, data: val.data };
   }
 
   // Serialization for IndexedDB persistence
   serialize(): object {
-    const result: Record<string, { values: [string, { type: number; data: number[] }][]; subKeys: string[] }> = {};
+    const result: Record<string, { name?: string; values: [string, SavedValue][]; subKeys: string[] }> = {};
     for (const [path, key] of this.keys) {
-      const values: [string, { type: number; data: number[] }][] = [];
+      const values: [string, SavedValue][] = [];
       for (const [name, val] of key.values) {
-        values.push([name, { type: val.type, data: Array.from(val.data) }]);
+        values.push([name, { type: val.type, data: Array.from(val.data), name: val.name }]);
       }
-      result[path] = { values, subKeys: Array.from(key.subKeys) };
+      result[path] = { name: key.name, values, subKeys: Array.from(key.subKeys) };
     }
     return result;
   }
@@ -191,15 +202,15 @@ export class RegistryStore {
   deserialize(obj: unknown): void {
     this.keys.clear();
     if (!obj || typeof obj !== 'object') return;
-    for (const [path, entry] of Object.entries(obj) as [string, { values?: [string, { type: number; data: number[] }][]; subKeys?: string[] }][]) {
+    for (const [path, entry] of Object.entries(obj) as [string, { name?: string; values?: [string, SavedValue][]; subKeys?: string[] }][]) {
       const values = new Map<string, RegistryValue>();
       if (Array.isArray(entry.values)) {
         for (const [name, val] of entry.values) {
-          values.set(name, { type: val.type, data: new Uint8Array(val.data) });
+          values.set(name, { type: val.type, data: new Uint8Array(val.data), name: val.name });
         }
       }
       const subKeys = new Set<string>(entry.subKeys || []);
-      this.keys.set(path, { values, subKeys });
+      this.keys.set(path, { name: entry.name, values, subKeys });
     }
     // Ensure root keys exist
     for (const path of ROOT_HANDLES.values()) {

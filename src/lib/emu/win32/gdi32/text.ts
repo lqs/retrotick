@@ -1,8 +1,8 @@
 import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
 import { OPAQUE } from '../types';
-import { colorToCSS, getDCFont } from './_helpers';
-import { applyFont, fontPixelSize, getTextMetrics, measureTextWidth } from '../../../gdi';
+import { codePageOfCharset, colorToCSS, getDCFont, readTextA } from './_helpers';
+import { applyFont, fontPixelSize, getTextMetrics, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
 
 export function registerText(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -30,7 +30,7 @@ export function registerText(emu: Emulator): void {
 
     const text = wide
       ? Array.from({ length: count }, (_, i) => String.fromCharCode(emu.memory.readU16(strPtr + i * 2))).join('')
-      : emu.memory.readBytesMBCS(strPtr, count);
+      : readTextA(emu, hdc, strPtr, count);
 
     const font = getDCFont(emu, hdc);
     const fontSize = getFontSize(hdc);
@@ -42,7 +42,7 @@ export function registerText(emu: Emulator): void {
     }
     dc.ctx.fillStyle = colorToCSS(dc.textColor);
     dc.ctx.textBaseline = 'top';
-    fillTextBitmap(dc.ctx, text, x, y);
+    fillTextBitmap(dc.ctx, text, x, y, !dc.sharpText);
 
     emu.syncDCToCanvas(hdc);
     return 1;
@@ -73,11 +73,11 @@ export function registerText(emu: Emulator): void {
     }
 
     if (strPtr && count > 0) {
-      const text = emu.memory.readBytesMBCS(strPtr, count);
+      const text = readTextA(emu, hdc, strPtr, count);
       applyFont(dc.ctx, getDCFont(emu, hdc));
       dc.ctx.fillStyle = colorToCSS(dc.textColor);
       dc.ctx.textBaseline = 'top';
-      fillTextBitmap(dc.ctx, text, x, y);
+      fillTextBitmap(dc.ctx, text, x, y, !dc.sharpText);
     }
 
     emu.syncDCToCanvas(hdc);
@@ -97,7 +97,7 @@ export function registerText(emu: Emulator): void {
 
     const text = count === -1
       ? emu.memory.readCString(strPtr)
-      : emu.memory.readBytesMBCS(strPtr, count);
+      : readTextA(emu, hdc, strPtr, count);
 
     const left = emu.memory.readI32(rectPtr);
     const top = emu.memory.readI32(rectPtr + 4);
@@ -105,7 +105,7 @@ export function registerText(emu: Emulator): void {
     applyFont(dc.ctx, getDCFont(emu, hdc));
     dc.ctx.fillStyle = colorToCSS(dc.textColor);
     dc.ctx.textBaseline = 'top';
-    fillTextBitmap(dc.ctx, text, left, top);
+    fillTextBitmap(dc.ctx, text, left, top, !dc.sharpText);
 
     emu.syncDCToCanvas(hdc);
     return getFontSize(hdc);
@@ -120,7 +120,7 @@ export function registerText(emu: Emulator): void {
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
 
-    const text = emu.memory.readBytesMBCS(strPtr, count);
+    const text = readTextA(emu, hdc, strPtr, count);
 
     const font = getDCFont(emu, hdc);
     const w = measureTextWidth(dc.ctx, font, text);
@@ -139,9 +139,7 @@ export function registerText(emu: Emulator): void {
       const dc = emu.getDC(hdc);
       if (dc) {
         const font = getDCFont(emu, hdc);
-        let text = '';
-        for (let i = 0; i < count; i++) text += String.fromCharCode(emu.memory.readU8(strPtr + i));
-        emu.memory.writeU32(sizePtr, measureTextWidth(dc.ctx, font, text));
+        emu.memory.writeU32(sizePtr, measureTextWidth(dc.ctx, font, readTextA(emu, hdc, strPtr, count)));
       } else {
         emu.memory.writeU32(sizePtr, count * 7);
       }
@@ -178,6 +176,11 @@ export function registerText(emu: Emulator): void {
     return 1;
   });
 
+  const createFont = (font: GdiFont): number => {
+    void loadPixelFonts(codePageOfCharset(font.charset)); // ready by the time it is drawn with
+    return emu.handles.alloc('font', font);
+  };
+
   // CreateFontA(nHeight, nWidth, nEsc, nOrient, fnWeight, fdwItalic,
   //             fdwUnderline, fdwStrikeOut, fdwCharSet, fdwOutputPrecision,
   //             fdwClipPrecision, fdwQuality, fdwPitchAndFamily, lpszFace)
@@ -187,9 +190,10 @@ export function registerText(emu: Emulator): void {
     const italic = !!emu.readArg(5);
     const underline = !!emu.readArg(6);
     const strikeout = !!emu.readArg(7);
+    const charset = emu.readArg(8) & 0xFF;
     const facePtr = emu.readArg(13);
     const faceName = facePtr ? emu.memory.readCString(facePtr) : 'Tahoma';
-    return emu.handles.alloc('font', { height, weight, italic, underline, strikeout, faceName });
+    return createFont({ height, weight, italic, underline, strikeout, charset, faceName });
   });
 
   gdi32.register('CreateFontW', 14, () => {
@@ -198,9 +202,10 @@ export function registerText(emu: Emulator): void {
     const italic = !!emu.readArg(5);
     const underline = !!emu.readArg(6);
     const strikeout = !!emu.readArg(7);
+    const charset = emu.readArg(8) & 0xFF;
     const facePtr = emu.readArg(13);
     const faceName = facePtr ? emu.memory.readUTF16String(facePtr) : 'Tahoma';
-    return emu.handles.alloc('font', { height, weight, italic, underline, strikeout, faceName });
+    return createFont({ height, weight, italic, underline, strikeout, charset, faceName });
   });
 
   // LOGFONTA: lfHeight LONG @0, lfWidth @4, lfEscapement @8, lfOrientation @12,
@@ -213,8 +218,9 @@ export function registerText(emu: Emulator): void {
     const italic = emu.memory.readU8(ptr + 20) !== 0;
     const underline = emu.memory.readU8(ptr + 21) !== 0;
     const strikeout = emu.memory.readU8(ptr + 22) !== 0;
+    const charset = emu.memory.readU8(ptr + 23);
     const faceName = emu.memory.readCString(ptr + 28);
-    return emu.handles.alloc('font', { height, weight, italic, underline, strikeout, faceName });
+    return createFont({ height, weight, italic, underline, strikeout, charset, faceName });
   });
 
   gdi32.register('CreateFontIndirectW', 1, () => {
@@ -224,8 +230,9 @@ export function registerText(emu: Emulator): void {
     const italic = emu.memory.readU8(ptr + 20) !== 0;
     const underline = emu.memory.readU8(ptr + 21) !== 0;
     const strikeout = emu.memory.readU8(ptr + 22) !== 0;
+    const charset = emu.memory.readU8(ptr + 23);
     const faceName = emu.memory.readUTF16String(ptr + 28);
-    return emu.handles.alloc('font', { height, weight, italic, underline, strikeout, faceName });
+    return createFont({ height, weight, italic, underline, strikeout, charset, faceName });
   });
 
   gdi32.register('GetTextExtentPointW', 4, () => {
@@ -264,9 +271,7 @@ export function registerText(emu: Emulator): void {
     if (dc) {
       applyFont(dc.ctx, getDCFont(emu, hdc));
       for (let i = 0; i < count; i++) {
-        let s = '';
-        for (let j = 0; j <= i; j++) s += String.fromCharCode(emu.memory.readU8(strPtr + j));
-        totalW = Math.ceil(dc.ctx.measureText(s).width);
+        totalW = Math.ceil(dc.ctx.measureText(readTextA(emu, hdc, strPtr, i + 1)).width);
         if (dxPtr) emu.memory.writeU32(dxPtr + i * 4, totalW);
         if (maxExtent === 0 || totalW <= maxExtent) fit = i + 1;
       }
@@ -351,7 +356,7 @@ export function registerText(emu: Emulator): void {
       applyFont(dc.ctx, getDCFont(emu, hdc));
       dc.ctx.fillStyle = colorToCSS(dc.textColor);
       dc.ctx.textBaseline = 'top';
-      fillTextBitmap(dc.ctx, text, x, y);
+      fillTextBitmap(dc.ctx, text, x, y, !dc.sharpText);
     }
 
     emu.syncDCToCanvas(hdc);

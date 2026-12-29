@@ -1,7 +1,9 @@
 import { MmTimers } from './mm-timer';
 import { registerMixer } from './winmm-mixer';
 import { registerMmio } from './winmm-mmio';
+import { MMSYSERR_INVALHANDLE, MMSYSERR_INVALPARAM, MMSYSERR_NOERROR } from './winmm-constants';
 import type { Emulator } from '../emulator';
+import { registerMci } from './mci';
 import { rvaToFileOffset } from '../../pe/read';
 
 // PlaySound flags
@@ -478,17 +480,23 @@ export function registerWinmm(emu: Emulator): void {
   winmm.register('timeKillEvent', 1, () => timers.kill(emu.readArg(0)) ? TIMERR_NOERROR : MMSYSERR_INVALPARAM);
 
   // MCI — stub: return 0 (success, no-op)
-  winmm.register('mciSendCommandA', 4, () => 0);
-  winmm.register('mciSendCommandW', 4, () => 0);
+  registerMci(emu);
   winmm.register('mciSendStringA', 4, () => 0);
   winmm.register('mciSendStringW', 4, () => 0);
-  // No command fails, so there is no error to describe
-  winmm.register('mciGetErrorStringA', 3, () => 0);
-  winmm.register('mciGetErrorStringW', 3, () => 0);
 
   // MIDI — stub: no devices
+  const NO_DEVICE = 2, INVALID_HANDLE = 5; // MMSYSERR_BADDEVICEID, MMSYSERR_INVALHANDLE
   winmm.register('midiOutGetNumDevs', 0, () => 0);
-  winmm.register('midiOutGetDevCapsA', 3, () => 2); // MMSYSERR_BADDEVICEID
+  winmm.register('midiOutGetDevCapsA', 3, () => NO_DEVICE);
+  winmm.register('midiOutOpen', 5, () => NO_DEVICE);
+  for (const [name, args] of [['midiOutClose', 1], ['midiOutReset', 1], ['midiOutShortMsg', 2], ['midiOutLongMsg', 3],
+    ['midiOutPrepareHeader', 3], ['midiOutUnprepareHeader', 3]] as const) winmm.register(name, args, () => INVALID_HANDLE);
+
+  // Line-in, CD audio and other auxiliary devices — none
+  winmm.register('auxGetNumDevs', 0, () => 0);
+  winmm.register('auxGetDevCapsA', 3, () => NO_DEVICE);
+  winmm.register('auxGetVolume', 2, () => NO_DEVICE);
+  winmm.register('auxSetVolume', 2, () => NO_DEVICE);
 
   // waveOut implementation
   winmm.register('waveOutGetNumDevs', 0, () => 1);
@@ -703,6 +711,15 @@ export function registerWinmm(emu: Emulator): void {
     device.nodes.length = 0;
     emu.handles.free(hwo);
     return 0;
+  });
+
+  // There is one output device, number 0
+  winmm.register('waveOutGetID', 2, () => {
+    const [hwo, pDevice] = [emu.readArg(0), emu.readArg(1)];
+    if (!emu.handles.get(hwo)) return MMSYSERR_INVALHANDLE;
+    if (!pDevice) return MMSYSERR_INVALPARAM;
+    emu.memory.writeU32(pDevice, 0);
+    return MMSYSERR_NOERROR;
   });
 
   winmm.register('waveOutGetPosition', 3, () => {

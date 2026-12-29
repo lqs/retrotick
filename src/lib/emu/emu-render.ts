@@ -1,4 +1,5 @@
 import type { Emulator, ControlOverlay } from './emulator';
+import { pixelBaseline } from '../gdi';
 import type { WindowInfo } from './win32/user32/index';
 import type { BrushInfo } from './win32/gdi32/types';
 import { getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
@@ -32,19 +33,72 @@ function getCtlColorStatic(emu: Emulator, child: WindowInfo, childHwnd: number):
   return undefined;
 }
 
-/**
- * Draw text with anti-aliasing using the browser's native text rendering.
- */
+/** Coverage from which a pixel belongs to a glyph that is drawn without smoothing */
+const HALF_COVERED = 112;
+
+const PIXEL_TEXT_CACHE = 500;
+const pixelTexts = new Map<string, OffscreenCanvas>();
+
+/** Text of a pixel font as it was drawn before, or drawn now: only whole pixels */
+function pixelText(font: string, color: string, text: string, baseline: number): OffscreenCanvas {
+  const key = `${font}|${color}|${text}`;
+  let canvas = pixelTexts.get(key);
+  if (canvas) {
+    pixelTexts.delete(key); // to the end of the queue
+  } else {
+    const bold = font.includes('bold '), regular = font.replace('bold ', '');
+    canvas = new OffscreenCanvas(1, 1);
+    let glyphs = canvas.getContext('2d', { willReadFrequently: true })!;
+    glyphs.font = regular;
+    canvas.width = Math.ceil(glyphs.measureText(text).width) + 2 * PIXEL_TEXT_MARGIN;
+    canvas.height = baseline * 2 + 2 * PIXEL_TEXT_MARGIN;
+    glyphs = canvas.getContext('2d', { willReadFrequently: true })!;
+    glyphs.font = regular;
+    glyphs.fillStyle = color;
+    // Windows makes a bitmap font bold by drawing it twice
+    for (let i = 0; i <= Number(bold); i++) glyphs.fillText(text, PIXEL_TEXT_MARGIN + i, PIXEL_TEXT_MARGIN + baseline);
+    sharpen(glyphs, canvas.width, canvas.height);
+    if (pixelTexts.size >= PIXEL_TEXT_CACHE) pixelTexts.delete(pixelTexts.keys().next().value!);
+  }
+  pixelTexts.set(key, canvas);
+  return canvas;
+}
+const PIXEL_TEXT_MARGIN = 4;
+
+function drawPixelText(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, text: string, x: number, y: number, baseline: number,
+): void {
+  const above = ctx.textBaseline === 'top' ? 0 : ctx.textBaseline === 'middle' ? (baseline + 2) / 2 : baseline;
+  ctx.drawImage(pixelText(ctx.font, String(ctx.fillStyle), text, baseline),
+    Math.round(x) - PIXEL_TEXT_MARGIN, Math.round(y - above) - PIXEL_TEXT_MARGIN);
+}
+
+function sharpen(ctx: OffscreenCanvasRenderingContext2D, width: number, height: number): void {
+  const image = ctx.getImageData(0, 0, width, height);
+  for (let i = 3; i < image.data.length; i += 4) image.data[i] = image.data[i] >= HALF_COVERED ? 255 : 0;
+  ctx.putImageData(image, 0, 0);
+}
+
+/** Draw text the way the browser does, or without smoothed edges */
 export function fillTextBitmap(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  text: string, x: number, y: number, maxWidth?: number,
+  text: string, x: number, y: number, smooth = true,
 ): void {
   if (!text) return;
-  if (maxWidth !== undefined) {
-    ctx.fillText(text, x, y, maxWidth);
-  } else {
-    ctx.fillText(text, x, y);
-  }
+  const baseline = pixelBaseline(ctx.font);
+  if (baseline !== null) { drawPixelText(ctx, text, x, y, baseline); return; }
+  if (smooth) { ctx.fillText(text, x, y); return; }
+  const { actualBoundingBoxLeft: left, actualBoundingBoxRight: right, actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent } = ctx.measureText(text);
+  const originX = Math.ceil(left) + 1, originY = Math.ceil(ascent) + 1;
+  const width = originX + Math.ceil(right) + 1, height = originY + Math.ceil(descent) + 1;
+  if (width <= 2 || height <= 2) return;
+  const glyphs = new OffscreenCanvas(width, height).getContext('2d')!;
+  glyphs.font = ctx.font;
+  glyphs.textBaseline = ctx.textBaseline;
+  glyphs.fillStyle = ctx.fillStyle;
+  glyphs.fillText(text, originX, originY);
+  sharpen(glyphs, width, height);
+  ctx.drawImage(glyphs.canvas, x - originX, y - originY);
 }
 
 /** Lightweight overlay-only update: sends control overlay data to Preact without triggering WM_PAINT */

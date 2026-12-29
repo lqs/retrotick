@@ -138,11 +138,12 @@ export class KernelMemory implements IMemory {
         this.walk(addr >>> 0, count, (pa, n, off) => out.set(this.mem8.subarray(pa, pa + n), off));
         return decodeMBCS(out);
     }
-    writeCString(addr: number, s: string): void {
+    writeCString(addr: number, s: string): number {
         const bytes = encodeMBCS(s);
         const full = new Uint8Array(bytes.length + 1);
         full.set(bytes);
         this.copyFrom(addr, full);
+        return bytes.length;
     }
     readUTF16String(addr: number): string {
         let s = '';

@@ -5,4 +5,5 @@
 export * from './color';
 export * from './font';
 export * from './metrics';
+export * from './pixel-font';
 export * from './surface';

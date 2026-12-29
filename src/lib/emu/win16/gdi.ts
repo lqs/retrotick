@@ -5,8 +5,10 @@ import { fillTextBitmap } from '../emu-render';
 import { decodeDib } from '../../pe/decode-dib';
 import { dcGetImageData, dcPutImageData } from '../emu-window';
 import { makeFont, toCSSFont } from '../../gdi';
+import { getAnsiCodePage } from '../memory';
 import { colorToCSS, isDCMonochrome, monoThreshold, brushToFillStyle } from './gdi-helpers';
 import { drawWithRop2, rectBounds, rop3ToRop2, sourceRop3ToRop2, R2_COPYPEN, R2_NOT } from '../gdi-rop2';
+import { stretchBlt } from '../stretch';
 
 function bresenhamLine(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number): void {
   const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
@@ -151,9 +153,9 @@ export function registerWin16Gdi(emu: Emulator): void {
     if (!dc) return makeFont();
     const stored = emu.handles.get<{
       height?: number; faceName?: string; weight?: number;
-      italic?: boolean; underline?: boolean; strikeout?: boolean;
+      italic?: boolean; underline?: boolean; strikeout?: boolean; charset?: number;
     }>(dc.selectedFont);
-    if (!stored) return makeFont();
+    if (!stored) return makeFont({ onBitmap: true, codePage: getAnsiCodePage() });
     return makeFont({
       height: stored.height ?? -13,
       weight: stored.weight ?? 400,
@@ -161,6 +163,9 @@ export function registerWin16Gdi(emu: Emulator): void {
       underline: !!stored.underline,
       strikeout: !!stored.strikeout,
       faceName: stored.faceName || 'Tahoma',
+      charset: stored.charset,
+      codePage: getAnsiCodePage(),
+      onBitmap: true,
     });
   }
   function getFontSize(hdc: number): number {
@@ -895,21 +900,11 @@ export function registerWin16Gdi(emu: Emulator): void {
     const dstDC = emu.getDC(hdcDest);
     const srcDC = emu.getDC(hdcSrc);
     if (!dstDC || !srcDC) return 0;
-    // Sign-extend 16-bit values
-    let xDst = (xDstR << 16) >> 16, yDst = (yDstR << 16) >> 16;
-    let wDst = (wDstR << 16) >> 16, hDst = (hDstR << 16) >> 16;
-    let xSrc = (xSrcR << 16) >> 16, ySrc = (ySrcR << 16) >> 16;
-    let wSrc = (wSrcR << 16) >> 16, hSrc = (hSrcR << 16) >> 16;
-    if (wDst === 0 || hDst === 0 || wSrc === 0 || hSrc === 0) return 1;
-    // Handle negative dimensions via canvas scale transforms
-    dstDC.ctx.save();
-    if (wDst < 0) { xDst += wDst; wDst = -wDst; dstDC.ctx.translate(xDst + wDst, 0); dstDC.ctx.scale(-1, 1); xDst = 0; }
-    if (hDst < 0) { yDst += hDst; hDst = -hDst; dstDC.ctx.translate(0, yDst + hDst); dstDC.ctx.scale(1, -1); yDst = 0; }
-    if (wSrc < 0) { xSrc += wSrc; wSrc = -wSrc; }
-    if (hSrc < 0) { ySrc += hSrc; hSrc = -hSrc; }
-    drawWithRop2(dstDC, sourceRop3ToRop2(rop) || R2_COPYPEN,
-      () => dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, wSrc, hSrc, xDst, yDst, wDst, hDst));
-    dstDC.ctx.restore();
+    const area = (values: number[]) => {
+      const [x, y, width, height] = values.map(value => (value << 16) >> 16);
+      return { x, y, width, height };
+    };
+    stretchBlt(dstDC, area([xDstR, yDstR, wDstR, hDstR]), srcDC.canvas, area([xSrcR, ySrcR, wSrcR, hSrcR]), rop);
     emu.syncDCToCanvas(hdcDest);
     return 1;
   }, 35);

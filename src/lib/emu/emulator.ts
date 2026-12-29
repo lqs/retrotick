@@ -1,3 +1,4 @@
+import { RawInput } from './raw-input';
 import { WM_COMMAND } from './win32/types';
 import { Memory } from './memory';
 import type { X86Cpu } from './backend';
@@ -265,6 +266,9 @@ export interface WindowsVersion {
 
 export const WINDOWS_2000: WindowsVersion = { major: 5, minor: 0, build: 2195, platformId: 2 };
 export const WINDOWS_XP: WindowsVersion = { major: 5, minor: 1, build: 2600, platformId: 2 };
+
+export interface DllStart { entryVA: number; hModule: number } // a DllMain to call
+export interface LoadedLibrary { base: number; starts: DllStart[] }
 
 export interface ApiDef {
   handler: (emu: Emulator) => number | undefined;
@@ -541,7 +545,8 @@ export class Emulator {
     ['PROMPT',                   '$P$G'],
   ]);
   // Loaded DLL modules: dllName → module info
-  loadedModules = new Map<string, { base: number; resourceRva: number; imageBase: number; sizeOfImage?: number }>();
+  /** `path` is relative to the program's folder */
+  loadedModules = new Map<string, { path?: string; base: number; resourceRva: number; imageBase: number; sizeOfImage?: number }>();
   // Loaded DLL exports: dllName (lowercase) → { base, exports[] }
   // Shared between startup pre-loading (emu-load.ts) and runtime LoadLibrary (kernel32/module.ts)
   loadedDllExports = new Map<string, { base: number; exports: { ordinal: number; name: string | null; rva: number; forwardedTo: string | null }[] }>();
@@ -679,6 +684,7 @@ export class Emulator {
   glSyncYieldedThisFrame = false;
   glSyncAwaitingSwap = false;
   keyStates = new Set<number>(); // Currently pressed virtual key codes
+  readonly rawInput = new RawInput();
   /** Mouse position relative to the client area of a window (0: the screen) */
   pointer = { hwnd: 0, x: 0, y: 0 };
   /** The part of the screen that the mouse cannot leave */
@@ -765,9 +771,9 @@ export class Emulator {
   // API (GetProcAddress). Returns 0 for unimplemented APIs.
   _kernelGetProcThunk: ((dll: string, name: string) => number) | null = null;
   // Ring3 kernel hook: load a real DLL (from additionalFiles) into the process
-  // address space at runtime and run its DllMain. Returns module base, 0 if not
-  // available.
-  _kernelLoadLibrary: ((name: string, data?: ArrayBuffer) => number) | null = null;
+  // address space at runtime. `starts` are the DllMain calls the caller has to make,
+  // in order. Null if not available.
+  _kernelLoadLibrary: ((name: string, data?: ArrayBuffer) => LoadedLibrary | null) | null = null;
   // Ring3 kernel hook: mint a callable `int 0x2E` thunk VA bound to a JS handler,
   // for synthesized COM vtables (DirectDraw/DirectSound/…). Returns the thunk VA.
   _kernelMakeComThunk: ((name: string, stackBytes: number, handler: () => number | undefined) => number) | null = null;
@@ -1462,12 +1468,21 @@ export class Emulator {
    */
   tailCallWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number,
     after?: (ret: number) => number | undefined): number | undefined {
+    if (this.redirectTo(wndProc, [hwnd, message, wParam, lParam], after)) return undefined;
+    const ret = this.callWndProc(wndProc, hwnd, message, wParam, lParam);
+    return ret === undefined || !after ? ret : after(ret);
+  }
+  /** Like tailCallWndProc, for any stdcall function */
+  tailCall(addr: number, args: number[], after: (ret: number) => number | undefined): number | undefined {
+    if (this.redirectTo(addr, args, after)) return undefined;
+    const ret = this.callCallback(addr, args);
+    return ret === undefined ? ret : after(ret);
+  }
+  private redirectTo(addr: number, args: number[], after?: (ret: number) => number | undefined): boolean {
     const rt = this._v86Runtime as {
       redirectToCallback?: (addr: number, args: number[], emu: unknown, after?: (ret: number) => number | undefined) => boolean;
     } | null;
-    if (rt?.redirectToCallback?.(wndProc, [hwnd, message, wParam, lParam], this, after)) return undefined;
-    const ret = this.callWndProc(wndProc, hwnd, message, wParam, lParam);
-    return ret === undefined || !after ? ret : after(ret);
+    return !!rt?.redirectToCallback?.(addr, args, this, after);
   }
   /**
    * Suspend the current API call as its handler's last step, and go on with `resume`

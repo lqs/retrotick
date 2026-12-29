@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { emuCompleteThunk } from '../../emu-exec';
+import { ERROR_ACCESS_DENIED } from '../types';
 
 const STD_INPUT_HANDLE = 0xFFFFFFF6;
 const STD_OUTPUT_HANDLE = 0xFFFFFFF5;
@@ -241,6 +242,9 @@ export function registerConsole(emu: Emulator): void {
     emu.consoleInputBuffer.length = 0;
     return 1;
   });
+
+  // A console is there from the start or not at all
+  kernel32.register('AllocConsole', 0, () => { emu.lastError = ERROR_ACCESS_DENIED; return 0; });
 
   kernel32.register('SetConsoleTitleA', 1, () => {
     const lpTitle = emu.readArg(0);

@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { encodeMBCS } from '../../memory';
 import type { WindowInfo } from './types';
 import {
   MF_BYPOSITION, MF_CHECKED, MF_GRAYED, MF_DISABLED, MF_SEPARATOR,
@@ -364,13 +365,13 @@ export function registerMenu(emu: Emulator): void {
     if (idx < 0) return 0;
     const text = menu.items[idx].text;
     if (lpString && cchMax > 0) {
-      const bytes = new TextEncoder().encode(text);
+      const bytes = encodeMBCS(text);
       const len = Math.min(bytes.length, cchMax - 1);
       for (let i = 0; i < len; i++) emu.memory.writeU8(lpString + i, bytes[i]);
       emu.memory.writeU8(lpString + len, 0);
       return len;
     }
-    return text.length;
+    return encodeMBCS(text).length;
   });
 
   user32.register('GetMenuStringW', 5, () => {
@@ -764,7 +765,7 @@ function writeMenuItemInfo(emu: Emulator, ptr: number, item: InternalMenuItem, w
         emu.memory.writeU16(bufPtr + len * 2, 0);
         emu.memory.writeU32(ptr + 40, len);
       } else {
-        const bytes = new TextEncoder().encode(text);
+        const bytes = encodeMBCS(text);
         const len = Math.min(bytes.length, cchMax - 1);
         for (let i = 0; i < len; i++) emu.memory.writeU8(bufPtr + i, bytes[i]);
         emu.memory.writeU8(bufPtr + len, 0);

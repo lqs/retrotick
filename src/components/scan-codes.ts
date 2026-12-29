@@ -1,3 +1,5 @@
+import type { RawInput } from '../lib/emu/raw-input';
+
 // Browser e.code → AT keyboard hardware scancode (make code)
 export const CODE_TO_SCANCODE: Record<string, number> = {
   Escape: 0x01,
@@ -49,11 +51,18 @@ export function getModifierScan(code: string): number | undefined {
 
 const LPARAM_EXTENDED = 1 << 24, LPARAM_ALT = 1 << 29, LPARAM_WAS_DOWN = 1 << 30, LPARAM_RELEASED = 1 << 31;
 
+const isExtended = (code: string): boolean => EXTENDED_NAV_CODES.has(code) || code === 'ControlRight' || code === 'AltRight';
+const scanCodeOf = (code: string): number => CODE_TO_SCANCODE[code] ?? getModifierScan(code) ?? 0;
+
+export function reportKey(input: RawInput, e: KeyboardEvent): void {
+  input.key(scanCodeOf(e.code), isExtended(e.code), e.type === 'keydown');
+}
+
 /** lParam of the keyboard message for an event */
 export function keyLParam(e: KeyboardEvent): number {
-  const scan = CODE_TO_SCANCODE[e.code] ?? getModifierScan(e.code) ?? 0;
+  const scan = scanCodeOf(e.code);
   const released = e.type === 'keyup';
-  const extended = EXTENDED_NAV_CODES.has(e.code) || e.code === 'ControlRight' || e.code === 'AltRight';
+  const extended = isExtended(e.code);
   return (1 | (scan << 16) | (extended ? LPARAM_EXTENDED : 0) | (e.altKey ? LPARAM_ALT : 0)
     | (released || e.repeat ? LPARAM_WAS_DOWN : 0) | (released ? LPARAM_RELEASED : 0)) >>> 0;
 }

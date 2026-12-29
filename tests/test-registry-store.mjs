@@ -5,6 +5,7 @@
  */
 
 import { RegistryStore } from '../src/lib/registry-store.ts';
+import { importRegFile } from '../src/lib/reg-file.ts';
 
 let passed = 0;
 let failed = 0;
@@ -129,9 +130,9 @@ console.log('[TEST] 5. enumKey');
     names.push(name);
   }
   assertEq(names.length, 3, '3 subkeys');
-  assert(names.includes('alpha'), 'has alpha (lowercased)');
-  assert(names.includes('beta'), 'has beta');
-  assert(names.includes('gamma'), 'has gamma');
+  assert(names.includes('Alpha'), 'has alpha');
+  assert(names.includes('Beta'), 'has beta');
+  assert(names.includes('Gamma'), 'has gamma');
 }
 
 // ===== Test 6: enumValue =====
@@ -154,8 +155,8 @@ console.log('[TEST] 6. enumValue');
 
   // Verify we got both values (order may vary)
   const enumNames = [val0.name, val1.name].sort();
-  assertEq(enumNames[0], 'name', 'first enum name (lowercased)');
-  assertEq(enumNames[1], 'version', 'second enum name');
+  assertEq(enumNames[0], 'Name', 'first enum name');
+  assertEq(enumNames[1], 'Version', 'second enum name');
 }
 
 // ===== Test 7: closeKey =====
@@ -227,6 +228,32 @@ console.log('[TEST] 10. Case insensitive paths');
   s.setValue(h, 'Key', REG_SZ, new Uint8Array([65, 0]));
   const val = s.queryValue(h, 'key');
   assert(val !== null, 'case-insensitive value query');
+}
+
+// ===== Importing a .reg file =====
+console.log('[TEST] .reg import');
+{
+  const s = new RegistryStore();
+  const old = s.createKey(HKEY_CURRENT_USER, 'Software\\Old\\Sub').handle;
+  s.setValue(old, 'x', REG_DWORD, new Uint8Array(4));
+  const text = [
+    'Windows Registry Editor Version 5.00', '',
+    '[-HKEY_CURRENT_USER\\Software\\Old]', '',
+    '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Game\\1.0]',
+    '@=""', '"Dir"="C:\\\\Games \\"x\\""', '"Type"=dword:00000103',
+    '"Bin"=hex:01,02,\\', '  ff', '"Gone"=dword:1', '"Gone"=-',
+  ].join('\r\n');
+  const file = Uint8Array.from([0xFF, 0xFE, ...Buffer.from(text, 'utf16le')]).buffer;
+  assert(importRegFile(s, file), 'accepted');
+  const key = s.openKey(HKEY_LOCAL_MACHINE, 'Software\\Game\\1.0');
+  const read = name => s.queryValue(key, name);
+  assertEq(new TextDecoder().decode(read('Dir').data), 'C:\\Games "x"\0', 'string with escapes');
+  assertEq([...read('Type').data].join(), '3,1,0,0', 'dword');
+  assertEq([...read('Bin').data].join(), '1,2,255', 'binary over two lines');
+  assertEq(read('Gone'), null, 'deleted value');
+  assertEq(s.openKey(HKEY_CURRENT_USER, 'Software\\Old'), null, 'deleted key');
+  assert(importRegFile(s, Uint8Array.from(Buffer.from('REGEDIT4\n')).buffer), 'old format');
+  assert(!importRegFile(s, Uint8Array.from(Buffer.from('hello')).buffer), 'other text');
 }
 
 // ===== Results =====

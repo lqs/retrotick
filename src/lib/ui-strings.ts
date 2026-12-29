@@ -30,6 +30,7 @@ export interface UiStrings {
   screenSavers: string;
   confirmReset: string;
   confirmShutDown: string;
+  confirmImportReg: string;
   newFolder: string;
   refresh: string;
   open: string;
@@ -194,6 +195,7 @@ const en: UiStrings = {
   screenSavers: 'Screen Savers',
   confirmReset: 'This will remove all files and reset to the default state. Continue?',
   confirmShutDown: 'Are you sure you want to shut down?',
+  confirmImportReg: 'Are you sure you want to add the information in {0} to the registry?',
   newFolder: 'New Folder',
   refresh: 'Refresh',
   open: 'Open',
@@ -335,6 +337,7 @@ const fr: UiStrings = {
   screenSavers: '\u00c9crans de veille',
   confirmReset: 'Cela supprimera tous les fichiers et r\u00e9initialisera l\u2019\u00e9tat par d\u00e9faut. Continuer\u00a0?',
   confirmShutDown: '\u00cates-vous s\u00fbr de vouloir arr\u00eater\u00a0?',
+  confirmImportReg: 'Voulez-vous vraiment ajouter les informations contenues dans {0} au Registre ?',
   newFolder: 'Nouveau dossier',
   refresh: 'Actualiser',
   open: 'Ouvrir',
@@ -476,6 +479,7 @@ const de: UiStrings = {
   screenSavers: 'Bildschirmschoner',
   confirmReset: 'Alle Dateien werden entfernt und der Standardzustand wiederhergestellt. Fortfahren?',
   confirmShutDown: 'M\u00f6chten Sie wirklich herunterfahren?',
+  confirmImportReg: 'Möchten Sie die Informationen in {0} wirklich der Registrierung hinzufügen?',
   newFolder: 'Neuer Ordner',
   refresh: 'Aktualisieren',
   open: '\u00d6ffnen',
@@ -617,6 +621,7 @@ const es: UiStrings = {
   screenSavers: 'Protectores de pantalla',
   confirmReset: 'Se eliminar\u00e1n todos los archivos y se restablecer\u00e1 el estado predeterminado. \u00bfContinuar?',
   confirmShutDown: '\u00bfEst\u00e1 seguro de que desea apagar?',
+  confirmImportReg: '¿Está seguro de que desea agregar la información de {0} al Registro?',
   newFolder: 'Nueva carpeta',
   refresh: 'Actualizar',
   open: 'Abrir',
@@ -758,6 +763,7 @@ const ja: UiStrings = {
   screenSavers: '\u30b9\u30af\u30ea\u30fc\u30f3\u30bb\u30fc\u30d0\u30fc',
   confirmReset: '\u3059\u3079\u3066\u306e\u30d5\u30a1\u30a4\u30eb\u304c\u524a\u9664\u3055\u308c\u3001\u65e2\u5b9a\u306e\u72b6\u614b\u306b\u623b\u308a\u307e\u3059\u3002\u7d9a\u884c\u3057\u307e\u3059\u304b\uff1f',
   confirmShutDown: '\u30b7\u30e3\u30c3\u30c8\u30c0\u30a6\u30f3\u3057\u3066\u3082\u3088\u308d\u3057\u3044\u3067\u3059\u304b\uff1f',
+  confirmImportReg: '{0} の情報をレジストリに追加しますか？',
   newFolder: '\u65b0\u3057\u3044\u30d5\u30a9\u30eb\u30c0\u30fc',
   refresh: '\u6700\u65b0\u306e\u60c5\u5831\u306b\u66f4\u65b0',
   open: '\u958b\u304f',
@@ -899,6 +905,7 @@ const zhCN: UiStrings = {
   screenSavers: '\u5c4f\u5e55\u4fdd\u62a4',
   confirmReset: '\u8fd9\u5c06\u5220\u9664\u6240\u6709\u6587\u4ef6\u5e76\u6062\u590d\u9ed8\u8ba4\u72b6\u6001\u3002\u662f\u5426\u7ee7\u7eed\uff1f',
   confirmShutDown: '\u786e\u5b9a\u8981\u5173\u673a\u5417\uff1f',
+  confirmImportReg: '确定要将 {0} 中的信息添加到注册表吗？',
   newFolder: '\u65b0\u5efa\u6587\u4ef6\u5939',
   refresh: '\u5237\u65b0',
   open: '\u6253\u5f00',
@@ -1040,6 +1047,7 @@ const ptBR: UiStrings = {
   screenSavers: 'Protetores de tela',
   confirmReset: 'Todos os arquivos ser\u00e3o removidos e o estado padr\u00e3o ser\u00e1 restaurado. Continuar?',
   confirmShutDown: 'Tem certeza de que deseja desligar?',
+  confirmImportReg: 'Tem certeza de que deseja adicionar as informações de {0} ao Registro?',
   newFolder: 'Nova pasta',
   refresh: 'Atualizar',
   open: 'Abrir',
@@ -1181,6 +1189,7 @@ const it: UiStrings = {
   screenSavers: 'Screen saver',
   confirmReset: 'Tutti i file verranno rimossi e verr\u00e0 ripristinato lo stato predefinito. Continuare?',
   confirmShutDown: 'Arrestare il sistema?',
+  confirmImportReg: 'Aggiungere al Registro di sistema le informazioni contenute in {0}?',
   newFolder: 'Nuova cartella',
   refresh: 'Aggiorna',
   open: 'Apri',
@@ -1322,6 +1331,7 @@ const pl: UiStrings = {
   screenSavers: 'Wygaszacze ekranu',
   confirmReset: 'Wszystkie pliki zostan\u0105 usuni\u0119te i przywr\u00f3cony zostanie stan domy\u015blny. Kontynuowa\u0107?',
   confirmShutDown: 'Czy na pewno chcesz zamkn\u0105\u0107 system?',
+  confirmImportReg: 'Czy na pewno chcesz dodać informacje z pliku {0} do rejestru?',
   newFolder: 'Nowy folder',
   refresh: 'Od\u015bwie\u017c',
   open: 'Otw\u00f3rz',
@@ -1463,6 +1473,7 @@ const ko: UiStrings = {
   screenSavers: '화면 보호기',
   confirmReset: '모든 파일이 삭제되고 기본 상태로 복원됩니다. 계속하시겠습니까?',
   confirmShutDown: '시스템을 종료하시겠습니까?',
+  confirmImportReg: '{0}에 있는 정보를 레지스트리에 추가하시겠습니까?',
   newFolder: '새 폴더',
   refresh: '새로 고침',
   open: '열기',

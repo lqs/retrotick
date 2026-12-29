@@ -51,7 +51,9 @@ export function postPointerMessage(emu: Emulator, canvas: HTMLCanvasElement, e: 
   const y = Math.round((e.clientY - rect.top) * canvas.height / rect.height);
   const wParam = mouseKeys(e);
   emu.pointer = { hwnd: root, x, y };
-  for (const [button, vk] of MOUSE_BUTTON_KEYS) {
+  emu.rawInput.moveTo(x, y);
+  for (const [i, [button, vk]] of MOUSE_BUTTON_KEYS.entries()) {
+    emu.rawInput.button(i, (wParam & button) !== 0);
     if (wParam & button) emu.keyStates.add(vk); else emu.keyStates.delete(vk);
   }
   if (emu.capturedWindow) {
@@ -80,11 +82,13 @@ export function holdPointerAtEdge(emu: Emulator, canvas: HTMLCanvasElement, e: P
   const rect = canvas.getBoundingClientRect();
   const clamp = (position: number, size: number, pixels: number) =>
     Math.max(0, Math.min(pixels - 1, Math.floor(position * pixels / size)));
-  emu.pointer = {
-    hwnd: root,
-    x: clamp(e.clientX - rect.left, rect.width, canvas.width),
-    y: clamp(e.clientY - rect.top, rect.height, canvas.height),
-  };
+  const x = clamp(e.clientX - rect.left, rect.width, canvas.width);
+  const y = clamp(e.clientY - rect.top, rect.height, canvas.height);
+  emu.pointer = { hwnd: root, x, y };
+  emu.rawInput.moveTo(x, y);
+  // The mouse goes on moving when the pointer cannot
+  const beyond = (position: number, size: number): number => (position < 0 ? -size : position >= size ? size : 0);
+  emu.rawInput.move(beyond(e.clientX - rect.left, rect.width), beyond(e.clientY - rect.top, rect.height));
 }
 
 /** Window that receives keyboard input, or 0 when every candidate is disabled */

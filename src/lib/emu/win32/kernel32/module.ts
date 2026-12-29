@@ -1,5 +1,8 @@
-import type { Emulator } from '../../emulator';
+import type { Emulator, LoadedLibrary } from '../../emulator';
+import { encodeMBCS } from '../../memory';
 import type { FileInfo } from '../../file-manager';
+
+const DLL_PROCESS_ATTACH = 1;
 
 // DLLs that provide built-in window classes and need no real binary
 const builtinDlls = new Set(['riched20.dll', 'riched32.dll', 'msftedit.dll']);
@@ -68,22 +71,29 @@ function findDllInPath(emu: Emulator, basename: string): PathSearchResult {
   return undefined;
 }
 
-/** Load a DLL and run its DllMain; undefined when its file has to be fetched first */
+/** Make the DllMain calls of a library just loaded; the last one returns from LoadLibrary with its base */
+function startLibrary(emu: Emulator, library: LoadedLibrary | null, next = 0): number | undefined {
+  const start = library?.starts[next];
+  if (!start) return library?.base ?? 0;
+  return emu.tailCall(start.entryVA, [start.hModule, DLL_PROCESS_ATTACH, 0], () => startLibrary(emu, library, next + 1));
+}
+
+/** Load a DLL and run its DllMain; undefined when its code has to run, or its file has to be fetched, first */
 function loadDll(emu: Emulator, rawName: string): number | undefined {
   let basename = rawName.replace(/^.*[\\/]/, '').toLowerCase();
   if (!basename.includes('.')) basename += '.dll';
-  const base = emu._kernelLoadLibrary!(rawName);
-  if (base) return base;
+  const loaded = emu._kernelLoadLibrary!(rawName);
+  if (loaded) return startLibrary(emu, loaded);
 
   const found = findDllInPath(emu, basename);
   if (found && 'pending' in found) {
-    const complete = emu.suspendCall();
-    emu.fs.fetchFileData(found.fileInfo, emu.additionalFiles, found.fullPath).then(data => {
-      complete(() => (data ? emu._kernelLoadLibrary!(rawName, data) : 0));
-    });
+    let data: ArrayBuffer | null = null;
+    const resume = emu.parkThen(() => startLibrary(emu, data && emu._kernelLoadLibrary!(rawName, data)), emu._currentThunkStackBytes);
+    if (!resume) return 0;
+    emu.fs.fetchFileData(found.fileInfo, emu.additionalFiles, found.fullPath).then(bytes => { data = bytes; resume(); });
     return undefined;
   }
-  if (found) return emu._kernelLoadLibrary!(rawName, found);
+  if (found) return startLibrary(emu, emu._kernelLoadLibrary!(rawName, found));
 
   // System DLLs implemented by the emulator have no image of their own
   if (hasRegisteredApis(emu, basename)) return emu.pe.imageBase;
@@ -127,6 +137,14 @@ export function registerModule(emu: Emulator): void {
     return mod ? mod.base : emu.pe.imageBase;
   });
 
+  /** Files that come with a program are named from the same root as the program itself */
+  function dllPath(name: string): string {
+    if (/^[A-Za-z]:/.test(name)) return name;
+    const folder = emu.exeName.replace(/\//g, '\\').replace(/[^\\]*$/, '');
+    const relative = name.toUpperCase().startsWith(folder.toUpperCase()) ? name.slice(folder.length) : name;
+    return emu.exePath.replace(/[^\\]*$/, '') + relative;
+  }
+
   function getModuleFileName(hModule: number): string {
     // hModule 0 or matching imageBase = this exe
     if (hModule === 0 || hModule === emu.pe.imageBase) {
@@ -135,6 +153,8 @@ export function registerModule(emu: Emulator): void {
     // Loaded DLL module — find by base address
     for (const [dllName, mod] of emu.loadedModules) {
       if (mod.base === hModule) {
+        const path = mod.path?.replace(/\//g, '\\');
+        if (path) return dllPath(path);
         return 'C:\\WINDOWS\\SYSTEM32\\' + dllName.toUpperCase();
       }
     }
@@ -146,8 +166,11 @@ export function registerModule(emu: Emulator): void {
     const buf = emu.readArg(1);
     const size = emu.readArg(2);
     const name = getModuleFileName(hModule);
-    if (buf && size > 0) emu.memory.writeCString(buf, name.substring(0, size - 1));
-    return name.length;
+    if (!buf || size <= 0) return 0;
+    const bytes = encodeMBCS(name).subarray(0, size - 1);
+    emu.memory.copyFrom(buf, bytes);
+    emu.memory.writeU8(buf + bytes.length, 0);
+    return bytes.length;
   });
 
   kernel32.register('GetModuleFileNameW', 3, () => {

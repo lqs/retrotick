@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { encodeMBCS } from '../../memory';
 
 export function registerEnv(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
@@ -117,8 +118,8 @@ export function registerEnv(emu: Emulator): void {
     if (!namePtr) return 0;
     const value = lookupEnv(emu.memory.readCString(namePtr));
     if (value === undefined) return 0;
-    if (bufPtr && bufSize > value.length) emu.memory.writeCString(bufPtr, value);
-    return value.length;
+    const needed = encodeMBCS(value).length + 1;
+    return bufPtr && bufSize >= needed ? emu.memory.writeCString(bufPtr, value) : needed;
   });
 
   kernel32.register('GetEnvironmentVariableW', 3, () => {
@@ -128,7 +129,8 @@ export function registerEnv(emu: Emulator): void {
     if (!namePtr) return 0;
     const value = lookupEnv(emu.memory.readUTF16String(namePtr));
     if (value === undefined) return 0;
-    if (bufPtr && bufSize > value.length) emu.memory.writeUTF16String(bufPtr, value);
+    if (!bufPtr || bufSize <= value.length) return value.length + 1;
+    emu.memory.writeUTF16String(bufPtr, value);
     return value.length;
   });
 

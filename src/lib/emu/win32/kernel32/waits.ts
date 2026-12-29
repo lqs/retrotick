@@ -1,14 +1,17 @@
 import type { Emulator } from '../../emulator';
 import { emuCompleteThunk } from '../../emu-exec';
 import type { KernelRuntime } from '../../v86/kernel-runtime';
+import { ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE } from '../types';
 
 const STD_INPUT_HANDLE = 0xFFFFFFF6;
 const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 0x102;
 const INFINITE = 0xFFFFFFFF;
+const NAMED_TYPES = ['event', 'mutex', 'semaphore'];
 
 /** State of the objects that threads can wait for, whatever their type */
 interface Waitable {
+  name?: string;                                        // event, mutex or semaphore that others can open
   signaled?: boolean; manualReset?: boolean;            // event
   owner?: number; recursion?: number;                   // mutex; owner 0 means free
   count?: number; maximum?: number;                     // semaphore
@@ -112,9 +115,40 @@ export function registerWaits(emu: Emulator): void {
   kernel32.register('WaitForMultipleObjects', 4, waitForMultipleObjects);
   kernel32.register('WaitForMultipleObjectsEx', 5, waitForMultipleObjects);
 
+  // --- Names: an object has one for as long as a handle to it is open ---
+
+  const findNamed = (name: string): { type: string; object: Waitable } | null => {
+    for (const type of NAMED_TYPES) {
+      const found = emu.handles.findByType<Waitable>(type).find(([, object]) => object.name === name);
+      if (found) return { type, object: found[1] };
+    }
+    return null;
+  };
+  const readName = (index: number, wide: boolean): string => {
+    const address = emu.readArg(index);
+    if (!address) return '';
+    return wide ? emu.memory.readUTF16String(address) : emu.memory.readCString(address);
+  };
+  /** Create an object, or open the one that has the name already */
+  const create = (type: string, name: string, object: Waitable): number => {
+    const existing = name ? findNamed(name) : null;
+    if (existing && existing.type !== type) { emu.lastError = ERROR_INVALID_HANDLE; return 0; }
+    emu.lastError = existing ? ERROR_ALREADY_EXISTS : 0;
+    if (name) object.name = name;
+    return emu.handles.alloc(type, existing?.object ?? object);
+  };
+  const open = (type: string, wide: boolean) => (): number => { // (access, inherit, name)
+    const existing = findNamed(readName(2, wide));
+    if (existing?.type === type) return emu.handles.alloc(type, existing.object);
+    emu.lastError = existing ? ERROR_INVALID_HANDLE : ERROR_FILE_NOT_FOUND;
+    return 0;
+  };
+
   // --- Events ---
 
-  const createEvent = () => emu.handles.alloc('event', { manualReset: !!emu.readArg(1), signaled: !!emu.readArg(2) } satisfies Waitable);
+  // CreateEvent(security, manualReset, initialState, name)
+  const createEvent = (wide: boolean) => () =>
+    create('event', readName(3, wide), { manualReset: !!emu.readArg(1), signaled: !!emu.readArg(2) });
   const setEvent = (handle: number, signaled: boolean): number => {
     const event = get(handle);
     if (event?.signaled !== undefined) event.signaled = signaled;
@@ -122,9 +156,10 @@ export function registerWaits(emu: Emulator): void {
     return 1;
   };
   emu._signalEvent = handle => { setEvent(handle, true); };
-  kernel32.register('CreateEventA', 4, createEvent);
-  kernel32.register('CreateEventW', 4, createEvent);
-  kernel32.register('OpenEventA', 3, () => emu.handles.alloc('event', { signaled: false } satisfies Waitable));
+  kernel32.register('CreateEventA', 4, createEvent(false));
+  kernel32.register('CreateEventW', 4, createEvent(true));
+  kernel32.register('OpenEventA', 3, open('event', false));
+  kernel32.register('OpenEventW', 3, open('event', true));
   kernel32.register('SetEvent', 1, () => setEvent(emu.readArg(0), true));
   kernel32.register('ResetEvent', 1, () => setEvent(emu.readArg(0), false));
   kernel32.register('PulseEvent', 1, () => {
@@ -134,15 +169,14 @@ export function registerWaits(emu: Emulator): void {
 
   // --- Mutexes and semaphores ---
 
-  const createMutex = () => {
+  const createMutex = (wide: boolean) => () => { // (security, initialOwner, name)
     const owned = !!emu.readArg(1);
-    return emu.handles.alloc('mutex', { owner: owned ? threadId() : 0, recursion: owned ? 1 : 0 } satisfies Waitable);
+    return create('mutex', readName(2, wide), { owner: owned ? threadId() : 0, recursion: owned ? 1 : 0 });
   };
-  kernel32.register('CreateMutexA', 3, createMutex);
-  kernel32.register('CreateMutexW', 3, createMutex);
-  kernel32.register('OpenMutexA', 3, () => emu.handles.alloc('mutex', { owner: 0, recursion: 0 } satisfies Waitable));
-  // Not found: programs use it to look for another instance of themselves
-  kernel32.register('OpenMutexW', 3, () => 0);
+  kernel32.register('CreateMutexA', 3, createMutex(false));
+  kernel32.register('CreateMutexW', 3, createMutex(true));
+  kernel32.register('OpenMutexA', 3, open('mutex', false));
+  kernel32.register('OpenMutexW', 3, open('mutex', true));
   kernel32.register('ReleaseMutex', 1, () => {
     const mutex = get(emu.readArg(0));
     if (mutex?.owner === undefined) return 1;
@@ -151,9 +185,13 @@ export function registerWaits(emu: Emulator): void {
     return 1;
   });
 
-  const createSemaphore = () => emu.handles.alloc('semaphore', { count: emu.readArg(1) | 0, maximum: emu.readArg(2) | 0 } satisfies Waitable);
-  kernel32.register('CreateSemaphoreA', 4, createSemaphore);
-  kernel32.register('CreateSemaphoreW', 4, createSemaphore);
+  // CreateSemaphore(security, initialCount, maximumCount, name)
+  const createSemaphore = (wide: boolean) => () =>
+    create('semaphore', readName(3, wide), { count: emu.readArg(1) | 0, maximum: emu.readArg(2) | 0 });
+  kernel32.register('CreateSemaphoreA', 4, createSemaphore(false));
+  kernel32.register('CreateSemaphoreW', 4, createSemaphore(true));
+  kernel32.register('OpenSemaphoreA', 3, open('semaphore', false));
+  kernel32.register('OpenSemaphoreW', 3, open('semaphore', true));
   kernel32.register('ReleaseSemaphore', 3, () => {
     const semaphore = get(emu.readArg(0));
     const released = emu.readArg(1) | 0, previous = emu.readArg(2);

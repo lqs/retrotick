@@ -11,7 +11,7 @@ import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZE
 import { getClientSize, getNonClientMetrics } from '../lib/emu/win32/user32/_helpers';
 import { AboutDialog } from './win2k/AboutDialog';
 import { ConsoleView } from './ConsoleView';
-import { keyChar, keyLParam } from './scan-codes';
+import { keyChar, keyLParam, reportKey } from './scan-codes';
 import { renderControlOverlay, effectiveClass } from './ControlOverlay';
 import { EmulatorDialog } from './EmulatorDialog';
 import { PopupFrame } from './PopupFrame';
@@ -22,6 +22,8 @@ import { FileDialog } from './win2k/FileDialog';
 import { listFileMetadata, getFile, addFile, deleteFile, dispatchDesktopFilesChanged, type DesktopFilesChangedDetail } from '../lib/file-store';
 import { createDelayedSaver } from '../lib/delayed-saver';
 import { RegistryStore } from '../lib/registry-store';
+import { getAnsiCodePage } from '../lib/emu/memory';
+import { loadPixelFonts } from '../lib/gdi';
 import { loadRegistry, saveRegistry } from '../lib/registry-db';
 import { ProfileStore } from '../lib/profile-store';
 import { loadProfiles, saveProfiles } from '../lib/profile-db';
@@ -587,6 +589,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       emu.traceApi = dsPre.traceApi;
 
       await emu.load(arrayBuffer, peInfo, canvas);
+      await loadPixelFonts(getAnsiCodePage());
     };
 
     try {
@@ -1219,6 +1222,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       if (vk === undefined) return;
       e.preventDefault();
       emu.keyStates.add(vk);
+      reportKey(emu.rawInput, e);
       if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
       const lParam = keyLParam(e);
       const target = keyboardTarget(emu);
@@ -1239,6 +1243,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       if (vk === undefined) return;
       e.preventDefault();
       emu.keyStates.delete(vk);
+      reportKey(emu.rawInput, e);
       const target = keyboardTarget(emu);
       if (target) emu.postMessage(target, WM_KEYUP, vk, keyLParam(e));
     };

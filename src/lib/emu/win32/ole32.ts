@@ -1,4 +1,9 @@
+import { CLSID_DIRECTMUSIC, createDirectMusicFactory } from './dmusic';
+import { createMultiMediaStreamFactory } from './amstream';
+import { CLSID_AMMULTIMEDIASTREAM } from './amstream/constants';
 import type { Emulator } from '../emulator';
+
+const REGDB_E_CLASSNOTREG = 0x80040154;
 
 export function registerOle32(emu: Emulator): void {
   const ole32 = emu.registerDll('OLE32.DLL');
@@ -6,6 +11,8 @@ export function registerOle32(emu: Emulator): void {
   ole32.register('OleInitialize', 1, () => 0);     // S_OK
   ole32.register('OleUninitialize', 0, () => 0);
   ole32.register('OleBuildVersion', 0, () => 0);
+  const createDirectMusic = createDirectMusicFactory(emu);
+  const createMultiMediaStream = createMultiMediaStreamFactory(emu);
   ole32.register('CoCreateInstance', 5, () => {
     const rclsid = emu.readArg(0);
     const ppv = emu.readArg(4);
@@ -32,8 +39,11 @@ export function registerOle32(emu: Emulator): void {
           return result;
         }
       }
+      if (d1 === CLSID_AMMULTIMEDIASTREAM) return createMultiMediaStream(emu.readArg(3), ppv);
+      if (d1 === CLSID_DIRECTMUSIC) return createDirectMusic(emu.readArg(3), ppv);
     }
-    return 0x80004002; // E_NOINTERFACE
+    if (ppv) emu.memory.writeU32(ppv, 0);
+    return REGDB_E_CLASSNOTREG;
   });
   ole32.register('CoRegisterClassObject', 5, () => 0);
   ole32.register('CoRevokeClassObject', 1, () => 0);

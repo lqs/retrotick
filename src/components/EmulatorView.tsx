@@ -20,6 +20,7 @@ import { EXE_ICON_16 } from './DesktopIcon';
 import { FindDialog, FindReplaceDialog } from './FindDialog';
 import { FileDialog } from './win2k/FileDialog';
 import { listFileMetadata, getFile, addFile, deleteFile, dispatchDesktopFilesChanged, type DesktopFilesChangedDetail } from '../lib/file-store';
+import { createDelayedSaver } from '../lib/delayed-saver';
 import { RegistryStore } from '../lib/registry-store';
 import { loadRegistry, saveRegistry } from '../lib/registry-db';
 import { ProfileStore } from '../lib/profile-store';
@@ -550,8 +551,10 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     window.addEventListener('desktop-files-changed', onDesktopChanged);
 
     // Async init for registry + profiles, then start emulator
-    let regFlushTimer: ReturnType<typeof setTimeout> | null = null;
-    let profFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const registrySaver = createDelayedSaver('registry', saveRegistry);
+    const profileSaver = createDelayedSaver('profiles', saveProfiles);
+    const savePending = () => { registrySaver.flush(); profileSaver.flush(); };
+    window.addEventListener('pagehide', savePending);
     const initAndRun = async () => {
       // Load registry, profiles, and virtual filesystem in parallel (independent IndexedDB reads)
       const [regData, profData] = await Promise.all([
@@ -563,27 +566,13 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       // Set up registry store with IndexedDB persistence
       const regStore = new RegistryStore();
       if (regData) regStore.deserialize(regData);
-      regStore.onChange = () => {
-        if (regFlushTimer !== null) clearTimeout(regFlushTimer);
-        regFlushTimer = setTimeout(() => {
-          saveRegistry(regStore.serialize()).catch(e =>
-            console.warn('[REG] Failed to save registry:', e)
-          );
-        }, 500);
-      };
+      regStore.onChange = () => registrySaver.schedule(() => regStore.serialize());
       emu.registryStore = regStore;
 
       // Set up profile store with IndexedDB persistence
       const profStore = new ProfileStore();
       if (profData) profStore.deserialize(profData);
-      profStore.onChange = () => {
-        if (profFlushTimer !== null) clearTimeout(profFlushTimer);
-        profFlushTimer = setTimeout(() => {
-          saveProfiles(profStore.serialize()).catch(e =>
-            console.warn('[PROF] Failed to save profiles:', e)
-          );
-        }, 500);
-      };
+      profStore.onChange = () => profileSaver.schedule(() => profStore.serialize());
       emu.profileStore = profStore;
 
       // Apply DOS settings BEFORE load() so setupDosEnvironment sees the correct flags
@@ -899,7 +888,6 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
 
     return () => {
       window.removeEventListener('desktop-files-changed', onDesktopChanged);
-      if (regFlushTimer !== null) clearTimeout(regFlushTimer);
       if (emuRef.current) {
         if (processRegistry && emuRef.current.pid) {
           processRegistry.unregister(emuRef.current.pid);
@@ -909,6 +897,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         emuRef.current.onProcessEnd?.(emuRef.current.exitCode);
         emuRef.current = null;
       }
+      window.removeEventListener('pagehide', savePending);
+      savePending(); // a program often writes its settings while it closes
       if (iconUrl) URL.revokeObjectURL(iconUrl);
     };
   }, [arrayBuffer, peInfo, resetCount]);

@@ -408,8 +408,6 @@ export function registerMisc(emu: Emulator): void {
     return 0;
   });
 
-  user32.register('FindWindowA', 2, () => 0); // not found
-  user32.register('FindWindowExA', 4, () => 0); // not found
   // Common resolutions reported at 16bpp and 32bpp, 60Hz. Windows reports
   // many modes; the demo's config dialog filters to >8bpp and picks 640x480.
   const COMMON_MODES: [number, number][] = [
@@ -498,10 +496,8 @@ export function registerMisc(emu: Emulator): void {
   });
 
   user32.register('LockWindowUpdate', 1, () => 1);
-  user32.register('WindowFromDC', 1, () => 0);
   user32.register('CountClipboardFormats', 0, () => 0);
   user32.register('SetWindowContextHelpId', 2, () => 1);
-  user32.register('EnumChildWindows', 3, () => 1);
 
   user32.register('SendMessageTimeoutA', 6, () => {
     // Simplified: just call SendMessageA logic — return 1 (success)
@@ -566,7 +562,7 @@ export function registerMisc(emu: Emulator): void {
     const lParam    = emu.readArg(2);
     const ownHwnd = emu.mainWindow;
     if (ownHwnd) {
-      emu.callWndProc(callback, ownHwnd, lParam, 0, 0);
+      emu.callCallback(callback, [ownHwnd, lParam]);
     }
     return 1;
   });

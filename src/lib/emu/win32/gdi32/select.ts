@@ -3,7 +3,8 @@ import type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './types';
 import {
   WHITE_BRUSH, LTGRAY_BRUSH, GRAY_BRUSH, DKGRAY_BRUSH, BLACK_BRUSH, NULL_BRUSH,
   WHITE_PEN, BLACK_PEN, NULL_PEN,
-  OEM_FIXED_FONT, DEFAULT_GUI_FONT,
+  OEM_FIXED_FONT, DEFAULT_GUI_FONT, DEFAULT_PALETTE, DC_BRUSH, DC_PEN,
+  OBJ_PEN, OBJ_BRUSH, OBJ_DC, OBJ_PAL, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_MEMDC,
   PS_SOLID, PS_NULL,
 } from '../types';
 import { STOCK_BASE } from './_helpers';
@@ -61,6 +62,7 @@ export function registerSelect(emu: Emulator): void {
         dc.ctx = (dc.canvas as OffscreenCanvas).getContext('2d')!;
         dc.ctx.imageSmoothingEnabled = false;
         dc.ctx.drawImage(bmp.canvas, 0, 0);
+        dc.clipSavedAt = undefined; // went with the canvas state
         reapplyOffset(dc);
         return old;
       }
@@ -105,16 +107,34 @@ export function registerSelect(emu: Emulator): void {
   emu.getStockBrush = (idx: number) => stockBrushes[idx] || null;
   emu.getStockPen = (idx: number) => stockPens[idx] || null;
 
-  // OBJ_PEN=1, OBJ_BRUSH=2, OBJ_DC=3, OBJ_FONT=6, OBJ_BITMAP=7
+  const objectTypes: Record<string, number> = {
+    pen: OBJ_PEN, brush: OBJ_BRUSH, palette: OBJ_PAL, font: OBJ_FONT, bitmap: OBJ_BITMAP, region: OBJ_REGION,
+  };
+  gdi32.register('GetObjectType', 1, () => {
+    const handle = emu.readArg(0);
+    const type = emu.handles.getType(handle);
+    if (type === 'dc') {
+      const dc = emu.handles.get<DCInfo>(handle)!;
+      return dc.hwnd || dc.canvas === emu.canvas ? OBJ_DC : OBJ_MEMDC;
+    }
+    if (type) return objectTypes[type] ?? 0;
+    const stock = handle - STOCK_BASE;
+    if (stock < 0) return 0;
+    if (stockBrushes[stock] || stock === DC_BRUSH) return OBJ_BRUSH;
+    if (stockPens[stock] || stock === DC_PEN) return OBJ_PEN;
+    if (stock === DEFAULT_PALETTE) return OBJ_PAL;
+    return stock >= OEM_FIXED_FONT && stock <= DEFAULT_GUI_FONT ? OBJ_FONT : 0;
+  });
+
   gdi32.register('GetCurrentObject', 2, () => {
     const hdc = emu.readArg(0);
     const objType = emu.readArg(1);
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
-    if (objType === 1) return dc.selectedPen || 0;
-    if (objType === 2) return dc.selectedBrush || 0;
-    if (objType === 6) return dc.selectedFont || 0;
-    if (objType === 7) return dc.selectedBitmap || 0;
+    if (objType === OBJ_PEN) return dc.selectedPen || 0;
+    if (objType === OBJ_BRUSH) return dc.selectedBrush || 0;
+    if (objType === OBJ_FONT) return dc.selectedFont || 0;
+    if (objType === OBJ_BITMAP) return dc.selectedBitmap || 0;
     return 0;
   });
 }

@@ -6,10 +6,13 @@ export interface WndClassInfo {
   cbWndExtra: number;
   hInstance: number;
   hIcon: number;
+  hIconSm?: number;
   hCursor: number;
   hbrBackground: number;
   menuName: number;
   className: string;
+  /** Class extra bytes, allocated on first use */
+  extraBytes?: Uint8Array;
   /** For superclassed controls: the base built-in class name (e.g. "EDIT" for Delphi's "TEdit") */
   baseClassName?: string;
 }

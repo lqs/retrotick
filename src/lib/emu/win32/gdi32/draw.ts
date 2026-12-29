@@ -449,7 +449,6 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('DPtoLP', 3, () => 1);
   gdi32.register('SetMapperFlags', 2, () => 0);
   gdi32.register('AbortDoc', 1, () => 0);
 

@@ -149,7 +149,6 @@ export function registerShell32(emu: Emulator): void {
     }
     return 1;
   });
-  shell32.register('PathFileExistsA', 1, () => 0); // file doesn't exist in emulator
   shell32.register('PathRemoveBlanksA', 1, () => 0); // no-op
   // ShellMessageBoxA is WINAPIV (cdecl, caller cleans stack) so stackBytes=0 is correct
   shell32.register('ShellMessageBoxA', 0, () => 1); // return IDOK

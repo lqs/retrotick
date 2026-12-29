@@ -1,6 +1,6 @@
 import { useRef, useEffect, useCallback, useState, useLayoutEffect } from 'preact/hooks';
 import { type Emulator, isFullwidth } from '../lib/emu/emulator';
-import { cp437ToChar } from '../lib/emu/cp437';
+import { charToCp437, cp437ToChar } from '../lib/emu/cp437';
 import { loadDosSettings } from '../lib/dos-settings';
 import { injectDosMouseEvent, drawGfxMouseCursor, getTextModeCursorOverride, getDisplayedTextCursor } from '../lib/emu/dos/mouse';
 import { CODE_TO_SCANCODE, EXTENDED_NAV_CODES, getModifierScan } from './scan-codes';
@@ -282,7 +282,7 @@ function mapKeyToDos(e: KeyboardEvent): { ascii: number; scan: number } | null {
   const scan = CODE_TO_SCANCODE[e.code];
   if (scan === undefined) return null;
   // For the legacy path, approximate ascii from e.key
-  if (e.key.length === 1) return { ascii: e.key.charCodeAt(0), scan };
+  if (e.key.length === 1) return { ascii: charToCp437(e.key) ?? 0, scan };
   if (e.key === 'Enter') return { ascii: 0x0D, scan };
   if (e.key === 'Backspace') return { ascii: 0x08, scan };
   if (e.key === 'Tab') return { ascii: 0x09, scan };
@@ -520,7 +520,7 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
         let scan = CODE_TO_SCANCODE[e.code];
         if (scan === undefined) scan = KEY_TO_SCANCODE[e.key];
         if (scan === undefined) return;
-        const browserChar = e.key.length === 1 ? e.key.charCodeAt(0) : undefined;
+        const browserChar = e.key.length === 1 ? charToCp437(e.key) : undefined;
         const isExtended = EXTENDED_NAV_CODES.has(e.code) || KEY_IS_EXTENDED.has(e.key);
         if (isExtended) emu.injectHwKey(0xE0);
         emu.injectHwKey(scan, browserChar);
@@ -836,7 +836,7 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
       e.preventDefault();
       for (const ch of e.data) {
         const scan = CHAR_TO_SCANCODE[ch.toLowerCase()];
-        if (scan !== undefined) inject(scan, ch.charCodeAt(0));
+        if (scan !== undefined) inject(scan, charToCp437(ch));
       }
     } else if (e.inputType === 'deleteContentBackward') {
       e.preventDefault();

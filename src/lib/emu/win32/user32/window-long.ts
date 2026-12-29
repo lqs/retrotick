@@ -128,9 +128,4 @@ export function registerWindowLong(emu: Emulator): void {
     wnd?.props?.delete(key);
     return val;
   });
-
-  user32.register('SetClassLongA', 3, () => 0);
-  user32.register('SetClassLongW', 3, () => 0);
-  user32.register('GetClassLongW', 2, () => 0);
-  user32.register('GetClassLongA', 2, () => 0);
 }

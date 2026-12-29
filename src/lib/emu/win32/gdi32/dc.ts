@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import type { DCInfo } from './types';
 import type { BitmapInfo } from './types';
-import { OPAQUE } from '../types';
+import { HORZSIZE_MM, OPAQUE, SIMPLEREGION, VERTSIZE_MM } from '../types';
 import { disableSmoothing } from './_helpers';
 
 export function registerDC(emu: Emulator): void {
@@ -78,8 +78,8 @@ export function registerDC(emu: Emulator): void {
     // BITSPIXEL=12, PLANES=14, NUMCOLORS=24, RASTERCAPS=38
     // LOGPIXELSX=88, LOGPIXELSY=90, SIZEPALETTE=104, COLORRES=108
     if (index === 2) return 1;    // DT_RASDISPLAY
-    if (index === 4) return 320;  // HORZSIZE (mm)
-    if (index === 6) return 240;  // VERTSIZE (mm)
+    if (index === 4) return HORZSIZE_MM;
+    if (index === 6) return VERTSIZE_MM;
     if (index === 8) return emu.screenWidth;  // HORZRES
     if (index === 10) return emu.screenHeight; // VERTRES
     if (index === 12) return emu.screenBpp;  // BITSPIXEL
@@ -92,11 +92,8 @@ export function registerDC(emu: Emulator): void {
     return 0;
   });
 
-  const MM_TEXT = 1;
   const R2_COPYPEN = 13;
 
-  gdi32.register('SetMapMode', 2, () => MM_TEXT);
-  gdi32.register('GetMapMode', 1, () => MM_TEXT);
   gdi32.register('GetROP2', 1, () => R2_COPYPEN);
   gdi32.register('SetROP2', 2, () => {
     const hdc = emu.readArg(0);
@@ -115,38 +112,8 @@ export function registerDC(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('GetWindowExtEx', 2, () => {
-    const ptr = emu.readArg(1);
-    if (ptr) { emu.memory.writeU32(ptr, 1); emu.memory.writeU32(ptr + 4, 1); }
-    return 1;
-  });
-
-  gdi32.register('GetViewportExtEx', 2, () => {
-    const ptr = emu.readArg(1);
-    if (ptr) { emu.memory.writeU32(ptr, 1); emu.memory.writeU32(ptr + 4, 1); }
-    return 1;
-  });
-
-  gdi32.register('IntersectClipRect', 5, () => {
-    const hdc = emu.readArg(0);
-    const left = emu.readArg(1) | 0;
-    const top = emu.readArg(2) | 0;
-    const right = emu.readArg(3) | 0;
-    const bottom = emu.readArg(4) | 0;
-    const dc = emu.getDC(hdc);
-    if (dc) {
-      dc.ctx.beginPath();
-      dc.ctx.rect(left, top, right - left, bottom - top);
-      dc.ctx.clip();
-    }
-    return 1; // SIMPLEREGION
-  });
-
-  gdi32.register('SelectClipRgn', 2, () => 1);
-  gdi32.register('ExtSelectClipRgn', 3, () => 1); // SIMPLEREGION
-  gdi32.register('ExcludeClipRect', 5, () => 1); // SIMPLEREGION
   gdi32.register('SelectClipPath', 2, () => 1);
-  gdi32.register('OffsetClipRgn', 3, () => 1); // SIMPLEREGION
+  gdi32.register('OffsetClipRgn', 3, () => SIMPLEREGION);
   gdi32.register('RectVisible', 2, () => 1); // visible
   gdi32.register('GetClipRgn', 2, () => 0);
 
@@ -154,23 +121,7 @@ export function registerDC(emu: Emulator): void {
   gdi32.register('CreateMetaFileW', 1, () => 0);
   gdi32.register('CloseMetaFile', 1, () => 0);
   gdi32.register('DeleteMetaFile', 1, () => 1);
-  gdi32.register('SetWindowExtEx', 4, () => 1);
-  gdi32.register('SetViewportExtEx', 4, () => 1);
-  gdi32.register('ScaleViewportExtEx', 6, () => 1);
-  gdi32.register('ScaleWindowExtEx', 6, () => 1);
   gdi32.register('SetColorAdjustment', 2, () => 1);
-
-  gdi32.register('GetClipBox', 2, () => {
-    const _hdc = emu.readArg(0);
-    const rectPtr = emu.readArg(1);
-    if (rectPtr) {
-      emu.memory.writeU32(rectPtr, 0);     // left
-      emu.memory.writeU32(rectPtr + 4, 0); // top
-      emu.memory.writeU32(rectPtr + 8, emu.screenWidth);  // right
-      emu.memory.writeU32(rectPtr + 12, emu.screenHeight); // bottom
-    }
-    return 1; // SIMPLEREGION
-  });
 
   gdi32.register('PtVisible', 3, () => 1); // point is visible
   gdi32.register('Escape', 5, () => 0);    // not supported

@@ -214,6 +214,8 @@ export const DEVICE_DEFAULT_FONT = 14;
 export const DEFAULT_PALETTE = 15;
 export const SYSTEM_FIXED_FONT = 16;
 export const DEFAULT_GUI_FONT = 17;
+export const DC_BRUSH = 18;
+export const DC_PEN = 19;
 
 // System metrics
 export const SM_CXSCREEN = 0;
@@ -304,8 +306,35 @@ export const IDNO = 7;
 // HTCLIENT for WM_NCHITTEST
 export const HTCLIENT = 1;
 
-// GDI object types (for GetObjectA)
+// GDI object types (GetObjectType, GetCurrentObject)
+export const OBJ_PEN = 1;
+export const OBJ_BRUSH = 2;
+export const OBJ_DC = 3;
+export const OBJ_PAL = 5;
+export const OBJ_FONT = 6;
 export const OBJ_BITMAP = 7;
+export const OBJ_REGION = 8;
+export const OBJ_MEMDC = 10;
+
+// Mapping modes
+export const MM_TEXT = 1;
+export const MM_LOMETRIC = 2;
+export const MM_HIMETRIC = 3;
+export const MM_LOENGLISH = 4;
+export const MM_HIENGLISH = 5;
+export const MM_TWIPS = 6;
+export const MM_ISOTROPIC = 7;
+export const MM_ANISOTROPIC = 8;
+
+// Physical size of the emulated screen, as GetDeviceCaps reports it
+export const HORZSIZE_MM = 320;
+export const VERTSIZE_MM = 240;
+
+// Region complexity, returned by the clipping functions
+export const ERROR_REGION = 0;
+export const SIMPLEREGION = 2;
+export const COMPLEXREGION = 3;
+export const RGN_COPY = 5;
 
 // CBT hook codes (WH_CBT)
 export const HCBT_CREATEWND = 3;
@@ -320,6 +349,7 @@ export const GWLP_WNDPROC = -4;
 
 // File attributes
 export const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+export const INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
 
 // Registry
 export const ERROR_SUCCESS = 0;
@@ -330,6 +360,7 @@ export const ERROR_NOT_ENOUGH_MEMORY = 8;
 export const ERROR_NO_MORE_FILES = 18;
 export const ERROR_FILE_EXISTS = 80;
 export const ERROR_INVALID_PARAMETER = 87;
+export const ERROR_NEGATIVE_SEEK = 131;
 export const ERROR_ALREADY_EXISTS = 183;
 export const ERROR_MORE_DATA = 234;
 export const ERROR_NO_MORE_ITEMS = 259;
@@ -343,6 +374,8 @@ export const HEAP_ZERO_MEMORY = 0x00000008;
 // sizeof
 export const SIZEOF_MSG = 28;
 export const SIZEOF_RECT = 16;
+export const SIZEOF_POINT = 8;
+export const SIZEOF_BITMAPINFOHEADER = 40;
 export const SIZEOF_PAINTSTRUCT = 64;
 export const SIZEOF_WNDCLASSA = 40;
 export const SIZEOF_WNDCLASSEXA = 48;
@@ -415,3 +448,7 @@ export const WA_INACTIVE = 0;
 // DIB / BI constants
 export const DIB_RGB_COLORS = 0;
 export const BI_RGB = 0;
+export const BI_BITFIELDS = 3;
+
+// Colour table usage of a DIB
+export const DIB_PAL_COLORS = 1;

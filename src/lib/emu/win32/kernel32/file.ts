@@ -3,8 +3,13 @@ import { isMemoryPath, type OpenFile } from '../../file-manager';
 import { emuCompleteThunk } from '../../emu-exec';
 import {
   ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
+  ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
   ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, FILE_ATTRIBUTE_DIRECTORY,
 } from '../types';
+
+/** Time reported for every file: they carry none of their own */
+const FIXED_FILETIME = 0x01BF53EB256D4000n;
+const GET_FILE_EX_INFO_STANDARD = 0;
 
 export function registerFile(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
@@ -661,7 +666,7 @@ export function registerFile(emu: Emulator): void {
   function writeFindDataW(ptr: number, entry: { name: string; size: number; isDir: boolean }): void {
     for (let i = 0; i < 592; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, entry.isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE);
-    const ft = 0x01BF53EB256D4000n;
+    const ft = FIXED_FILETIME;
     const ftLow = Number(ft & 0xFFFFFFFFn);
     const ftHigh = Number((ft >> 32n) & 0xFFFFFFFFn);
     for (const off of [4, 12, 20]) {
@@ -684,7 +689,7 @@ export function registerFile(emu: Emulator): void {
   function writeFindDataA(ptr: number, entry: { name: string; size: number; isDir: boolean }): void {
     for (let i = 0; i < 320; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, entry.isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE);
-    const ft = 0x01BF53EB256D4000n;
+    const ft = FIXED_FILETIME;
     const ftLow = Number(ft & 0xFFFFFFFFn);
     const ftHigh = Number((ft >> 32n) & 0xFFFFFFFFn);
     for (const off of [4, 12, 20]) {
@@ -1037,7 +1042,6 @@ export function registerFile(emu: Emulator): void {
   kernel32.register('GetDriveTypeW', 1, () => getDriveType(true));
   kernel32.register('GetDriveTypeA', 1, () => getDriveType(false));
   kernel32.register('GetLogicalDrives', 0, () => 0x0200000C);
-  kernel32.register('GetFileAttributesExW', 3, () => 0);
 
   kernel32.register('GetDiskFreeSpaceW', 5, () => {
     const _lpRootPathName = emu.readArg(0);
@@ -1134,6 +1138,29 @@ export function registerFile(emu: Emulator): void {
   kernel32.register('GetFileAttributesA', 1, getFileAttributes(false));
   kernel32.register('GetFileAttributesW', 1, getFileAttributes(true));
 
+  // GetFileAttributesEx(lpFileName, fInfoLevelId, lpFileInformation) fills a WIN32_FILE_ATTRIBUTE_DATA:
+  // attributes, creation/access/write FILETIMEs, size high, size low
+  const getFileAttributesEx = (wide: boolean) => (): number => {
+    const level = emu.readArg(1);
+    const info = emu.readArg(2);
+    if (level !== GET_FILE_EX_INFO_STANDARD || !info) { emu.lastError = ERROR_INVALID_PARAMETER; return 0; }
+    const attrs = getFileAttributes(wide)();
+    if (attrs === INVALID_HANDLE_VALUE) return 0;
+    const name = emu.readArg(0);
+    const path = emu.resolvePath(wide ? emu.memory.readUTF16String(name) : emu.memory.readCString(name));
+    const size = attrs & FILE_ATTRIBUTE_DIRECTORY ? 0 : fs.findFile(path, emu.additionalFiles)?.size ?? 0;
+    emu.memory.writeU32(info, attrs);
+    for (const at of [4, 12, 20]) {
+      emu.memory.writeU32(info + at, Number(FIXED_FILETIME & 0xFFFFFFFFn));
+      emu.memory.writeU32(info + at + 4, Number(FIXED_FILETIME >> 32n));
+    }
+    emu.memory.writeU32(info + 28, 0);
+    emu.memory.writeU32(info + 32, size);
+    return 1;
+  };
+  kernel32.register('GetFileAttributesExA', 3, getFileAttributesEx(false));
+  kernel32.register('GetFileAttributesExW', 3, getFileAttributesEx(true));
+
   kernel32.register('SetFileAttributesA', 2, () => 1);
   kernel32.register('SetFileAttributesW', 2, () => 1);
   kernel32.register('SetFileTime', 4, () => 1);
@@ -1226,7 +1253,23 @@ export function registerFile(emu: Emulator): void {
   kernel32.register('LockFile', 5, () => 1);
 
   // SetFilePointerEx(hFile, liDistanceToMove_lo, liDistanceToMove_hi, lpNewFilePointer, dwMoveMethod) — 5 args
-  kernel32.register('SetFilePointerEx', 5, () => 0);
+  kernel32.register('SetFilePointerEx', 5, () => {
+    const file = emu.handles.getType(emu.readArg(0)) === 'file' ? emu.handles.get<OpenFile>(emu.readArg(0)) : null;
+    const distance = (emu.readArg(2) | 0) * 0x100000000 + emu.readArg(1);
+    const newPositionPtr = emu.readArg(3);
+    const method = emu.readArg(4);
+    if (!file) { emu.lastError = ERROR_INVALID_HANDLE; return 0; }
+    const origin = method === FILE_BEGIN ? 0 : method === FILE_CURRENT ? file.pos : method === FILE_END ? file.size : null;
+    if (origin === null) { emu.lastError = ERROR_INVALID_PARAMETER; return 0; }
+    const position = origin + distance;
+    if (position < 0) { emu.lastError = ERROR_NEGATIVE_SEEK; return 0; }
+    file.pos = position;
+    if (newPositionPtr) {
+      emu.memory.writeU32(newPositionPtr, position >>> 0);
+      emu.memory.writeU32(newPositionPtr + 4, Math.floor(position / 0x100000000));
+    }
+    return 1;
+  });
 
   // FindFirstFileExA(lpFileName, fInfoLevelId, lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags) — 6 args
   kernel32.register('FindFirstFileExA', 6, () => 0xFFFFFFFF); // INVALID_HANDLE_VALUE

@@ -1,4 +1,5 @@
 import type { Emulator } from '../emulator';
+import { registerShlwapiPath } from './shlwapi-path';
 
 export function registerShlwapi(emu: Emulator): void {
   const shlwapi = emu.registerDll('SHLWAPI.DLL');
@@ -109,27 +110,7 @@ export function registerShlwapi(emu: Emulator): void {
     return pszFirst + idx * 2;
   });
 
-  // PathIsDirectoryW(pszPath) — 1 arg
-  shlwapi.register('PathIsDirectoryW', 1, () => 0); // not a directory
-
-  // PathFindExtensionW(pszPath) — 1 arg, returns pointer to '.' or end of string
-  shlwapi.register('PathFindExtensionW', 1, () => {
-    const pszPath = emu.readArg(0);
-    if (!pszPath) return 0;
-    let ptr = pszPath;
-    let dotPtr = 0;
-    while (true) {
-      const ch = emu.memory.readU16(ptr);
-      if (ch === 0) break;
-      if (ch === 0x2E) dotPtr = ptr; // '.'
-      if (ch === 0x5C || ch === 0x2F) dotPtr = 0; // reset on path separator
-      ptr += 2;
-    }
-    return dotPtr || ptr; // return dot position or end of string
-  });
-
-  // PathFileExistsW(pszPath) — 1 arg
-  shlwapi.register('PathFileExistsW', 1, () => 0); // file doesn't exist
+  registerShlwapiPath(emu);
 
   // PathAppendW(pszPath, pszMore) — 2 args
   shlwapi.register('PathAppendW', 2, () => {

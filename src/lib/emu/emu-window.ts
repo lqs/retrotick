@@ -357,6 +357,8 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
   const hdc = emu.windowDCs.get(hwnd);
   if (hdc && clipChildrenDCSet.has(hdc)) {
     const dc = getDC(emu, hdc);
+    // What the program left saved or clipped lies on top of that clip
+    if (dc && !emu.isNE) resetWindowDC(dc);
     if (dc) dc.ctx.restore();
     clipChildrenDCSet.delete(hdc);
   }
@@ -381,7 +383,7 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
 
 export function releaseChildDC(emu: Emulator, hdc: number): void {
   const released = emu.isNE ? null : getDC(emu, hdc);
-  if (released?.hwnd) resetWindowDC(released);
+  if (released && emu.windowDCs.get(released.hwnd) === hdc) resetWindowDC(released);
   if (childDCSet.has(hdc)) {
     const dc = getDC(emu, hdc);
     if (dc) {

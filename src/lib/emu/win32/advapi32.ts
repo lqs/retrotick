@@ -1,3 +1,4 @@
+import { registerTextUnicode } from './text-unicode';
 import type { Emulator } from '../emulator';
 import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS } from './types';
 
@@ -725,7 +726,7 @@ export function registerAdvapi32(emu: Emulator): void {
 
   advapi32.register('CopySid', 3, () => 1);
   advapi32.register('EqualSid', 2, () => 0);
-  advapi32.register('IsTextUnicode', 3, () => 0);
+  registerTextUnicode(emu);
 
   // Security stubs
   advapi32.register('OpenProcessToken', 3, () => {

@@ -472,8 +472,6 @@ export function registerCreateWindow(emu: Emulator): void {
   });
   user32.register('BringWindowToTop', 1, () => 1);
   user32.register('GetDesktopWindow', 0, () => 0);
-  user32.register('IsWindow', 1, () => 1);
-  user32.register('IsWindowVisible', 1, () => 1);
   user32.register('IsWindowEnabled', 1, () => {
     const hwnd = emu.readArg(0);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
@@ -586,16 +584,12 @@ export function registerCreateWindow(emu: Emulator): void {
       if (wnd && wnd.visible) hwnds.add(ownHwnd);
     }
     for (const hwnd of hwnds) {
-      // EnumWindowsProc(HWND, LPARAM) — 2-arg callback, pass lParam as 2nd stack arg
-      const ret = emu.callWndProc(callback, hwnd, lParam, 0, 0);
-      if (ret === 0) break;
+      if (!emu.callCallback(callback, [hwnd, lParam])) break;
     }
     return 1;
   });
   user32.register('EnumThreadWindows', 3, () => 1);
   user32.register('WindowFromPoint', 2, () => 0);
-  user32.register('FindWindowW', 2, () => 0); // not found
-  user32.register('FindWindowExW', 4, () => 0); // not found
   user32.register('ChildWindowFromPoint', 3, () => {
     const hwnd = emu.readArg(0);
     const x = emu.readArg(1);

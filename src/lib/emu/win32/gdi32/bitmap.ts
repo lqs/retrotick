@@ -176,8 +176,6 @@ export function registerBitmap(emu: Emulator): void {
 
   gdi32.register('GetObjectW', 3, emu.apiDefs.get('GDI32.DLL:GetObjectA')?.handler!);
 
-  gdi32.register('GetDIBits', 5, () => 0);
-
   gdi32.register('SetDIBitsToDevice', 12, () => {
     const hdc = emu.readArg(0);
     const xDest = emu.readArg(1) | 0;
@@ -672,7 +670,6 @@ export function registerBitmap(emu: Emulator): void {
   gdi32.register('GetSystemPaletteUse', 1, () => 1); // SYSPAL_STATIC
   gdi32.register('SetSystemPaletteUse', 2, () => 1); // prev value
   gdi32.register('SetDIBColorTable', 4, () => 0);
-  gdi32.register('GetObjectType', 1, () => 0);
   gdi32.register('SetDIBits', 7, () => {
     // SetDIBits(hdc, hbm, uStartScan, cScanLines, lpvBits, lpbmi, fuColorUse)
     const _hdc = emu.readArg(0);

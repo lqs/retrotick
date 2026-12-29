@@ -13,6 +13,8 @@ import { registerResource } from './resource';
 import { registerCursor } from './cursor';
 import { registerInput } from './input';
 import { registerWindowLong } from './window-long';
+import { registerClassLong } from './class-long';
+import { registerFindWindow } from './find-window';
 import { registerText } from './text';
 import { registerScroll } from './scroll';
 import { registerFocus } from './focus';
@@ -37,6 +39,8 @@ export function registerUser32(emu: Emulator): void {
   registerInput(emu);
   registerCursor(emu);
   registerWindowLong(emu);
+  registerClassLong(emu);
+  registerFindWindow(emu);
   registerText(emu);
   registerScroll(emu);
   registerFocus(emu);

@@ -1,10 +1,7 @@
-// Backend interfaces. The existing Memory and CPU classes implement these
-// implicitly. The v86 backend provides parallel adapters.
-//
-// These are the methods that win32 handlers (and Emulator-level helpers like
-// readArg / allocHeap / SEH dispatch) actually use. Anything more internal
-// (TLB, JIT regions, instruction decode) stays on the concrete classes and
-// is only used by the corresponding execution driver, not by handlers.
+// What the API layers need from a machine. Anything more internal stays on the
+// concrete classes and is only used by the corresponding execution driver.
+
+import type { Memory } from './memory';
 
 export interface IMemory {
     readU8(addr: number): number;
@@ -28,32 +25,40 @@ export interface IMemory {
     slice(addr: number, length: number): Uint8Array;
 }
 
-export interface ICpu {
-    reg: Int32Array;                      // [EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI]
+/** The x86 CPU as the API layers see it; every implementation is a view onto v86. */
+export interface X86Cpu {
+    readonly reg: Int32Array;             // [EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI]
+    readonly mem: Memory;
+    /** Linear address of the current instruction */
     eip: number;
     fsBase: number;
+    cs: number; ds: number; es: number; ss: number; fs: number; gs: number;
+    readonly use32: boolean;
+    readonly realMode: boolean;
     halted: boolean;
     haltReason: string;
+
+    getReg8(i: number): number;
+    setReg8(i: number, val: number): void;
+    getReg16(i: number): number;
+    setReg16(i: number, val: number): void;
     getFlags(): number;
+    setFlags(val: number): void;
+    getFlag(bit: number): boolean;
+    setFlag(bit: number, on: boolean): void;
 
-    // FPU/SSE — handlers occasionally touch these. For v86 backend we expose
-    // best-effort views; full layout fidelity is deferred until needed.
-    fpuStack?: Float64Array;
-    fpuTop?: number;
-    xmmF64?: Float64Array;
+    push16(val: number): void;
+    push32(val: number): void;
+    pop16(): number;
+    pop32(): number;
+    /** Base address of a selector (or real-mode segment) */
+    segBase(sel: number): number;
+    readonly segBases: Map<number, number>;
 
-    // Real x87 stack access for CRT helpers (_ftol, _CIxxx) that consume/produce
-    // operands on the FPU stack. Backend-specific: own-backend uses its JS stack,
-    // v86 reads/pops its hardware FPU. Prefer these over the raw fpuStack/fpuTop
-    // views, which are zero-filled stubs in v86 mode.
-    fpuReadST0?(): number;       // value of ST(0) as f64
-    fpuDoPop?(): void;           // pop ST(0): mark empty + advance TOP
-    fpuPushVal?(v: number): void; // push f64 onto the FPU stack (becomes ST(0))
-
-    // Real SSE2 XMM access for CRT helpers (_libm_sse2_*) that pass operands in
-    // XMM0/XMM1 and return in XMM0. Backend-specific: own-backend uses xmmF64,
-    // v86 reads/writes its hardware reg_xmm32s. Prefer these over the raw xmmF64
-    // view, which is a zero-filled stub in v86 mode.
-    readXmmF64?(reg: number): number;          // low 64 bits of XMMreg as f64
-    writeXmmF64?(reg: number, v: number): void;
+    // x87 and SSE operands of C runtime helpers
+    fpuReadST0(): number;
+    fpuDoPop(): void;
+    fpuPushVal(val: number): void;
+    readXmmF64(reg: number): number;      // low 64 bits of XMMreg
+    writeXmmF64(reg: number, val: number): void;
 }

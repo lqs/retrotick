@@ -5,6 +5,8 @@ import { fillTextBitmap } from '../emu-render';
 import { decodeDib } from '../../pe/decode-dib';
 import { dcGetImageData, dcPutImageData } from '../emu-window';
 import { makeFont, toCSSFont } from '../../gdi';
+import { colorToCSS, isDCMonochrome, monoThreshold, brushToFillStyle } from './gdi-helpers';
+import { drawWithRop2, rectBounds, rop3ToRop2, sourceRop3ToRop2, R2_COPYPEN, R2_NOT } from '../gdi-rop2';
 
 function bresenhamLine(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number): void {
   const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
@@ -19,13 +21,6 @@ function bresenhamLine(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingC
   }
 }
 
-
-function colorToCSS(bgr: number): string {
-  const r = bgr & 0xFF;
-  const g = (bgr >> 8) & 0xFF;
-  const b = (bgr >> 16) & 0xFF;
-  return `rgb(${r},${g},${b})`;
-}
 
 function readDIBPalette(
   emu: Emulator, dc: DCInfo, bmiPtr: number, biSize: number, numColors: number, fuUsage: number,
@@ -89,33 +84,6 @@ function readDIBPixel(
   return [0, 0, 0];
 }
 
-/**
- * Check if a DC targets a monochrome bitmap.
- * When drawing to a monochrome DC, colors must be thresholded:
- * color matching bkColor → white (1), otherwise → black (0).
- */
-function isDCMonochrome(emu: Emulator, dc: DCInfo): boolean {
-  if (!dc.selectedBitmap) return false;
-  const bmp = emu.handles.get<BitmapInfo>(dc.selectedBitmap);
-  return !!bmp?.monochrome;
-}
-
-/**
- * Convert a CSS color string to monochrome for a destination DC.
- * In real Windows, when drawing on a monochrome DC:
- *   color == DC bkColor → white pixel (preserved/transparent in masks)
- *   color != DC bkColor → black pixel (opaque in masks)
- */
-function monoThreshold(dc: DCInfo, cssColor: string): string {
-  // Parse the CSS color to BGR
-  const m = cssColor.match(/rgb\((\d+),(\d+),(\d+)\)/);
-  if (!m) return cssColor;
-  const r = parseInt(m[1]), g = parseInt(m[2]), b = parseInt(m[3]);
-  const bgr = r | (g << 8) | (b << 16);
-  // Compare with bkColor: match → white, else → black
-  return bgr === dc.bkColor ? '#fff' : '#000';
-}
-
 // Win16 ROP codes use different encoding than Win32
 const SRCCOPY16     = 0x00CC0020;
 const NOTSRCCOPY16  = 0x00330008;
@@ -125,7 +93,7 @@ const SRCINVERT16   = 0x00660046;
 const BLACKNESS16   = 0x00000042;
 const WHITENESS16   = 0x00FF0062;
 const PATCOPY16     = 0x00F00021;
-const PATINVERT16   = 0x005A0049;
+const DSTINVERT16   = 0x00550009;
 
 // Map mode constants
 const MM_TEXT = 1;
@@ -144,6 +112,19 @@ const BS_NULL = 1;
 
 export function registerWin16Gdi(emu: Emulator): void {
   const gdi = emu.registerModule16('GDI');
+
+  /** Register a pen/brush drawing call: its output is combined using the DC's ROP2 mode */
+  const registerShape = (name: string, stackBytes: number, handler: () => number, ordinal: number): void => {
+    gdi.register(name, stackBytes, () => {
+      const hdc = emu.readArg16(stackBytes - 2); // first argument
+      const dc = emu.getDC(hdc);
+      if (!dc) return handler();
+      let result = 0;
+      drawWithRop2(dc, dc.rop2, () => { result = handler(); });
+      emu.syncDCToCanvas(hdc);
+      return result;
+    }, ordinal);
+  };
 
   // Set up stock objects for Win16
   const stockBrushes: Record<number, BrushInfo> = {
@@ -206,47 +187,6 @@ export function registerWin16Gdi(emu: Emulator): void {
     return emu.handles.alloc('dc', dc);
   }
 
-  function brushToFillStyle(dc: DCInfo, brush: BrushInfo): string | CanvasPattern | null {
-    if (brush.patternBitmap) {
-      // Check if the pattern bitmap is monochrome — if so, colorize it using
-      // the DC's textColor (for black pixels) and bkColor (for white pixels).
-      // This is how Windows renders mono pattern brushes on color DCs.
-      const patCanvas = brush.patternBitmap;
-      const pw = patCanvas.width, ph = patCanvas.height;
-      if (pw > 0 && ph > 0) {
-        const patCtx = patCanvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-        const patData = patCtx.getImageData(0, 0, pw, ph);
-        // Detect if pattern is monochrome (only black and white pixels)
-        let isMono = true;
-        for (let i = 0; i < patData.data.length; i += 4) {
-          const r = patData.data[i], g = patData.data[i+1], b = patData.data[i+2];
-          if (!((r === 0 && g === 0 && b === 0) || (r === 255 && g === 255 && b === 255))) {
-            isMono = false; break;
-          }
-        }
-        if (isMono) {
-          // Create a colorized copy of the pattern
-          const colorCanvas = new OffscreenCanvas(pw, ph);
-          const colorCtx = colorCanvas.getContext('2d')!;
-          const colorData = colorCtx.createImageData(pw, ph);
-          const txR = dc.textColor & 0xFF, txG = (dc.textColor >> 8) & 0xFF, txB = (dc.textColor >> 16) & 0xFF;
-          const bkR = dc.bkColor & 0xFF, bkG = (dc.bkColor >> 8) & 0xFF, bkB = (dc.bkColor >> 16) & 0xFF;
-          for (let i = 0; i < patData.data.length; i += 4) {
-            const isBlack = patData.data[i] === 0;
-            colorData.data[i] = isBlack ? txR : bkR;
-            colorData.data[i+1] = isBlack ? txG : bkG;
-            colorData.data[i+2] = isBlack ? txB : bkB;
-            colorData.data[i+3] = 255;
-          }
-          colorCtx.putImageData(colorData, 0, 0);
-          return dc.ctx.createPattern(colorCanvas, 'repeat');
-        }
-      }
-      return dc.ctx.createPattern(patCanvas, 'repeat');
-    }
-    return colorToCSS(brush.color);
-  }
-
   function fillAndStroke(dc: DCInfo) {
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
@@ -258,6 +198,26 @@ export function registerWin16Gdi(emu: Emulator): void {
       dc.ctx.strokeStyle = colorToCSS(pen.color);
       dc.ctx.lineWidth = pen.width || 1;
       dc.ctx.stroke();
+    }
+  }
+
+  /** Raster operations that need no source bitmap */
+  function patBlt(dc: DCInfo, x: number, y: number, w: number, h: number, rop: number): void {
+    if (rop === BLACKNESS16 || rop === WHITENESS16) {
+      dc.ctx.fillStyle = rop === BLACKNESS16 ? '#000' : '#fff';
+      dc.ctx.fillRect(x, y, w, h);
+    } else if (rop === DSTINVERT16) {
+      drawWithRop2(dc, R2_NOT, () => dc.ctx.fillRect(x, y, w, h), rectBounds(x, y, w, h));
+    } else {
+      const brush = emu.getBrush(dc.selectedBrush);
+      if (brush && !brush.isNull) {
+        drawWithRop2(dc, rop3ToRop2(rop) || R2_COPYPEN, () => {
+          let fill: string | CanvasPattern = brushToFillStyle(dc, brush) || colorToCSS(brush.color);
+          if (isDCMonochrome(emu, dc) && typeof fill === 'string') fill = monoThreshold(dc, fill);
+          dc.ctx.fillStyle = fill;
+          dc.ctx.fillRect(x, y, w, h);
+        }, rectBounds(x, y, w, h));
+      }
     }
   }
 
@@ -476,74 +436,18 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 18);
 
   // Ordinal 19: LineTo(hdc, x, y) — pascal -ret16, 6 bytes
-  gdi.register('LineTo', 6, () => {
+  registerShape('LineTo', 6, () => {
     const [hdc, xRaw, yRaw] = emu.readPascalArgs16([2, 2, 2]);
     const x = (xRaw << 16) >> 16;
     const y = (yRaw << 16) >> 16;
     const dc = emu.getDC(hdc);
     if (dc) {
       const pen = emu.getPen(dc.selectedPen);
-      const rop2 = dc.rop2;
-      const R2_NOP = 11, R2_COPYPEN = 13, R2_WHITE = 16, R2_BLACK = 1;
-
-      if (rop2 === R2_NOP) {
-        // no drawing
-      } else if (rop2 === R2_WHITE) {
-        dc.ctx.fillStyle = '#ffffff';
+      if (pen && pen.style !== PS_NULL) {
+        let fill = colorToCSS(pen.color);
+        if (isDCMonochrome(emu, dc)) fill = monoThreshold(dc, fill);
+        dc.ctx.fillStyle = fill;
         bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
-      } else if (rop2 === R2_BLACK) {
-        dc.ctx.fillStyle = '#000000';
-        bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
-      } else if (rop2 === R2_COPYPEN) {
-        if (pen && pen.style !== PS_NULL) {
-          let fill = colorToCSS(pen.color);
-          if (isDCMonochrome(emu, dc)) fill = monoThreshold(dc, fill);
-          dc.ctx.fillStyle = fill;
-          bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
-        }
-      } else {
-        // All other ROP2 modes: per-pixel with dst read
-        let pr = 0, pg = 0, pb = 0;
-        if (pen) { pr = pen.color & 0xFF; pg = (pen.color >> 8) & 0xFF; pb = (pen.color >> 16) & 0xFF; }
-        const cw = dc.canvas.width || 1, ch = dc.canvas.height || 1;
-        // getImageData ignores canvas transforms — apply offset manually
-        const tf = dc.ctx.getTransform();
-        const oX = Math.round(tf.e), oY = Math.round(tf.f);
-        const imgData = dc.ctx.getImageData(0, 0, cw, ch);
-        const d = imgData.data;
-        let x0 = dc.penPosX, y0 = dc.penPosY, x1 = x, y1 = y;
-        const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
-        const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-        let err = dx - dy;
-        while (true) {
-          const cx = x0 + oX, cy = y0 + oY;
-          if (cx >= 0 && cx < cw && cy >= 0 && cy < ch) {
-            const off = (cy * cw + cx) * 4;
-            const dr = d[off], dg = d[off+1], db = d[off+2];
-            let rr: number, rg: number, rb: number;
-            switch (rop2) {
-              case 2:  rr = ~(dr|pr)&0xFF; rg = ~(dg|pg)&0xFF; rb = ~(db|pb)&0xFF; break; // R2_NOTMERGEPEN
-              case 3:  rr = dr&(~pr&0xFF); rg = dg&(~pg&0xFF); rb = db&(~pb&0xFF); break; // R2_MASKNOTPEN
-              case 4:  rr = ~pr&0xFF;      rg = ~pg&0xFF;      rb = ~pb&0xFF;      break; // R2_NOTCOPYPEN
-              case 5:  rr = pr&(~dr&0xFF); rg = pg&(~dg&0xFF); rb = pb&(~db&0xFF); break; // R2_MASKPENNOT
-              case 6:  rr = ~dr&0xFF;      rg = ~dg&0xFF;      rb = ~db&0xFF;      break; // R2_NOT
-              case 7:  rr = dr^pr;         rg = dg^pg;         rb = db^pb;         break; // R2_XORPEN
-              case 8:  rr = ~(dr&pr)&0xFF; rg = ~(dg&pg)&0xFF; rb = ~(db&pb)&0xFF; break; // R2_NOTMASKPEN
-              case 9:  rr = dr&pr;         rg = dg&pg;         rb = db&pb;         break; // R2_MASKPEN
-              case 10: rr = ~(dr^pr)&0xFF; rg = ~(dg^pg)&0xFF; rb = ~(db^pb)&0xFF; break; // R2_NOTXORPEN
-              case 12: rr = dr|(~pr&0xFF); rg = dg|(~pg&0xFF); rb = db|(~pb&0xFF); break; // R2_MERGENOTPEN
-              case 14: rr = pr|(~dr&0xFF); rg = pg|(~dg&0xFF); rb = pb|(~db&0xFF); break; // R2_MERGEPENNOT
-              case 15: rr = dr|pr;         rg = dg|pg;         rb = db|pb;         break; // R2_MERGEPEN
-              default: rr = pr; rg = pg; rb = pb; break;
-            }
-            d[off] = rr; d[off+1] = rg; d[off+2] = rb;
-          }
-          if (x0 === x1 && y0 === y1) break;
-          const e2 = 2 * err;
-          if (e2 > -dy) { err -= dy; x0 += sx; }
-          if (e2 < dx) { err += dx; y0 += sy; }
-        }
-        dc.ctx.putImageData(imgData, 0, 0);
       }
       dc.penPosX = x;
       dc.penPosY = y;
@@ -573,7 +477,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('IntersectClipRect', 10, () => SIMPLEREGION, 22);
 
   // Ordinal 23: Arc(hdc, l, t, r, b, xStart, yStart, xEnd, yEnd) — pascal -ret16, 18 bytes
-  gdi.register('Arc', 18, () => {
+  registerShape('Arc', 18, () => {
     const [hdc, l, t, r, b, xStart, yStart, xEnd, yEnd] = emu.readPascalArgs16([2, 2, 2, 2, 2, 2, 2, 2, 2]);
     const dc = emu.getDC(hdc);
     if (dc) {
@@ -596,7 +500,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 23);
 
   // Ordinal 24: Ellipse(hdc, left, top, right, bottom) — pascal -ret16, 10 bytes
-  gdi.register('Ellipse', 10, () => {
+  registerShape('Ellipse', 10, () => {
     const [hdc, left, top, right, bottom] = emu.readPascalArgs16([2, 2, 2, 2, 2]);
     const dc = emu.getDC(hdc);
     if (dc) {
@@ -657,7 +561,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 25);
 
   // Ordinal 26: Pie(hdc, l, t, r, b, xR1, yR1, xR2, yR2) — pascal -ret16, 18 bytes
-  gdi.register('Pie', 18, () => {
+  registerShape('Pie', 18, () => {
     const [hdc, l, t, r, b, xR1, yR1, xR2, yR2] = emu.readPascalArgs16([2, 2, 2, 2, 2, 2, 2, 2, 2]);
     const dc = emu.getDC(hdc);
     if (dc) {
@@ -677,7 +581,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 26);
 
   // Ordinal 27: Rectangle(hdc, left, top, right, bottom) — pascal -ret16, 10 bytes
-  gdi.register('Rectangle', 10, () => {
+  registerShape('Rectangle', 10, () => {
     const [hdc, leftRaw, topRaw, rightRaw, bottomRaw] = emu.readPascalArgs16([2, 2, 2, 2, 2]);
     const left = (leftRaw << 16) >> 16;
     const top = (topRaw << 16) >> 16;
@@ -706,7 +610,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 27);
 
   // Ordinal 28: RoundRect(hdc, l, t, r, b, w, h) — pascal -ret16, 14 bytes
-  gdi.register('RoundRect', 14, () => {
+  registerShape('RoundRect', 14, () => {
     const [hdc, l, t, r, b, w, h] = emu.readPascalArgs16([2, 2, 2, 2, 2, 2, 2]);
     const dc = emu.getDC(hdc);
     if (dc) {
@@ -732,35 +636,8 @@ export function registerWin16Gdi(emu: Emulator): void {
     const h = (hRaw << 16) >> 16;
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
-    if (rop === BLACKNESS16) {
-      dc.ctx.fillStyle = '#000';
-      dc.ctx.fillRect(x, y, w, h);
-    } else if (rop === WHITENESS16) {
-      dc.ctx.fillStyle = '#fff';
-      dc.ctx.fillRect(x, y, w, h);
-    } else if (rop === PATCOPY16) {
-      const brush = emu.getBrush(dc.selectedBrush);
-      if (brush && !brush.isNull) {
-        let fill: string | CanvasPattern = brushToFillStyle(dc, brush) || colorToCSS(brush.color);
-        if (isDCMonochrome(emu, dc) && typeof fill === 'string') fill = monoThreshold(dc, fill);
-        dc.ctx.fillStyle = fill;
-        dc.ctx.fillRect(x, y, w, h);
-      }
-    } else if (rop === PATINVERT16) {
-      dc.ctx.globalCompositeOperation = 'xor';
-      const brush = emu.getBrush(dc.selectedBrush);
-      if (brush && !brush.isNull) {
-        dc.ctx.fillStyle = brushToFillStyle(dc, brush) || colorToCSS(brush.color);
-        dc.ctx.fillRect(x, y, w, h);
-      }
-      dc.ctx.globalCompositeOperation = 'source-over';
-    } else {
-      const brush = emu.getBrush(dc.selectedBrush);
-      if (brush && !brush.isNull) {
-        dc.ctx.fillStyle = brushToFillStyle(dc, brush) || colorToCSS(brush.color);
-        dc.ctx.fillRect(x, y, w, h);
-      }
-    }
+    patBlt(dc, x, y, w, h, rop);
+    emu.syncDCToCanvas(hdc);
     return 1;
   }, 29);
 
@@ -829,22 +706,9 @@ export function registerWin16Gdi(emu: Emulator): void {
     const dstDC = emu.getDC(hdcDest);
     if (!dstDC) return 0;
 
-    if (rop === BLACKNESS16) {
-      dstDC.ctx.fillStyle = '#000';
-      dstDC.ctx.fillRect(xDst, yDst, w, h);
-      return 1;
-    }
-    if (rop === WHITENESS16) {
-      dstDC.ctx.fillStyle = '#fff';
-      dstDC.ctx.fillRect(xDst, yDst, w, h);
-      return 1;
-    }
-    if (rop === PATCOPY16) {
-      const brush = emu.getBrush(dstDC.selectedBrush);
-      if (brush && !brush.isNull) {
-        dstDC.ctx.fillStyle = colorToCSS(brush.color);
-        dstDC.ctx.fillRect(xDst, yDst, w, h);
-      }
+    if (rop3ToRop2(rop)) {
+      patBlt(dstDC, xDst, yDst, w, h, rop);
+      emu.syncDCToCanvas(hdcDest);
       return 1;
     }
 
@@ -1017,8 +881,9 @@ export function registerWin16Gdi(emu: Emulator): void {
       }
       dcPutImageData(dstDC, dstData, xDst, yDst);
     } else {
-      // Fallback for other unimplemented ROPs.
-      dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, w, h, xDst, yDst, w, h);
+      // Other brush-independent ROPs; ones that also involve the brush fall back to a copy
+      drawWithRop2(dstDC, sourceRop3ToRop2(rop) || R2_COPYPEN,
+        () => dcPutImageData(dstDC, getConvertedSrcData(), xDst, yDst), rectBounds(xDst, yDst, w, h));
     }
     return 1;
   }, 34);
@@ -1042,13 +907,15 @@ export function registerWin16Gdi(emu: Emulator): void {
     if (hDst < 0) { yDst += hDst; hDst = -hDst; dstDC.ctx.translate(0, yDst + hDst); dstDC.ctx.scale(1, -1); yDst = 0; }
     if (wSrc < 0) { xSrc += wSrc; wSrc = -wSrc; }
     if (hSrc < 0) { ySrc += hSrc; hSrc = -hSrc; }
-    dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, wSrc, hSrc, xDst, yDst, wDst, hDst);
+    drawWithRop2(dstDC, sourceRop3ToRop2(rop) || R2_COPYPEN,
+      () => dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, wSrc, hSrc, xDst, yDst, wDst, hDst));
     dstDC.ctx.restore();
+    emu.syncDCToCanvas(hdcDest);
     return 1;
   }, 35);
 
   // Ordinal 36: Polygon(hdc, lpPoints, nCount) — pascal -ret16, 8 bytes (2+4+2)
-  gdi.register('Polygon', 8, () => {
+  registerShape('Polygon', 8, () => {
     const [hdc, lpPoints, nCount] = emu.readPascalArgs16([2, 4, 2]);
     const dc = emu.getDC(hdc);
     if (dc && lpPoints && nCount > 2) {
@@ -1066,7 +933,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 36);
 
   // Ordinal 37: Polyline(hdc, lpPoints_ptr, nCount) — pascal -ret16, 8 bytes (2+4+2)
-  gdi.register('Polyline', 8, () => {
+  registerShape('Polyline', 8, () => {
     const [hdc, lpPoints, nCount] = emu.readPascalArgs16([2, 4, 2]);
     const dc = emu.getDC(hdc);
     if (dc && lpPoints && nCount > 1) {
@@ -1294,7 +1161,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   //   fdwCharSet, fdwOutputPrecision, fdwClipPrecision, fdwQuality, fdwPitchAndFamily, lpszFace)
   // pascal -ret16, 28 bytes (2*9 + 1*4 + 1 + 4 = actually 2+2+2+2+2+1+1+1+1+1+1+1+1+4 but Win16 pushes WORDs)
   // Win16 CreateFont: 14 params all pushed as WORDs = 28 bytes
-  gdi.register('CreateFont', 28, () => {
+  gdi.register('CreateFont', 30, () => {
     const [nHeight, _nWidth, _nEsc, _nOrient, fnWeight,
            fdwItalic, fdwUnderline, fdwStrikeOut, _fdwCharSet,
            _fdwOutPrec, _fdwClipPrec, _fdwQuality, _fdwPitch, lpszFace] =
@@ -1374,7 +1241,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 62);
 
   // Ordinal 63: CreatePolygonRgn(lpPoints, nCount, fnPolyFillMode) — pascal -ret16, 10 bytes (4+2+2)
-  gdi.register('CreatePolygonRgn', 10, () => emu.handles.alloc('region', {}), 63);
+  gdi.register('CreatePolygonRgn', 8, () => emu.handles.alloc('region', {}), 63);
 
   // Ordinal 64: CreateRectRgn(l, t, r, b) — pascal -ret16, 8 bytes
   gdi.register('CreateRectRgn', 8, () => emu.handles.alloc('region', {}), 64);
@@ -1797,7 +1664,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('PtVisible', 6, () => 1, 103);
 
   // Ordinal 104: RectVisibleOld(hdc, lpRect) — pascal -ret16, 6 bytes (2+4)
-  gdi.register('RectVisibleOld', 6, () => 1, 104);
+  gdi.register('RectVisible', 6, () => 1, 104);
 
   // Ordinal 105: SelectVisRgn(hdc, hRgn) — pascal -ret16, 4 bytes
   gdi.register('SelectVisRgn', 4, () => SIMPLEREGION, 105);
@@ -1997,7 +1864,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 346);
 
   // Ordinal 348: Chord(hdc, l, t, r, b, xR1, yR1, xR2, yR2) — pascal -ret16, 18 bytes
-  gdi.register('Chord', 18, () => {
+  registerShape('Chord', 18, () => {
     const [hdc, l, t, r, b, xR1, yR1, xR2, yR2] = emu.readPascalArgs16([2, 2, 2, 2, 2, 2, 2, 2, 2]);
     const dc = emu.getDC(hdc);
     if (dc) {
@@ -2215,10 +2082,10 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 372);
 
   // Ordinal 373: SetSystemPaletteUse(hdc, wUsage) — pascal -ret16, 4 bytes
-  gdi.register('SetSystemPaletteUse', 4, () => 1); // SYSPAL_STATIC
+  gdi.register('SetSystemPaletteUse', 4, () => 1, 373); // SYSPAL_STATIC
 
   // Ordinal 374: GetSystemPaletteUse(hdc) — pascal -ret16, 2 bytes
-  gdi.register('GetSystemPaletteUse', 2, () => 1); // SYSPAL_STATIC
+  gdi.register('GetSystemPaletteUse', 2, () => 1, 374); // SYSPAL_STATIC
 
   // Ordinal 375: GetSystemPaletteEntries(hdc, wStartIndex, wNumEntries, lpPaletteEntries) — pascal -ret16, 10 bytes (2+2+2+4)
   gdi.register('GetSystemPaletteEntries', 10, () => 0, 375);
@@ -2237,8 +2104,8 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('EndPage', 2, () => 1, 380);
 
   // Ordinal 439: StretchDIBits(hdc, xDst, yDst, wDst, hDst, xSrc, ySrc, wSrc, hSrc, lpBits, lpBitsInfo, fuUsage, rop)
-  // pascal -ret16, 28 bytes (2+2+2+2+2+2+2+2+2+4+4+2+4)
-  gdi.register('StretchDIBits', 28, () => {
+  // pascal -ret16, 32 bytes (2+2+2+2+2+2+2+2+2+4+4+2+4)
+  gdi.register('StretchDIBits', 32, () => {
     const [hdc, xDstRaw, yDstRaw, wDstRaw, hDstRaw, xSrcRaw, ySrcRaw, wSrcRaw, hSrcRaw, bitsPtr, bmiPtr, fuUsage, rop] =
       emu.readPascalArgs16([2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 2, 4]);
     const dc = emu.getDC(hdc);
@@ -2444,7 +2311,7 @@ export function registerWin16Gdi(emu: Emulator): void {
 
   // Ordinal 443: SetDIBitsToDevice(hdc, xDst, yDst, cx, cy, xSrc, ySrc, startScan, numScans, lpBits, lpBitsInfo, fuUsage)
   // pascal -ret16, 24 bytes (2+2+2+2+2+2+2+2+2+4+4+2)
-  gdi.register('SetDIBitsToDevice', 24, () => {
+  gdi.register('SetDIBitsToDevice', 28, () => {
     const [hdc, xDest, yDest, width, height, xSrc, ySrc, startScan, numScans, bitsPtr, bmiPtr, fuUsage] =
       emu.readPascalArgs16([2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 2]);
     const dc = emu.getDC(hdc);
@@ -2502,7 +2369,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   }, 445);
 
   // Ordinal 450: PolyPolygon(hdc, lpPoints, lpPolyCounts, nCount) — pascal -ret16, 12 bytes (2+4+4+2)
-  gdi.register('PolyPolygon', 12, () => {
+  registerShape('PolyPolygon', 12, () => {
     const [hdc, lpPoints, lpPolyCounts, nCount] = emu.readPascalArgs16([2, 4, 4, 2]);
     const dc = emu.getDC(hdc);
     if (!dc || !lpPoints || !lpPolyCounts || nCount <= 0) return 0;
@@ -2534,11 +2401,14 @@ export function registerWin16Gdi(emu: Emulator): void {
     return emu.handles.getType(hObj) ? 1 : 0;
   }, 462);
 
-  // Ordinal 465: RectVisible(hdc, lpRect) — pascal -ret16, 6 bytes (2+4)
-  gdi.register('RectVisible', 6, () => 1, 465);
+  // Ordinal 465: RectVisible_Ehh(hdc, lpRect) — pascal -ret16, 6 bytes (2+4)
+  gdi.register('RectVisible_Ehh', 6, () => 1, 465);
 
-  // Ordinal 466: RectInRegion(hRgn, lpRect) — pascal -ret16, 6 bytes (2+4)
-  gdi.register('RectInRegion', 6, () => 0, 466);
+  // Ordinal 466: RectInRegion_Ehh(hRgn, lpRect) — pascal -ret16, 6 bytes (2+4)
+  gdi.register('RectInRegion_Ehh', 6, () => 1, 466);
+
+  // Ordinal 353: GetAspectRatioFilter(hdc) — pascal, 2 bytes
+  gdi.register('GetAspectRatioFilter', 2, () => 0, 353);
 
   // Ordinal 468: GetBitmapDimensionEx(hbmp, lpDimension) — pascal -ret16, 6 bytes (2+4)
   // Returns LOGICAL dimensions (set by SetBitmapDimension), not pixel dimensions.
@@ -2876,7 +2746,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('CopyMetaFile', 6, () => 0, 151);
 
   // Ordinal 155: QueryAbort(hdc, reserved) — pascal -ret16, 4 bytes
-  gdi.register('QueryAbort', 4, () => 1); // continue
+  gdi.register('QueryAbort', 4, () => 1, 155); // continue
 
   // Ordinal 159: GetMetaFileBits(hmf) — pascal -ret16, 2 bytes
   gdi.register('GetMetaFileBits', 2, () => 0, 159);
@@ -2918,16 +2788,16 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('SetMetaFileBitsBetter', 2, () => 0, 196);
 
   // Ordinal 308: GetOutlineTextMetrics(hdc, cbData, lpOTM) — pascal -ret16, 8 bytes (2+2+4)
-  gdi.register('GetOutlineTextMetrics', 8, () => 0); // not supported
+  gdi.register('GetOutlineTextMetrics', 8, () => 0, 308); // not supported
 
   // Ordinal 309: GetGlyphOutline(hdc, uChar, fuFormat, lpgm, cbBuffer, lpBuffer, lpmat2) — 22 bytes
-  gdi.register('GetGlyphOutline', 22, () => 0xFFFFFFFF); // GDI_ERROR
+  gdi.register('GetGlyphOutline', 22, () => 0xFFFFFFFF, 309); // GDI_ERROR
 
-  // Ordinal 310: CreateScalableFontResource(fHidden, lpszResFile, lpszFontFile, lpszCurPath) — 16 bytes (2+4+4+4)
-  gdi.register('CreateScalableFontResource', 16, () => 0, 310);
+  // Ordinal 310: CreateScalableFontResource(fHidden, lpszResFile, lpszFontFile, lpszCurPath) — 14 bytes (2+4+4+4)
+  gdi.register('CreateScalableFontResource', 14, () => 0, 310);
 
-  // Ordinal 311: GetFontData(hdc, dwTable, dwOffset, lpvBuffer, cbData) — 14 bytes (2+4+4+4+4→ wait, need to check)
-  gdi.register('GetFontData', 14, () => 0xFFFFFFFF); // GDI_ERROR
+  // Ordinal 311: GetFontData(hdc, dwTable, dwOffset, lpvBuffer, cbData) — 18 bytes (2+4+4+4+4)
+  gdi.register('GetFontData', 18, () => 0xFFFFFFFF, 311); // GDI_ERROR
 
   // Ordinal 313: GetRasterizerCaps(lprs, cb) — pascal -ret16, 6 bytes (4+2)
   gdi.register('GetRasterizerCaps', 6, () => {
@@ -2944,7 +2814,7 @@ export function registerWin16Gdi(emu: Emulator): void {
 
   // Ordinal 376: ResetDC(hdc, lpDevMode) — pascal -ret16, 6 bytes (2+4)
   gdi.register('ResetDC', 6, () => {
-    return emu.readArg16(0); // return the hdc
+    return emu.readPascalArgs16([2, 4])[0]; // return the hdc
   }, 376);
 
   // Ordinal 381: SetAbortProc(hdc, lpAbortProc) — pascal -ret16, 6 bytes (2+4)
@@ -2972,8 +2842,8 @@ export function registerWin16Gdi(emu: Emulator): void {
     return dc?.selectedFont ?? 0;
   }, 411);
 
-  // Ordinal 451: CreatePolyPolygonRgn(lpPoints, lpPolyCounts, nCount, fnPolyFillMode) — pascal -ret16, 14 bytes (4+4+2+2→ but need check)
-  gdi.register('CreatePolyPolygonRgn', 14, () => {
+  // Ordinal 451: CreatePolyPolygonRgn(lpPoints, lpPolyCounts, nCount, fnPolyFillMode) — pascal -ret16, 12 bytes (4+4+2+2)
+  gdi.register('CreatePolyPolygonRgn', 12, () => {
     return emu.handles.alloc('region', { type: 'poly' });
   }, 451);
 
@@ -3067,7 +2937,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('FlattenPath', 2, () => 1, 516);
 
   // Ordinal 517: GetPath(hdc, lpPoints, lpTypes, nSize) — pascal -ret16, 12 bytes (2+4+4+2)
-  gdi.register('GetPath', 12, () => -1); // error / no path
+  gdi.register('GetPath', 12, () => -1, 517); // error / no path
 
   // Ordinal 518: PathToRegion(hdc) — 2 bytes
   gdi.register('PathToRegion', 2, () => {
@@ -3118,10 +2988,10 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('WidenPath', 2, () => 1, 522);
 
   // Ordinal 524: GetArcDirection(hdc) — 2 bytes
-  gdi.register('GetArcDirection', 2, () => 2); // AD_COUNTERCLOCKWISE
+  gdi.register('GetArcDirection', 2, () => 2, 524); // AD_COUNTERCLOCKWISE
 
   // Ordinal 525: SetArcDirection(hdc, dir) — pascal -ret16, 4 bytes
-  gdi.register('SetArcDirection', 4, () => 2); // return old direction
+  gdi.register('SetArcDirection', 4, () => 2, 525); // return old direction
 
   // Ordinal 602: SetDIBColorTable(hdc, uStartIndex, cEntries, pColors) — pascal -ret16, 10 bytes (2+2+2+4)
   gdi.register('SetDIBColorTable', 10, () => {
@@ -3144,7 +3014,7 @@ export function registerWin16Gdi(emu: Emulator): void {
   gdi.register('GetRegionData', 10, () => 0, 607);
 
   // Ordinal 609: GdiFreeResources(wFlags) — pascal -ret16, 4 bytes
-  gdi.register('GdiFreeResources', 4, () => 90); // 90% free
+  gdi.register('GdiFreeResources', 4, () => 90, 609); // 90% free
 
   // Ordinal 616: GetFontLanguageInfo(hdc) — pascal, 2 bytes
   gdi.register('GetFontLanguageInfo', 2, () => 0, 616);

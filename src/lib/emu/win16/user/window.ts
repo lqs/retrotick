@@ -2,6 +2,10 @@ import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { getClientSize, getNonClientMetrics } from '../../win32/user32/_helpers';
 import type { Win16UserHelpers } from './index';
+import { SYSTEM_CLASS_PROC_16 } from '../../ne-selectors';
+
+/** 0 when `raw` is the procedure of a system class, i.e. no program code is involved */
+const programWndProc = (raw: number): number => raw === SYSTEM_CLASS_PROC_16 ? 0 : raw;
 
 // Win16 USER module — Window creation & properties
 // Ordinal mappings from Wine's user.exe16.spec
@@ -499,7 +503,7 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
     const lpWndClass = h.readFarPtr(0);
     if (lpWndClass) {
       const style = emu.memory.readU16(lpWndClass);
-      const rawWndProc = emu.memory.readU32(lpWndClass + 2);
+      const rawWndProc = programWndProc(emu.memory.readU32(lpWndClass + 2));
       const wndProc = h.resolveFarPtr(rawWndProc);
       const cbClsExtra = emu.memory.readU16(lpWndClass + 6);
       const cbWndExtra = emu.memory.readU16(lpWndClass + 8);
@@ -580,26 +584,7 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     const signedIndex = (nIndex << 16) >> 16;
     if (signedIndex === -4 && wnd) {
-      const raw = wnd.rawWndProc || wnd.wndProc || 0;
-      // Debug: dump thunk bytes at the far pointer
-      const off = raw & 0xFFFF;
-      const seg = (raw >>> 16) & 0xFFFF;
-      if (seg) {
-        const base = emu.cpu.segBases.get(seg);
-        if (base !== undefined) {
-          const lin = base + off;
-          const bytes = [];
-          for (let i = 0; i < 8; i++) bytes.push(emu.memory.readU8(lin + i).toString(16).padStart(2, '0'));
-          const dispatchBytes = [];
-          for (let i = 0; i < 32; i++) dispatchBytes.push(emu.memory.readU8(base + i).toString(16).padStart(2, '0'));
-          // console.log(`[WIN16] GetWindowLong(0x${hWnd.toString(16)}, GWL_WNDPROC) → 0x${raw.toString(16)} seg=0x${seg.toString(16)} base=0x${base.toString(16)} lin=0x${lin.toString(16)} bytes=[${bytes.join(' ')}] dispatch@+2=[${dispatchBytes.join(' ')}]`);
-        } else {
-          // console.log(`[WIN16] GetWindowLong(0x${hWnd.toString(16)}, GWL_WNDPROC) → 0x${raw.toString(16)} seg=0x${seg.toString(16)} NO BASE`);
-        }
-      } else {
-        // console.log(`[WIN16] GetWindowLong(0x${hWnd.toString(16)}, GWL_WNDPROC) → 0x${raw.toString(16)}`);
-      }
-      return raw;
+      return wnd.rawWndProc || wnd.wndProc || SYSTEM_CLASS_PROC_16;
     }
     if (signedIndex === -16 && wnd) return wnd.style || 0;
     if (signedIndex === -20 && wnd) return wnd.exStyle || 0;
@@ -623,7 +608,11 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     const signedIndex = (nIndex << 16) >> 16;
     let old = 0;
-    if (signedIndex === -4 && wnd) { old = wnd.rawWndProc || wnd.wndProc || 0; wnd.rawWndProc = dwNewLong; wnd.wndProc = h.resolveFarPtr(dwNewLong); }
+    if (signedIndex === -4 && wnd) {
+      old = wnd.rawWndProc || wnd.wndProc || SYSTEM_CLASS_PROC_16;
+      wnd.rawWndProc = programWndProc(dwNewLong);
+      wnd.wndProc = h.resolveFarPtr(wnd.rawWndProc);
+    }
     else if (signedIndex === -16 && wnd) { old = wnd.style || 0; wnd.style = dwNewLong; }
     else if (wnd && wnd.extraBytes && nIndex >= 0) {
       if (nIndex + 4 <= wnd.extraBytes.length) {
@@ -772,7 +761,7 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
     }
     emu.notifyControlOverlays();
     return 1;
-  });
+  }, 261);
 
   // Ordinal 262: GetWindow(hWnd, uCmd) — 4 bytes
   user.register('GetWindow', 4, () => {

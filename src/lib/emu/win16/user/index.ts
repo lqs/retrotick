@@ -10,6 +10,11 @@ import { registerWin16UserDialog } from './dialog';
 import { registerWin16UserMenu } from './menu';
 import { registerWin16UserResource } from './resource';
 import { registerWin16UserMisc } from './misc';
+import { registerWin16UserScroll } from './scroll';
+import { registerWin16UserAtom } from './atom';
+import { registerWin16UserComm } from './comm';
+import { registerWin16UserDlgDir } from './dlgdir';
+import { registerWin16UserStubs } from './stubs';
 
 export function findMenuItemById(items: MenuItem[], id: number): MenuItem | null {
   for (const item of items) {
@@ -101,4 +106,9 @@ export function registerWin16User(emu: Emulator): void {
   registerWin16UserMenu(emu, user, helpers);
   registerWin16UserResource(emu, user, helpers);
   registerWin16UserMisc(emu, user, helpers);
+  registerWin16UserScroll(emu, user, helpers);
+  registerWin16UserAtom(emu, user);
+  registerWin16UserComm(emu, user);
+  registerWin16UserDlgDir(emu, user);
+  registerWin16UserStubs(emu, user);
 }

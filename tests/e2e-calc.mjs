@@ -13,9 +13,7 @@ const consoleLines = [];
 page.on('console', m => consoleLines.push(`[${m.type()}] ${m.text()}`));
 page.on('pageerror', e => consoleLines.push(`[pageerror] ${e.message}`));
 
-// Enable the v86 kernel backend before the app boots.
 await page.addInitScript(() => {
-    localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true }));
     window.__cbdbg = 0;
 });
 
@@ -49,7 +47,7 @@ console.log('[e2e] UI:', JSON.stringify(ui));
 // Click digit "7" then "+" then "3" then "=" by DOM button coordinates and read
 // the display. The owner-draw digit glyphs aren't DOM text, but the BS_OWNERDRAW
 // buttons ARE positioned DOM elements — locate the one at digit 7's grid cell.
-const before = consoleLines.filter(l => /kernel-AV/.test(l)).length;
+const before = consoleLines.filter(l => /kernel-(AV|exc)/.test(l)).length;
 const readDisplay = () => page.evaluate(() => {
     const emu = window.__emu; const m = emu?.handles.get(emu.mainWindow);
     const c = m?.children?.get?.(403); const w = c ? emu.handles.get(c) : null;
@@ -64,7 +62,7 @@ const display = await readDisplay();
 await page.screenshot({ path: '/tmp/e2e/calc-after-click.png' });
 const clicked = display.replace(/\.$/, '') === '10';
 
-const avAfter = consoleLines.filter(l => /kernel-AV/.test(l)).length;
+const avAfter = consoleLines.filter(l => /kernel-(AV|exc)/.test(l)).length;
 const exhausted = consoleLines.filter(l => /exhausted/.test(l)).length;
 const terminated = consoleLines.filter(l => /terminating/.test(l)).length;
 

@@ -8,6 +8,7 @@
 //   rt.placeThunkStub(id, sb, va) // PE loader writes a stub for thunk id at VA in IAT thunk pool
 //   await rt.run();               // start the CPU; resolves when stop() is called
 
+import type { Emulator } from '../emulator';
 import { buildBios, GDT_BYTES, buildGdtPointer, buildIdtPointer, buildIDT, PF_STUB, encodeGdtDataDescriptor } from './bios';
 import { buildLauncher, type LauncherConfig } from './launcher';
 import { V86VirtualMemory } from './vm';
@@ -197,6 +198,28 @@ export class V86Runtime {
     }
 
     get cbReturnVA(): number { return PHYS_CB_RETURN; }
+
+    /** Call a stdcall function synchronously and return its result. */
+    callRing3Callback(addr: number, args: number[], emu: Emulator): number {
+        const { cpu } = emu;
+        const { eip } = cpu;
+        const regs = Int32Array.from(cpu.reg);
+        emu.wndProcDepth++;
+        for (let i = args.length - 1; i >= 0; i--) cpu.push32(args[i]);
+        cpu.push32(this.cbReturnVA);
+        cpu.eip = addr;
+        this.nestedRunUntilReturn();
+        const ret = cpu.reg[0] >>> 0;
+        // Callee-saved registers matter when the callee was cut off before its RET
+        cpu.eip = eip;
+        for (const i of [3, 4, 5, 6, 7]) cpu.reg[i] = regs[i];
+        emu.wndProcDepth--;
+        return ret;
+    }
+
+    /** This runtime has a single thread, driven only by its own run loop. */
+    syncThread(): void {}
+    step(): void {}
 
     private _parkedEIP: number | null = null;
 

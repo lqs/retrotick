@@ -1,6 +1,9 @@
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
 import { getClientSize } from './_helpers';
+import { refreshSecondaryWindow } from './top-level';
+
+const GWL_HWNDPARENT = -8;
 
 export function registerWindowLong(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -15,6 +18,7 @@ export function registerWindowLong(emu: Emulator): void {
     if (index === -20) return wnd.exStyle; // GWL_EXSTYLE
     if (index === -21) return wnd.userData; // GWL_USERDATA
     if (index === -4) return wnd.wndProc; // GWL_WNDPROC
+    if (index === GWL_HWNDPARENT) return wnd.parent;
     if (index === -12) return wnd.controlId ?? 0; // GWL_ID
     if (index === -6) return wnd.classInfo?.hInstance ?? emu.pe?.imageBase ?? 0; // GWL_HINSTANCE
 
@@ -41,8 +45,11 @@ export function registerWindowLong(emu: Emulator): void {
         const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
         emu.setupCanvasSize(cw, ch);
         emu.onWindowChange?.(wnd);
+      } else {
+        refreshSecondaryWindow(emu, hwnd);
       }
     }
+    else if (index === GWL_HWNDPARENT) { old = wnd.parent; wnd.parent = value; }
     else if (index === -12) { old = wnd.controlId ?? 0; wnd.controlId = value; } // GWL_ID
     else if (index === -20) { old = wnd.exStyle; wnd.exStyle = value; }
     else if (index === -21) { old = wnd.userData; wnd.userData = value; }

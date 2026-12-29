@@ -42,7 +42,7 @@ globalThis.OffscreenCanvas = class {
 };
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 globalThis.Image = class { set src(_) {} };
-globalThis.URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: noop };
+Object.assign(URL, { createObjectURL: () => 'blob:mock', revokeObjectURL: noop });
 globalThis.Blob = class { constructor() {} };
 
 function readToArrayBuffer(path) {

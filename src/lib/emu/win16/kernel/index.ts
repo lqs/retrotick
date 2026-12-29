@@ -1,5 +1,8 @@
 import type { Emulator } from '../../emulator';
 import type { Win16Module } from '../../emulator';
+import { AtomTable } from '../atom-table';
+import type { SelectorRun } from '../../ne-heap';
+import { registerKernelSelectors } from './selectors';
 import { registerKernelMemory } from './memory';
 import { registerKernelFile } from './file';
 import { registerKernelModule } from './module';
@@ -15,16 +18,21 @@ import { registerKernelMisc } from './misc';
 
 /** Shared state across all KERNEL sub-modules */
 export interface KernelState {
-  nextGlobalSelector: number;
+  /** Recyclable global-heap blocks by tile count */
+  freeRuns: Map<number, Array<SelectorRun & { tiles: number }>>;
+  /** Selectors and memory owned by each live global handle */
+  globalRuns: Map<number, SelectorRun & { tiles: number }>;
   globalHandleToAddr: Map<number, number>;
   globalHandleToSize: Map<number, number>;
   globalHandleFlags: Map<number, number>;
   globalLockCount: Map<number, number>;
+  /** Lazily created environment block and PSP, 0 until then */
+  environmentSelector: number;
+  pspSelector: number;
   localSizes: Map<number, number>;
   localLockCounts: Map<number, number>;
   localRelocations?: Map<number, number>;
-  atomTable: Map<number, string>;
-  nextAtom: number;
+  atoms: AtomTable;
   moduleHandles: Map<string, number>;
   nextModuleHandle: number;
   savedStack: { ss: number; sp: number } | null;
@@ -35,15 +43,17 @@ export function registerWin16Kernel(emu: Emulator): void {
   const kernel = emu.registerModule16('KERNEL');
 
   const state: KernelState = {
-    nextGlobalSelector: 0x100,
+    freeRuns: new Map(),
+    globalRuns: new Map(),
     globalHandleToAddr: new Map(),
     globalHandleToSize: new Map(),
     globalHandleFlags: new Map(),
     globalLockCount: new Map(),
+    environmentSelector: 0,
+    pspSelector: 0,
     localSizes: new Map(),
     localLockCounts: new Map(),
-    atomTable: new Map(),
-    nextAtom: 0xC000,
+    atoms: new AtomTable(),
     moduleHandles: new Map(),
     nextModuleHandle: 2,
     savedStack: null,
@@ -51,6 +61,7 @@ export function registerWin16Kernel(emu: Emulator): void {
   };
 
   registerKernelMemory(kernel, emu, state);
+  registerKernelSelectors(kernel, emu);
   registerKernelFile(kernel, emu, state);
   registerKernelModule(kernel, emu, state);
   registerKernelTask(kernel, emu, state);

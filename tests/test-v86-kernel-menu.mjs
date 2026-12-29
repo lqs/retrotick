@@ -17,7 +17,7 @@ emu.canvas = { width: 300, height: 300, style: {}, getContext: () => mc }; emu.c
 
 let avSeen = false;
 const origErr = console.error;
-console.error = (...a) => { if (/kernel-AV/.test(a.join(' '))) avSeen = true; origErr(...a); };
+console.error = (...a) => { if (/kernel-(AV|exc)/.test(a.join(' '))) avSeen = true; origErr(...a); };
 
 const WM_COMMAND = 0x0111;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));

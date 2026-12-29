@@ -3,7 +3,6 @@ import type { Emulator } from '../../emulator';
 export function registerSysinfo(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
-  let lastError = 0;
 
   kernel32.register('GetVersionExA', 1, () => {
     const ptr = emu.readArg(0);
@@ -125,15 +124,15 @@ export function registerSysinfo(emu: Emulator): void {
 
   kernel32.register('IsBadCodePtr', 1, () => 0); // pointer is valid
 
-  kernel32.register('GetComputerNameA', 2, () => {
-    const bufPtr = emu.readArg(0);
-    const sizePtr = emu.readArg(1);
-    const name = 'EMULATOR';
-    for (let i = 0; i < name.length; i++) emu.memory.writeU8(bufPtr + i, name.charCodeAt(i));
-    emu.memory.writeU8(bufPtr + name.length, 0);
-    if (sizePtr) emu.memory.writeU32(sizePtr, name.length);
+  const COMPUTER_NAME = 'EMULATOR';
+  const getComputerName = (wide: boolean) => () => {
+    const buffer = emu.readArg(0), size = emu.readArg(1);
+    if (wide) emu.memory.writeUTF16String(buffer, COMPUTER_NAME); else emu.memory.writeCString(buffer, COMPUTER_NAME);
+    if (size) emu.memory.writeU32(size, COMPUTER_NAME.length);
     return 1;
-  });
+  };
+  kernel32.register('GetComputerNameA', 2, getComputerName(false));
+  kernel32.register('GetComputerNameW', 2, getComputerName(true));
 
   kernel32.register('EncodePointer', 1, () => emu.readArg(0));
   kernel32.register('DecodePointer', 1, () => emu.readArg(0));
@@ -202,7 +201,6 @@ export function registerSysinfo(emu: Emulator): void {
     }
     return 0;
   });
-  kernel32.register('ReadProcessMemory', 5, () => 0); // fail
   kernel32.register('CmdBatNotification', 1, () => 1);
   kernel32.register('GetVDMCurrentDirectories', 2, () => 0);
 
@@ -222,9 +220,9 @@ export function registerSysinfo(emu: Emulator): void {
     const hProcess = emu.readArg(0);
     const lpExitCode = emu.readArg(1);
     const STILL_ACTIVE = 259;
-    const proc = emu.handles.get<{ childEmu?: unknown; childExited?: boolean; childExitCode?: number }>(hProcess);
+    const proc = emu.handles.get<{ childExited?: boolean; childExitCode?: number }>(hProcess);
     if (lpExitCode) {
-      if (proc && proc.childEmu !== undefined) {
+      if (proc && proc.childExited !== undefined) {
         emu.memory.writeU32(lpExitCode, proc.childExited ? (proc.childExitCode ?? 0) : STILL_ACTIVE);
       } else {
         emu.memory.writeU32(lpExitCode, 0);
@@ -234,11 +232,11 @@ export function registerSysinfo(emu: Emulator): void {
   });
 
   kernel32.register('GetLastError', 0, () => {
-    return lastError;
+    return emu.lastError;
   });
 
   kernel32.register('SetLastError', 1, () => {
-    lastError = emu.readArg(0);
+    emu.lastError = emu.readArg(0);
     return 0;
   });
 }

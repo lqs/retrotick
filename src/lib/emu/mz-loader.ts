@@ -1,5 +1,4 @@
-import { Memory } from './memory';
-import type { MZHeader } from '../pe/types';
+import type { Memory } from './memory';
 
 export interface LoadedMZ {
   loadSegment: number;     // real-mode segment where PSP is loaded
@@ -14,292 +13,164 @@ export interface LoadedMZ {
 
 export interface MZEnvFlags { soundBlaster?: boolean; adlib?: boolean; gus?: boolean; }
 
-export function loadMZ(arrayBuffer: ArrayBuffer, memory: Memory, mzHeader: MZHeader, exePath: string, envFlags?: MZEnvFlags): LoadedMZ {
-  const data = new Uint8Array(arrayBuffer);
-  const dv = new DataView(arrayBuffer);
+/** Loadable part of an MZ file */
+export interface MzImage {
+  image: Uint8Array;
+  relocations: { segment: number; offset: number }[];
+  minAlloc: number;
+  maxAlloc: number;
+  cs: number; ip: number; ss: number; sp: number;
+}
 
-  // Calculate image size from MZ header
-  const headerSize = mzHeader.e_cparhdr * 16;
-  let imageSize: number;
-  if (mzHeader.e_cp === 0) {
-    imageSize = arrayBuffer.byteLength - headerSize;
-  } else {
-    imageSize = (mzHeader.e_cp - 1) * 512 + (mzHeader.e_cblp || 512) - headerSize;
+// Memory below the program:
+//   0060: MCB of the environment, 0061: environment
+//   just below the PSP: MCB of the program
+const ENV_MCB_SEG = 0x0060;
+const ENV_SEG = ENV_MCB_SEG + 1;
+const DEFAULT_LOAD_SEG = 0x0100;
+const TOP_SEG = 0xA000; // 640KB
+const PARAGRAPH = 16;
+const PSP_SIZE = 0x100;
+const MCB_MIDDLE = 0x4D, MCB_LAST = 0x5A;
+const MAX_COMMAND_TAIL = 126;
+const JFT_SIZE = 20, STANDARD_HANDLES = 5, HANDLE_CLOSED = 0xFF;
+
+/** First segment whose data cannot wrap below address 0, see isExePacked */
+export const HIGH_LOAD_SEG = 0x1000;
+const EXEPACK_MESSAGE = 'Packed file is corrupt';
+
+/** The EXEPACK stub addresses memory below its own segment through offsets that wrap
+ *  around 1 MB, so with the A20 line on it only unpacks when loaded above 64 KB. */
+export function isExePacked(file: Uint8Array): boolean {
+  const last = file.length - EXEPACK_MESSAGE.length;
+  for (let at = file.indexOf(EXEPACK_MESSAGE.charCodeAt(0)); at >= 0 && at <= last; at = file.indexOf(EXEPACK_MESSAGE.charCodeAt(0), at + 1)) {
+    let i = 1;
+    while (i < EXEPACK_MESSAGE.length && file[at + i] === EXEPACK_MESSAGE.charCodeAt(i)) i++;
+    if (i === EXEPACK_MESSAGE.length) return true;
   }
-  imageSize = Math.min(imageSize, arrayBuffer.byteLength - headerSize);
+  return false;
+}
 
-  // DOS extenders (DOS/4GW, DOS/16M, etc.) put their LE/LX/NE/PE header
-  // past the MZ image. The MZ stub then jumps to that header to bootstrap
-  // protected mode. Detect a valid e_lfanew with a known new-format
-  // signature and extend imageSize to cover the whole file.
-  if (arrayBuffer.byteLength >= 0x40) {
-    const e_lfanew = dv.getUint32(0x3C, true);
-    if (e_lfanew >= headerSize && e_lfanew + 4 <= arrayBuffer.byteLength) {
-      const sig = (data[e_lfanew] << 8) | data[e_lfanew + 1];
-      // 'LE', 'LX', 'NE', 'PE' magic numbers
-      if (sig === 0x4C45 || sig === 0x4C58 || sig === 0x4E45 || sig === 0x5045) {
-        imageSize = arrayBuffer.byteLength - headerSize;
-      }
-    }
-  }
+const MZ_MAGIC = 0x5A4D;
+const MZ_HEADER_SIZE = 0x1C, MZ_LFANEW = 0x3C, MZ_PAGE = 512;
+const NEW_FORMATS = new Set([0x454C, 0x584C, 0x454E, 0x4550]); // LE, LX, NE, PE
 
-  const topSeg = 0xA000; // 640KB
-  const LOAD_SEG = 0x0100; // PSP segment
+/** Parse a DOS executable; null when the file has no MZ header */
+export function parseMzImage(file: Uint8Array): MzImage | null {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  const word = (at: number) => view.getUint16(at, true);
+  if (file.length < MZ_HEADER_SIZE || word(0) !== MZ_MAGIC) return null;
 
-  // Memory layout:
-  // 0x0060: MCB for env block
-  // 0x0061: environment data (ENV_PARAS paragraphs)
-  // 0x00FF: MCB for program
-  // 0x0100: PSP (LOAD_SEG)
-  // 0x0110: program image (progSeg)
-
-  const ENV_MCB_SEG = 0x0060;
-  const ENV_SEG = ENV_MCB_SEG + 1; // 0x0061
-  // Env block size must reach exactly up to LOAD_SEG - 1
-  const ENV_PARAS = LOAD_SEG - 1 - ENV_SEG; // 0xFF - 0x61 = 0x9E
-  const PROG_MCB_SEG = LOAD_SEG - 1; // 0x00FF
-
-  const pspLinear = LOAD_SEG * 16;
-  const progSeg = LOAD_SEG + 0x10;
-  const progLinear = progSeg * 16;
-
-  // Total program paragraphs.
-  // Real DOS gives the program min(maxalloc, available) — NOT minalloc.
-  // The Watcom DOS extender stub (DOS4GW etc.) relies on receiving all
-  // conventional memory, then shrinks itself with AH=4Ah before EXEC'ing
-  // its child via AH=4Bh. If we only allocate minalloc, the stub has no
-  // memory left to alloc the child and crashes (panic loop at INT 3).
-  const imageParas = Math.ceil(imageSize / 16);
-  const baseParas = 0x10 + imageParas; // PSP (16 paras) + image
-  const maxAvailable = topSeg - LOAD_SEG - 1; // leave 1 para for trailing free MCB
-  const minNeeded = baseParas + mzHeader.e_minalloc;
-  const desired = baseParas + mzHeader.e_maxalloc; // may be huge if maxalloc=0xFFFF
-  const totalParas = Math.max(minNeeded, Math.min(desired, maxAvailable));
-
-  // --- MCB chain ---
-  // MCB 1: environment block
-  const envMcbLinear = ENV_MCB_SEG * 16;
-  memory.writeU8(envMcbLinear + 0, 0x4D);       // 'M'
-  memory.writeU16(envMcbLinear + 1, LOAD_SEG);   // owner = PSP
-  memory.writeU16(envMcbLinear + 3, ENV_PARAS);
-
-  // MCB 2: program block
-  const progMcbLinear = PROG_MCB_SEG * 16;
-  memory.writeU8(progMcbLinear + 0, 0x4D);       // 'M'
-  memory.writeU16(progMcbLinear + 1, LOAD_SEG);   // owner = PSP
-  memory.writeU16(progMcbLinear + 3, totalParas);
-
-  // MCB 3: free memory after program
-  const freeMcbSeg = LOAD_SEG + totalParas;
-  if (freeMcbSeg < topSeg) {
-    const freeMcbLinear = freeMcbSeg * 16;
-    const freeParas = topSeg - freeMcbSeg - 1;
-    memory.writeU8(freeMcbLinear + 0, 0x5A);       // 'Z'
-    memory.writeU16(freeMcbLinear + 1, 0x0000);     // free
-    memory.writeU16(freeMcbLinear + 3, freeParas);
-  } else {
-    // Program fills all memory — mark MCB 2 as last
-    memory.writeU8(progMcbLinear + 0, 0x5A);       // 'Z'
+  const lastPage = word(0x02), pages = word(0x04), headerSize = word(0x08) * PARAGRAPH;
+  let end = pages === 0 ? file.length : (pages - 1) * MZ_PAGE + (lastPage || MZ_PAGE);
+  // DOS extenders keep their protected-mode program behind the MZ image and expect
+  // to find its header in memory
+  if (file.length >= MZ_LFANEW + 4) {
+    const newHeader = view.getUint32(MZ_LFANEW, true);
+    if (newHeader >= headerSize && newHeader + 4 <= file.length && NEW_FORMATS.has(word(newHeader))) end = file.length;
   }
 
-  // --- Build PSP ---
-  // 0x00: INT 20h instruction (legacy program-terminate via CALL CS:0)
-  memory.writeU8(pspLinear + 0x00, 0xCD);
-  memory.writeU8(pspLinear + 0x01, 0x20);
-  // 0x02: top of allocated memory (paragraphs)
-  memory.writeU16(pspLinear + 0x02, topSeg);
-  // 0x16: parent PSP segment
-  memory.writeU16(pspLinear + 0x16, LOAD_SEG);
-  // 0x18..0x2B: Job File Table (20 default handles, 0xFF = closed). DOS sets the
-  // first 5 to STDIN/OUT/ERR/AUX/PRN (handles 0..4) before launching the program.
-  for (let i = 0; i < 20; i++) memory.writeU8(pspLinear + 0x18 + i, i < 5 ? i : 0xFF);
-  // 0x32: JFT entry count (DOS 3+ uses 20 by default)
-  memory.writeU16(pspLinear + 0x32, 20);
-  // 0x34: far pointer to JFT (PSP:0018)
-  memory.writeU16(pspLinear + 0x34, 0x0018);
-  memory.writeU16(pspLinear + 0x36, LOAD_SEG);
-  // 0x50: DOS function dispatcher: INT 21h; RETF (3 bytes). Some DOS programs
-  // (notably Watcom DOS/4G family) issue `CALL FAR PSP:0050h` rather than
-  // `INT 21h` directly, so this stub MUST be valid code.
-  memory.writeU8(pspLinear + 0x50, 0xCD); // INT
-  memory.writeU8(pspLinear + 0x51, 0x21); // 21h
-  memory.writeU8(pspLinear + 0x52, 0xCB); // RETF
-
-  // Write environment
-  const envLinear = ENV_SEG * 16;
-  let envOff = 0;
-  const comspec = 'COMSPEC=C:\\COMMAND.COM\0';
-  for (let i = 0; i < comspec.length; i++) memory.writeU8(envLinear + envOff++, comspec.charCodeAt(i));
-  const pathEnv = 'PATH=C:\\\0';
-  for (let i = 0; i < pathEnv.length; i++) memory.writeU8(envLinear + envOff++, pathEnv.charCodeAt(i));
-  if (envFlags?.soundBlaster !== false) {
-    const blasterEnv = 'BLASTER=A220 I7 D1 T4\0';
-    for (let i = 0; i < blasterEnv.length; i++) memory.writeU8(envLinear + envOff++, blasterEnv.charCodeAt(i));
+  const relocations: MzImage['relocations'] = [];
+  const count = word(0x06), table = word(0x18);
+  for (let at = table; at < table + count * 4 && at + 4 <= file.length; at += 4) {
+    relocations.push({ offset: word(at), segment: word(at + 2) });
   }
-  if (envFlags?.gus !== false) {
-    const ultrasndEnv = 'ULTRASND=240,1,1,5,5\0';
-    for (let i = 0; i < ultrasndEnv.length; i++) memory.writeU8(envLinear + envOff++, ultrasndEnv.charCodeAt(i));
-  }
-  memory.writeU8(envLinear + envOff++, 0); // double null terminator
-  memory.writeU16(envLinear + envOff, 1);
-  envOff += 2;
-  const progName = exePath + '\0';
-  for (let i = 0; i < progName.length; i++) memory.writeU8(envLinear + envOff++, progName.charCodeAt(i));
-
-  memory.writeU16(pspLinear + 0x2C, ENV_SEG);
-
-  // Command tail at offset 0x80 (empty — no command-line arguments)
-  memory.writeU8(pspLinear + 0x80, 0x00);
-  memory.writeU8(pspLinear + 0x81, 0x0D);
-
-  // --- Copy program image ---
-  for (let i = 0; i < imageSize; i++) {
-    memory.writeU8(progLinear + i, data[headerSize + i]);
-  }
-
-  // Apply relocations
-  const relocCount = mzHeader.e_crlc;
-  const relocOffset = mzHeader.e_lfarlc;
-  for (let i = 0; i < relocCount; i++) {
-    const rOff = relocOffset + i * 4;
-    if (rOff + 4 > arrayBuffer.byteLength) break;
-    const off = dv.getUint16(rOff, true);
-    const seg = dv.getUint16(rOff + 2, true);
-    const linearAddr = progLinear + seg * 16 + off;
-    const oldVal = memory.readU16(linearAddr);
-    memory.writeU16(linearAddr, (oldVal + progSeg) & 0xFFFF);
-  }
-
-  // Entry point
-  const entryCS = (mzHeader.e_cs + progSeg) & 0xFFFF;
-  const entryIP = mzHeader.e_ip;
-  const entrySS = (mzHeader.e_ss + progSeg) & 0xFFFF;
-  const entrySP = mzHeader.e_sp;
-
   return {
-    loadSegment: LOAD_SEG,
-    pspLinear,
-    entryCS,
-    entryIP,
-    entrySS,
-    entrySP,
-    imageSize,
+    image: file.subarray(headerSize, Math.max(headerSize, Math.min(end, file.length))),
+    relocations,
+    minAlloc: word(0x0A), maxAlloc: word(0x0C),
+    ss: word(0x0E), sp: word(0x10), ip: word(0x14), cs: word(0x16),
+  };
+}
+
+/** Add `segment` to the segment references of an image loaded at `linear` */
+export function relocateMzImage(memory: Memory, mz: MzImage, linear: number, segment: number): void {
+  for (const reloc of mz.relocations) {
+    const at = linear + reloc.segment * PARAGRAPH + reloc.offset;
+    memory.writeU16(at, (memory.readU16(at) + segment) & 0xFFFF);
+  }
+}
+
+function writeMcb(memory: Memory, seg: number, type: number, owner: number, paras: number): void {
+  memory.writeU8(seg * PARAGRAPH, type);
+  memory.writeU16(seg * PARAGRAPH + 1, owner);
+  memory.writeU16(seg * PARAGRAPH + 3, paras);
+}
+
+const latin1 = (text: string) => Uint8Array.from(text, c => c.charCodeAt(0));
+
+/** Lay out the environment, the PSP and the memory block chain of the first program */
+function prepareProgram(memory: Memory, loadSeg: number, paras: number, exePath: string, commandLine: string, flags?: MZEnvFlags): void {
+  writeMcb(memory, ENV_MCB_SEG, MCB_MIDDLE, loadSeg, loadSeg - 1 - ENV_SEG);
+  const freeSeg = loadSeg + paras;
+  writeMcb(memory, loadSeg - 1, freeSeg < TOP_SEG ? MCB_MIDDLE : MCB_LAST, loadSeg, paras);
+  if (freeSeg < TOP_SEG) writeMcb(memory, freeSeg, MCB_LAST, 0, TOP_SEG - freeSeg - 1);
+
+  const psp = loadSeg * PARAGRAPH;
+  memory.copyFrom(psp, new Uint8Array([0xCD, 0x20])); // INT 20h
+  memory.writeU16(psp + 0x02, TOP_SEG);
+  memory.writeU16(psp + 0x16, loadSeg); // parent PSP
+  // Job file table: stdin, stdout, stderr, aux and prn are open
+  for (let i = 0; i < JFT_SIZE; i++) memory.writeU8(psp + 0x18 + i, i < STANDARD_HANDLES ? i : HANDLE_CLOSED);
+  memory.writeU16(psp + 0x2C, ENV_SEG);
+  memory.writeU16(psp + 0x32, JFT_SIZE);
+  memory.writeU16(psp + 0x34, 0x0018); // far pointer to the table
+  memory.writeU16(psp + 0x36, loadSeg);
+  memory.copyFrom(psp + 0x50, new Uint8Array([0xCD, 0x21, 0xCB])); // INT 21h ; RETF
+
+  const tail = latin1(commandLine ? ` ${commandLine}`.slice(0, MAX_COMMAND_TAIL) : '');
+  memory.writeU8(psp + 0x80, tail.length);
+  memory.copyFrom(psp + 0x81, tail);
+  memory.writeU8(psp + 0x81 + tail.length, 0x0D);
+
+  const variables = ['COMSPEC=C:\\COMMAND.COM', 'PATH=C:\\'];
+  if (flags?.soundBlaster !== false) variables.push('BLASTER=A220 I7 D1 T4');
+  if (flags?.gus !== false) variables.push('ULTRASND=240,1,1,5,5');
+  memory.copyFrom(ENV_SEG * PARAGRAPH, latin1(`${variables.join('\0')}\0\0\x01\0${exePath}\0`));
+}
+
+export function loadMZ(arrayBuffer: ArrayBuffer, memory: Memory, exePath: string, envFlags?: MZEnvFlags, commandLine = ''): LoadedMZ {
+  const file = new Uint8Array(arrayBuffer);
+  const mz = parseMzImage(file);
+  if (!mz) throw new Error('Not a DOS executable');
+  const loadSegment = isExePacked(file) ? HIGH_LOAD_SEG : DEFAULT_LOAD_SEG;
+
+  // DOS hands out as much as e_maxalloc asks for. Extender stubs rely on getting all
+  // memory and shrink themselves before they start a child.
+  const imageParas = (PSP_SIZE + mz.image.length + PARAGRAPH - 1) >>> 4;
+  const available = TOP_SEG - loadSegment - 1; // one paragraph for the free block behind
+  const paras = Math.max(imageParas + mz.minAlloc, Math.min(imageParas + mz.maxAlloc, available));
+  prepareProgram(memory, loadSegment, paras, exePath, commandLine, envFlags);
+
+  const imageSeg = loadSegment + PSP_SIZE / PARAGRAPH;
+  memory.copyFrom(imageSeg * PARAGRAPH, mz.image);
+  relocateMzImage(memory, mz, imageSeg * PARAGRAPH, imageSeg);
+  return {
+    loadSegment,
+    pspLinear: loadSegment * PARAGRAPH,
+    entryCS: (mz.cs + imageSeg) & 0xFFFF,
+    entryIP: mz.ip,
+    entrySS: (mz.ss + imageSeg) & 0xFFFF,
+    entrySP: mz.sp,
+    imageSize: mz.image.length,
     mcbFirstSeg: ENV_MCB_SEG,
   };
 }
 
-export function loadCOM(arrayBuffer: ArrayBuffer, memory: Memory, exePath: string, envFlags?: MZEnvFlags): LoadedMZ {
-  const data = new Uint8Array(arrayBuffer);
-  const imageSize = data.byteLength;
-
-  const topSeg = 0xA000; // 640KB
-  const LOAD_SEG = 0x0100; // PSP segment
-
-  // Memory layout (same as MZ):
-  // 0x0060: MCB for env block
-  // 0x0061: environment data
-  // 0x00FF: MCB for program
-  // 0x0100: PSP (LOAD_SEG)
-  // 0x0100:0100: program image (offset 0x100 within PSP segment)
-
-  const ENV_MCB_SEG = 0x0060;
-  const ENV_SEG = ENV_MCB_SEG + 1;
-  const ENV_PARAS = LOAD_SEG - 1 - ENV_SEG;
-  const PROG_MCB_SEG = LOAD_SEG - 1;
-
-  const pspLinear = LOAD_SEG * 16;
-
-  // COM programs load at PSP:0100h (within the same segment as PSP)
-  const imageParas = Math.ceil((imageSize + 0x100) / 16);
-  const totalParas = imageParas;
-
-  // --- MCB chain ---
-  const envMcbLinear = ENV_MCB_SEG * 16;
-  memory.writeU8(envMcbLinear + 0, 0x4D);       // 'M'
-  memory.writeU16(envMcbLinear + 1, LOAD_SEG);   // owner = PSP
-  memory.writeU16(envMcbLinear + 3, ENV_PARAS);
-
-  const progMcbLinear = PROG_MCB_SEG * 16;
-  memory.writeU8(progMcbLinear + 0, 0x4D);       // 'M'
-  memory.writeU16(progMcbLinear + 1, LOAD_SEG);   // owner = PSP
-  memory.writeU16(progMcbLinear + 3, totalParas);
-
-  const freeMcbSeg = LOAD_SEG + totalParas;
-  if (freeMcbSeg < topSeg) {
-    const freeMcbLinear = freeMcbSeg * 16;
-    const freeParas = topSeg - freeMcbSeg - 1;
-    memory.writeU8(freeMcbLinear + 0, 0x5A);
-    memory.writeU16(freeMcbLinear + 1, 0x0000);
-    memory.writeU16(freeMcbLinear + 3, freeParas);
-  } else {
-    memory.writeU8(progMcbLinear + 0, 0x5A);
-  }
-
-  // --- Build PSP ---
-  // 0x00: INT 20h instruction (legacy program-terminate via CALL CS:0)
-  memory.writeU8(pspLinear + 0x00, 0xCD);
-  memory.writeU8(pspLinear + 0x01, 0x20);
-  // 0x02: top of allocated memory (paragraphs)
-  memory.writeU16(pspLinear + 0x02, topSeg);
-  // 0x16: parent PSP segment
-  memory.writeU16(pspLinear + 0x16, LOAD_SEG);
-  // 0x18..0x2B: Job File Table (20 default handles, 0xFF = closed). DOS sets the
-  // first 5 to STDIN/OUT/ERR/AUX/PRN (handles 0..4) before launching the program.
-  for (let i = 0; i < 20; i++) memory.writeU8(pspLinear + 0x18 + i, i < 5 ? i : 0xFF);
-  // 0x32: JFT entry count (DOS 3+ uses 20 by default)
-  memory.writeU16(pspLinear + 0x32, 20);
-  // 0x34: far pointer to JFT (PSP:0018)
-  memory.writeU16(pspLinear + 0x34, 0x0018);
-  memory.writeU16(pspLinear + 0x36, LOAD_SEG);
-  // 0x50: DOS function dispatcher: INT 21h; RETF (3 bytes). Some DOS programs
-  // (notably Watcom DOS/4G family) issue `CALL FAR PSP:0050h` rather than
-  // `INT 21h` directly, so this stub MUST be valid code.
-  memory.writeU8(pspLinear + 0x50, 0xCD); // INT
-  memory.writeU8(pspLinear + 0x51, 0x21); // 21h
-  memory.writeU8(pspLinear + 0x52, 0xCB); // RETF
-
-  // Write environment
-  const envLinear = ENV_SEG * 16;
-  let envOff = 0;
-  const comspec = 'COMSPEC=C:\\COMMAND.COM\0';
-  for (let i = 0; i < comspec.length; i++) memory.writeU8(envLinear + envOff++, comspec.charCodeAt(i));
-  const pathEnv = 'PATH=C:\\\0';
-  for (let i = 0; i < pathEnv.length; i++) memory.writeU8(envLinear + envOff++, pathEnv.charCodeAt(i));
-  if (envFlags?.soundBlaster !== false) {
-    const blasterEnv = 'BLASTER=A220 I7 D1 T4\0';
-    for (let i = 0; i < blasterEnv.length; i++) memory.writeU8(envLinear + envOff++, blasterEnv.charCodeAt(i));
-  }
-  if (envFlags?.gus !== false) {
-    const ultrasndEnv = 'ULTRASND=240,1,1,5,5\0';
-    for (let i = 0; i < ultrasndEnv.length; i++) memory.writeU8(envLinear + envOff++, ultrasndEnv.charCodeAt(i));
-  }
-  memory.writeU8(envLinear + envOff++, 0); // double null terminator
-  memory.writeU16(envLinear + envOff, 1);
-  envOff += 2;
-  const progName = exePath + '\0';
-  for (let i = 0; i < progName.length; i++) memory.writeU8(envLinear + envOff++, progName.charCodeAt(i));
-
-  memory.writeU16(pspLinear + 0x2C, ENV_SEG);
-
-  // Command tail at offset 0x80 (empty — no command-line arguments)
-  memory.writeU8(pspLinear + 0x80, 0x00);
-  memory.writeU8(pspLinear + 0x81, 0x0D);
-
-  // --- Copy program image at PSP:0100h ---
-  const loadLinear = pspLinear + 0x100;
-  for (let i = 0; i < imageSize; i++) {
-    memory.writeU8(loadLinear + i, data[i]);
-  }
-
-  // COM entry: CS=DS=ES=SS=PSP segment, IP=0x0100, SP=0xFFFE (top of segment)
+export function loadCOM(arrayBuffer: ArrayBuffer, memory: Memory, exePath: string, envFlags?: MZEnvFlags, commandLine = ''): LoadedMZ {
+  const file = new Uint8Array(arrayBuffer);
+  const loadSegment = DEFAULT_LOAD_SEG;
+  const pspLinear = loadSegment * PARAGRAPH;
+  prepareProgram(memory, loadSegment, (PSP_SIZE + file.length + PARAGRAPH - 1) >>> 4, exePath, commandLine, envFlags);
+  memory.copyFrom(pspLinear + PSP_SIZE, file);
   return {
-    loadSegment: LOAD_SEG,
+    loadSegment,
     pspLinear,
-    entryCS: LOAD_SEG,
-    entryIP: 0x0100,
-    entrySS: LOAD_SEG,
+    entryCS: loadSegment,
+    entryIP: PSP_SIZE,
+    entrySS: loadSegment,
     entrySP: 0xFFFE,
-    imageSize,
+    imageSize: file.length,
     mcbFirstSeg: ENV_MCB_SEG,
   };
 }

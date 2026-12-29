@@ -1,6 +1,7 @@
 import type { Emulator } from '../emulator';
 import type { WindowInfo } from '../win32/user32/types';
-import { emuCompleteThunk16 } from '../emu-exec';
+import { mapSelectorRun, reserveSelectors } from '../ne-heap';
+import { emuCompleteThunk16 } from '../emu-exec16';
 
 // Win16 COMMDLG module — common dialog stubs
 
@@ -124,10 +125,10 @@ export function registerWin16Commdlg(emu: Emulator): void {
   commdlg.register('ChooseColor', 4, () => 0, 5);
 
   // Ordinal 6: FileOpenDlgProc — internal dialog proc, stub
-  commdlg.register('FileOpenDlgProc', 0, () => 0, 6);
+  commdlg.register('FileOpenDlgProc', 10, () => 0, 6);
 
   // Ordinal 7: FileSaveDlgProc — internal dialog proc, stub
-  commdlg.register('FileSaveDlgProc', 0, () => 0, 7);
+  commdlg.register('FileSaveDlgProc', 10, () => 0, 7);
 
   // ─────────────────────────────────────────────────────────────────────────
   // Ordinal 11: FindText(lpFr) — 4 bytes (segptr)
@@ -179,7 +180,7 @@ export function registerWin16Commdlg(emu: Emulator): void {
   commdlg.register('ReplaceText', 4, () => 0, 12);
 
   // Ordinal 13: FindTextDlgProc — internal dialog proc, stub
-  commdlg.register('FindTextDlgProc', 0, () => 0, 13);
+  commdlg.register('FindTextDlgProc', 10, () => 0, 13);
 
   // Ordinal 15: ChooseFont(lpCf) — 4 bytes (segptr)
   commdlg.register('ChooseFont', 4, () => 0, 15);
@@ -191,13 +192,12 @@ export function registerWin16Commdlg(emu: Emulator): void {
     const lpPd = emu.resolveFarPtr(lpPdRaw);
     if (!lpPd) return 0;
 
-    // Allocate DEVMODE16 on a 64KB-aligned block (acts as its own segment/selector)
     const DEVMODE_SIZE = 68;
-    const addr = emu.allocHeap64K(DEVMODE_SIZE);
-    const selector = addr >>> 16;
-    // Register in segBases so GlobalLock can resolve it, and in segLimits for LSL
-    emu.cpu.segBases.set(selector, addr);
-    emu.cpu.segLimits.set(selector, DEVMODE_SIZE - 1);
+    // hDevMode is a handle, so the structure needs a selector of its own
+    const run = reserveSelectors(emu, 1);
+    if (!run) return 0;
+    mapSelectorRun(emu, run, DEVMODE_SIZE);
+    const { selector, addr } = run;
 
     // dmDeviceName (32 bytes at offset 0)
     const name = 'Default Printer';

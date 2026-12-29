@@ -3,7 +3,6 @@ const b = fs.readFileSync(new URL('../examples/KeyTest.exe', import.meta.url));
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
 const errs=[]; page.on('pageerror',e=>errs.push(String(e).slice(0,100)));
-await page.addInitScript(() => localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true })));
 await page.goto('http://localhost:5173/', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });
 const b64 = b.toString('base64');

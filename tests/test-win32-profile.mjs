@@ -23,7 +23,8 @@ function assertEq(actual, expected, msg) {
 
 // ---------- Setup ----------
 const emu = new Emulator();
-emu.cpu.use32 = true; // Win32 mode
+// Only registers and memory are used: the handlers are called directly
+emu.cpu = { reg: new Int32Array(8) };
 
 const profStore = new ProfileStore();
 emu.profileStore = profStore;

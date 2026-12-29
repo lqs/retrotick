@@ -75,15 +75,15 @@ export function registerKernelError(kernel: Win16Module, emu: Emulator, state: K
 
   // --- Ordinal 137: FatalAppExit(action, lpMsg) — 6 bytes (word+str) ---
   kernel.register('FatalAppExit', 6, () => {
-    const msg = emu.memory.readCString(emu.resolveFarPtr(emu.readArg16DWord(2)));
+    const msg = emu.memory.readCString(emu.resolveFarPtr(emu.readArg16DWord(0)));
     console.error(`[KERNEL] FatalAppExit: "${msg}"`);
     emu.haltReason = `FatalAppExit: ${msg}`;
     emu.halted = true;
     return 0;
   }, 137);
 
-  // --- Ordinal 140: SetSigHandler(segptr ptr ptr word word) — 14 bytes ---
-  kernel.register('SetSigHandler', 14, () => 0, 140);
+  // --- Ordinal 140: SetSigHandler(segptr ptr ptr word word) — 16 bytes ---
+  kernel.register('SetSigHandler', 16, () => 0, 140);
 
   // --- Ordinal 147: SetLastError(long) — 4 bytes ---
   kernel.register('SetLastError', 4, () => {

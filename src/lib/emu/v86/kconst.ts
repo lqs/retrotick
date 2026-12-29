@@ -33,11 +33,12 @@ export const KOFF_IDT_PTR    = 0x0048;
 export const KOFF_HIGH_INIT  = 0x0100;   // high_init code
 export const KOFF_API_ENTRY  = 0x0200;   // ring0 API dispatch stub
 export const KOFF_PF_ENTRY   = 0x0280;   // ring0 #PF stub
-export const KOFF_EXC_ENTRY  = 0x0300;   // ring0 generic-exception stub
 export const KOFF_CBRET      = 0x0380;   // ring0 callback-return stub
 export const KOFF_HALT       = 0x0400;   // park block (cli; hlt; jmp $-1)
+export const KOFF_PREEMPT    = 0x0480;   // ring0 thread-switch interrupt stub
 export const KOFF_LAUNCHER   = 0x0500;   // ring3 launcher template (ring0 → ring3)
 export const KOFF_IDT        = 0x0800;   // 256 × 8 = 2 KB → ends 0x1000
+export const KOFF_EXC_STUBS  = 0x1000;   // ring0 stubs of the other exceptions, 32 × 16 B
 export const KOFF_TSS        = 0x1800;   // 104 B TSS
 export const KERNEL_IMAGE_SIZE = 0x2000; // 8 KB total
 
@@ -89,6 +90,8 @@ export const GDT_FS_INDEX = 6;          // descriptor index of the FS/TEB entry
 // IDT vectors
 // ---------------------------------------------------------------------------
 export const VEC_PF    = 14;            // #PF
+export const VEC_IRQ_BASE = 0x30;       // hardware interrupts, clear of the vectors below
+export const IRQ_PREEMPT = 5;           // raised by JS when another thread should run
 export const VEC_API   = 0x2E;          // Win32 API dispatch gate (DPL3) — NT syscall vector
 export const VEC_CBRET = 0x2F;          // callback-return gate (DPL3)
 
@@ -97,6 +100,7 @@ export const PORT_API   = 0xE3;
 export const PORT_PF    = 0xE2;
 export const PORT_EXC   = 0xE1;
 export const PORT_CBRET = 0xE9;
+export const PORT_PREEMPT = 0xE7;
 export const PORT_BOOT  = 0xE4;   // high_init → JS: switch CR3 to first process PD, then launch
 
 // ---------------------------------------------------------------------------

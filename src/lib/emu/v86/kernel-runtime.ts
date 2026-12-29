@@ -5,6 +5,7 @@
 // M2 drives a single process; the structure (procs[]/current) extends to the
 // concurrent multi-process scheduler in M6 without reshaping.
 
+import { InterruptControllers } from '../machine/pic';
 import { FrameAllocator } from './frame';
 import { AddressSpace, buildSharedKernelTables, type SharedKernel, kernelStackTop } from './addrspace';
 import {
@@ -12,12 +13,14 @@ import {
 } from './kernel-stub';
 import {
     PHYS_BOOT_PD, HALT_VA, CBRET_VA, LAUNCHER_VA, USER_SHIM_VA, TEB_VA_BASE, PEB_VA,
-    PORT_API, PORT_PF, PORT_EXC, PORT_BOOT, PORT_CBRET, VEC_CBRET,
+    PORT_API, PORT_PF, PORT_EXC, PORT_BOOT, PORT_CBRET, PORT_PREEMPT, VEC_CBRET, VEC_API,
     PTE_PRESENT, PTE_RW, PTE_USER, PTE_FRAME_MASK, PAGE_SIZE, PAGE_MASK, USER_MIN,
-    pteFlagsFromProtect, PAGE_READWRITE, PAGE_NOACCESS,
+    VEC_IRQ_BASE, IRQ_PREEMPT, pteFlagsFromProtect, PAGE_READWRITE, PAGE_NOACCESS,
 } from './kconst';
+import { accessViolation, toWin32Exception, type Win32Exception } from './faults';
 import type { V86Instance, V86Cpu } from './types';
 import { KernelMemory, type KernelMemHost } from './kernel-adapters';
+import { Thread } from '../thread';
 
 export interface KThunkHandler {
     dll: string;
@@ -33,10 +36,15 @@ export interface KCpuSnapshot {
     eip: number;
     eflags: number;
     fsBase: number;
+    fpu: { st: Int32Array; top: number; empty: number; control: number; status: number; xmm: Int32Array };
 }
+
+/** How long a thread may keep the CPU while others are ready */
+const QUANTUM_MS = 15;
 
 export interface KProc {
     pid: number;
+    cpuMs: number;      // time spent running
     tid: number;        // thread id (each schedulable entity; main thread tid = pid+1)
     as: AddressSpace;
     entryVA: number;
@@ -61,6 +69,9 @@ export interface KProc {
     thunkSites: Map<number, number>; // int-0x2E return EIP → handler id (per-process: thunks share VAs across address spaces)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     emu?: any; // attached Emulator (set by kernel-bootstrap)
+    urgent: boolean; // preempts other threads as soon as it is ready
+    thread: Thread;  // message queue and wait state of this thread
+    suspended: boolean;
 }
 
 // Max wall-clock a synchronous ring3 callback may spin the main thread before
@@ -73,7 +84,10 @@ const nowMs = (): number => (typeof performance !== 'undefined' ? performance.no
 // the int (not self): a wndproc that returns one slot off (e.g. calc's window
 // being DestroyWindow'd mid-wndproc lands execution at +2) would otherwise spin
 // forever on `jmp $`, freezing the tab — here +2 jumps back to +0 and re-traps.
-const USER_SHIM_BYTES = new Uint8Array([0xCD, VEC_CBRET, 0xEB, 0xFC]);
+// A second pair at +4 traps through the API gate for callbacks run inline.
+const USER_SHIM_BYTES = new Uint8Array([0xCD, VEC_CBRET, 0xEB, 0xFC, 0xCD, VEC_API, 0xEB, 0xFC]);
+const TLS_SLOTS = 256;
+const INLINE_RETURN_VA = USER_SHIM_VA + 4;
 
 export interface KernelRuntimeOptions {
     memorySize?: number;
@@ -94,14 +108,19 @@ export class KernelRuntime implements KernelMemHost {
     private nextPid = 0x100;
 
     private thunkHandlers: (KThunkHandler | undefined)[] = [];
+    private _inlineCalls = new WeakMap<KProc, { cont: number; esp: number; after?: (ret: number) => number | undefined }[]>();
+    private _inlineReturnId = -1;
     private pendingLaunch: KProc | null = null;
     private memEnd = 0;
 
     private _inHlt!: Uint8Array;
     private _mainLoop!: () => void;
-    private _idle = false;          // CPU parked on HALT block, no process running
+    private _parked = false;        // CPU parked on HALT block, no process running
+    private _accountedUntil = nowMs();
+    private _idleMs = 0;
     private _stopRequested = false;
     private _pendingPark = false;
+    private _parkRedirected = false;     // the parked call continues in the inline-return shim
 
     // Nested-callback (synchronous ring3 wndproc) state.
     private _apiR0esp = 0;       // outer api_entry ring0 frame base
@@ -109,6 +128,8 @@ export class KernelRuntime implements KernelMemHost {
     private _cbReturnEax = 0;    // last wndproc return value captured at cbret
     private _handlerActive = false;  // true only while synchronously inside h.handler()
     private _handlerUserESP = 0;     // the live user ESP at the current handler's entry
+    private pic!: InterruptControllers;
+    private _sliceStart = 0;         // when the running thread got the CPU
     private _cbBusy = false;         // true while synchronously running a callback's _mainLoop
     private _tssEsp0 = 0;            // mirror of TSS.ESP0 — current ring0 trap stack top
 
@@ -142,6 +163,14 @@ export class KernelRuntime implements KernelMemHost {
         this._inHlt = (this.cpu as unknown as { in_hlt: Uint8Array }).in_hlt;
         this._mainLoop = (this.cpu as unknown as { main_loop: () => void }).main_loop;
 
+        // The kernel uses one interrupt of its own to take the CPU from a running thread
+        this.pic = new InterruptControllers(this.cpu, VEC_IRQ_BASE, 1 << IRQ_PREEMPT);
+        const deviceTimers = this.cpu.run_hardware_timers.bind(this.cpu);
+        this.cpu.run_hardware_timers = (...args: unknown[]) => {
+            if (this.shouldPreempt()) this.pic.raise(IRQ_PREEMPT);
+            return deviceTimers(...args);
+        };
+
         // Kernel image + boot GDT pointer + page tables.
         installKernelImage(this.emu);
         installBootGdtPtr(this.emu);
@@ -172,8 +201,13 @@ export class KernelRuntime implements KernelMemHost {
             cbReturnVA: USER_SHIM_VA,
             state: 'new', snap: null, parkedR0esp: 0, pendingRet: undefined, cbState: null,
             protect: new Map(), reserved: new Map(),
-            parentPid: 0, exitCode: 0, waiters: [], thunkSites: new Map(),
+            parentPid: 0, exitCode: 0, waiters: [], cpuMs: 0, thunkSites: new Map(),
+            urgent: false, thread: new Thread(this.nextPid + 1), suspended: false,
         };
+        if (this._inlineReturnId < 0) {
+            this._inlineReturnId = this.registerThunk({ dll: 'KERNEL', name: 'INLINE_RETURN', stackBytes: 0, handler: () => this.finishInline() });
+        }
+        this.registerThunkSite(proc, INLINE_RETURN_VA + 2, this._inlineReturnId);
         this.nextPid += 4;
         this.procs.push(proc);
         return proc;
@@ -212,7 +246,7 @@ export class KernelRuntime implements KernelMemHost {
      *  address space + Emulator view, with its own ring0/ring3 stack, TEB, and
      *  CPU snapshot. Enqueued 'new'; the scheduler launches it via the ring3
      *  launcher (ECX=entry, EDX=stack-with-param). */
-    createThread(parent: KProc, entry: number, param: number, stackSize = 0x100000): KProc {
+    createThread(parent: KProc, entry: number, param: number, stackSize = 0x100000, suspended = false): KProc {
         const as = parent.as;
         // TEBs descend a page at a time from TEB_VA_BASE (0x7FFDE000). The
         // callback-return shim page (USER_SHIM_VA = 0x7FFDC000) sits in that descent
@@ -223,13 +257,15 @@ export class KernelRuntime implements KernelMemHost {
         const t: KProc = {
             pid: parent.pid, tid: this.nextTid++, as, emu: parent.emu,
             protect: parent.protect, reserved: parent.reserved,
-            parentPid: parent.parentPid, exitCode: 0, waiters: [], thunkSites: parent.thunkSites,
+            parentPid: parent.parentPid, exitCode: 0, waiters: [], cpuMs: 0, thunkSites: parent.thunkSites,
             cbReturnVA: parent.cbReturnVA,
             ring0StackTop: kernelStackTop(this.procs.length),
             tebVA: (TEB_VA_BASE - this.nextTebIndex * PAGE_SIZE) >>> 0,
             entryVA: entry, userStackTop: 0,
             state: 'new', snap: null, parkedR0esp: 0, pendingRet: undefined, cbState: null,
+            urgent: false, thread: new Thread(this.nextTid - 1), suspended,
         };
+        parent.emu.threads.push(t.thread);
         this.nextTebIndex++;
         // Ring3 stack (top page mapped now; rest demand-paged). Initial frame:
         // [esp] = thread-exit shim (cbReturnVA), [esp+4] = param.
@@ -245,7 +281,11 @@ export class KernelRuntime implements KernelMemHost {
         as.writeU32(t.tebVA + 0x04, stackTop);     // stack base
         as.writeU32(t.tebVA + 0x08, stackBase);    // stack limit
         as.writeU32(t.tebVA + 0x18, t.tebVA);      // self
+        as.writeU32(t.tebVA + 0x20, t.pid);
+        as.writeU32(t.tebVA + 0x24, t.tid);
+        as.writeU32(t.tebVA + 0x2C, parent.emu.allocHeap(TLS_SLOTS * 4)); // TLS array
         as.writeU32(t.tebVA + 0x30, PEB_VA);       // PEB
+        parent.emu._initThreadTls?.(t.tebVA);
         this.procs.push(t);
         return t;
     }
@@ -254,8 +294,11 @@ export class KernelRuntime implements KernelMemHost {
      *  threads remain. If it was the last thread, the process exits. */
     exitThread(t: KProc): void {
         t.state = 'zombie';
+        setTimeout(() => t.emu?._waitObjectsChanged?.(), 0); // once another thread has the CPU
+        const threads: Thread[] = t.emu?.threads ?? [];
+        if (threads.includes(t.thread)) threads.splice(threads.indexOf(t.thread), 1);
         const siblings = this.procs.filter(p => p.pid === t.pid && p.state !== 'zombie');
-        if (siblings.length === 0) { this.exitCurrent(); return; }
+        if (siblings.length === 0) { if (t.emu) t.emu.exitedNormally = true; this.exitCurrent(); return; }
         const next = this.pickNext();
         if (next) this.runProc(next, false); else this.goIdle();
     }
@@ -331,7 +374,9 @@ export class KernelRuntime implements KernelMemHost {
             if (this._stopRequested) { this._stopRequested = false; this.exitCurrent(); return; } // ExitProcess
             if (this._pendingThreadExit) { this._pendingThreadExit = false; if (this.current) this.exitThread(this.current); return; } // ExitThread
             if (ret !== undefined) { this.writeRetEaxAt(r0esp, ret); return; } // normal
-            if (this._pendingPark) { this._pendingPark = false; this.blockCurrent(); return; } // async wait
+            const parking = this._pendingPark, redirected = !parking || this._parkRedirected;
+            this._pendingPark = this._parkRedirected = false;
+            if (!redirected) { this.blockCurrent(); return; } // async wait
             // Redirect: resume ring3 at the handler-set EIP/ESP with its register
             // state. Propagate into the outer iret frame + pushal slots so the
             // popal/iret lands there.
@@ -345,6 +390,7 @@ export class KernelRuntime implements KernelMemHost {
             as.writeU32(r0esp + 8,  gReg[4]); // EBP
             as.writeU32(r0esp + 4,  gReg[5]); // ESI
             as.writeU32(r0esp + 0,  gReg[6]); // EDI
+            if (parking) this.blockCurrent();
         });
 
         // #PF — M2 policy: lazily commit any user-space page RW. (M3 adds VAD.)
@@ -389,8 +435,20 @@ export class KernelRuntime implements KernelMemHost {
         });
 
         cpu.io.register_write(PORT_EXC, dev, () => {
-            const eip = cpu.get_real_eip() >>> 0;
-            console.error(`[kernel-exc] CS:EIP=${cpu.sreg[1].toString(16)}:${eip.toString(16)} CR2=0x${(cpu.cr[2] >>> 0).toString(16)}`);
+            const vector = cpu.reg32[0] & 0xFF;
+            const r0esp = cpu.reg32[4] >>> 0, as = this.currentAS;
+            const eip = as.readU32(r0esp + 36), cs = as.readU32(r0esp + 40);
+            if ((cs & 3) === 0) {
+                console.error(`[kernel-exc] exception ${vector} in the kernel at 0x${eip.toString(16)}`);
+                this.exitCurrent();
+                return;
+            }
+            this.raiseException(toWin32Exception(vector, eip, addr => this.memory.readU8(addr)));
+        });
+        // The thread was interrupted in ring3; its frame looks like that of an API call
+        cpu.io.register_write(PORT_PREEMPT, dev, () => {
+            this.pic.endOfInterrupt(IRQ_PREEMPT);
+            if (this.shouldPreempt()) this.blockCurrent('ready');
         });
         // Callback-return: a synchronously-invoked ring3 wndproc returned to its
         // shim, which did `int 0x2F`. EAX holds the wndproc result; capture it
@@ -410,6 +468,7 @@ export class KernelRuntime implements KernelMemHost {
     /** Switch the active process (CR3 + FS base + ring0 stack + caches). */
     switchTo(proc: KProc): void {
         this.current = proc;
+        if (proc.emu) proc.emu.currentThread = proc.thread;
         this.cpu.cr[3] = proc.as.pdPhys | 0;
         this.cpu.full_clear_tlb();
         this.memory.invalidate();
@@ -427,17 +486,22 @@ export class KernelRuntime implements KernelMemHost {
 
     // -- Memory protection (M3) ----------------------------------------------
 
-    /** Raise a Win32 access violation (STATUS_ACCESS_VIOLATION 0xC0000005). If the
+    private accessViolation(va: number, write: boolean, reason: string): void {
+        const eip = this.currentAS.readU32((this.cpu.reg32[4] >>> 0) + 36);
+        this.raiseException(accessViolation(va, write, eip, reason));
+    }
+
+    /** Report a CPU exception to the program. If the
      *  faulting thread has an SEH handler chain, dispatch the exception to it (as
      *  NT's KiUserExceptionDispatcher does) — many programs deliberately fault
      *  near-NULL inside __try/__except and expect to catch it. Only when no handler
      *  exists (or dispatch can't be set up) is the process terminated. */
-    private accessViolation(va: number, write: boolean, reason: string): void {
+    private raiseException(exception: Win32Exception): void {
         const as = this.currentAS;
         const r0esp = this.cpu.reg32[4] >>> 0;
-        // #PF iret frame: faulting EIP@+36, EFLAGS@+44, user ESP@+48.
-        let faultEip = 0, faultFlags = 0x202, faultEsp = 0;
-        try { faultEip = as.readU32(r0esp + 36); faultFlags = as.readU32(r0esp + 44); faultEsp = as.readU32(r0esp + 48); } catch { /* */ }
+        // iret frame: EFLAGS@+44, user ESP@+48.
+        let faultFlags = 0x202, faultEsp = 0;
+        try { faultFlags = as.readU32(r0esp + 44); faultEsp = as.readU32(r0esp + 48); } catch { /* */ }
         const proc = this.current;
         let head = 0xFFFFFFFF, headHandler = 0;
         if (proc) {
@@ -452,10 +516,13 @@ export class KernelRuntime implements KernelMemHost {
         }
         const hasSeh = head !== 0xFFFFFFFF && head !== 0 && headHandler >= USER_MIN;
         const emu = proc?.emu;
-        if (hasSeh && emu?.raiseSehException && this.dispatchAVToSeh(proc!, va, write, faultEip, faultEsp, faultFlags, r0esp)) {
+        if (hasSeh && emu?.raiseSehException && this.dispatchToSeh(proc!, exception, faultEsp, faultFlags, r0esp)) {
+            console.log(`[SEH] ${exception.reason} at 0x${exception.address.toString(16)}`);
             return; // dispatched to the guest's SEH handler — the faulting instruction does not resume
         }
-        console.error(`[kernel-AV] ${reason}: ${write ? 'write' : 'read'} VA=0x${va.toString(16)} EIP=0x${faultEip.toString(16)} pid=${proc?.pid} (SEH ${hasSeh ? 'present but dispatch failed' : 'absent'}) — terminating`);
+        const where = `0x${exception.address.toString(16)}`;
+        console.error(`[kernel-exc] ${exception.reason} EIP=${where} pid=${proc?.pid} (SEH ${hasSeh ? 'present but dispatch failed' : 'absent'}) — terminating`);
+        if (emu && !emu.haltReason) emu.haltReason = `${exception.reason} at ${where}`;
         this.exitCurrent();
     }
 
@@ -464,7 +531,7 @@ export class KernelRuntime implements KernelMemHost {
      *  stack + sets EIP=handler), then propagate that into the #PF iret frame so
      *  pf_entry's popal/iret lands at the handler in ring3. Returns false if no
      *  handler was actually dispatched (caller then terminates). */
-    private dispatchAVToSeh(proc: KProc, va: number, write: boolean, faultEip: number, faultEsp: number, faultFlags: number, r0esp: number): boolean {
+    private dispatchToSeh(proc: KProc, exception: Win32Exception, faultEsp: number, faultFlags: number, r0esp: number): boolean {
         const cpu = this.cpu, as = this.currentAS;
         const emu = proc.emu;
         const ring0EIP = cpu.instruction_pointer[0] >>> 0;
@@ -477,15 +544,13 @@ export class KernelRuntime implements KernelMemHost {
         cpu.reg32[1] = as.readU32(r0esp + 24) | 0;  // ECX
         cpu.reg32[0] = as.readU32(r0esp + 28) | 0;  // EAX
         cpu.reg32[4] = faultEsp | 0;
-        cpu.instruction_pointer[0] = faultEip | 0;
+        cpu.instruction_pointer[0] = exception.address | 0;
         try { cpu.flags[0] = faultFlags | 0; } catch { /* */ }
 
-        const STATUS_ACCESS_VIOLATION = 0xC0000005;
         try {
-            // params[0] = access type (0 read, 1 write, 8 DEP), params[1] = faulting VA.
-            emu.raiseSehException(STATUS_ACCESS_VIOLATION, 0, [write ? 1 : 0, va >>> 0], faultEip >>> 0);
+            emu.raiseSehException(exception.code, 0, exception.params, exception.address >>> 0);
         } catch (e) {
-            console.error('[kernel-AV] SEH dispatch threw:', e);
+            console.error('[kernel-exc] SEH dispatch threw:', e);
             cpu.instruction_pointer[0] = ring0EIP | 0; cpu.reg32[4] = r0esp | 0;
             return false;
         }
@@ -546,7 +611,7 @@ export class KernelRuntime implements KernelMemHost {
             proc.protect.delete(p);
             if (type & MEM_RELEASE) proc.reserved.delete(p);
             const pte = proc.as.getPTE(p);
-            if (pte & PTE_PRESENT) proc.as.setPTE(p, 0);
+            if (pte & PTE_PRESENT) { proc.as.setPTE(p, 0); this.frames.decref(pte & PTE_FRAME_MASK); }
         }
         this.cpu.full_clear_tlb(); this.memory.invalidate();
     }
@@ -570,6 +635,23 @@ export class KernelRuntime implements KernelMemHost {
     get cbReturnVA(): number { return this.current?.cbReturnVA ?? CBRET_VA; }
 
     /** Called by a handler wrapper to request an async wait (GetMessage, etc.). */
+    private get _idle(): boolean { return this._parked; }
+    private set _idle(parked: boolean) { this.accountTime(); this._parked = parked; }
+
+    /** Charge the time since the last call to the running thread, or to nobody while parked */
+    private accountTime(): void {
+        const now = nowMs();
+        const elapsed = now - this._accountedUntil;
+        this._accountedUntil = now;
+        if (this._parked || !this.current) this._idleMs += elapsed;
+        else this.current.cpuMs += elapsed;
+    }
+    /** Milliseconds the CPU has been idle, and busy, since the kernel started */
+    cpuTimes(): { idle: number; busy: number } {
+        this.accountTime();
+        return { idle: this._idleMs, busy: this.procs.reduce((sum, p) => sum + p.cpuMs, 0) };
+    }
+
     requestPark(): void { this._pendingPark = true; }
     isParked(): boolean { return this._idle; }
 
@@ -580,22 +662,6 @@ export class KernelRuntime implements KernelMemHost {
      *  that the UI thread WaitForSingleObject's on) and resumes us when woken. */
     canBlock(): boolean { return this.pickNext() !== null; }
 
-    /** Block the current thread on a kernel-scheduled wait (e.g. an auto/manual
-     *  reset Event). Records nothing object-side; the API handler keeps the waiter
-     *  list and calls wakeProc() when it signals. Returns the KProc that is being
-     *  parked so the caller can register it. */
-    blockOnWait(): KProc | null { const p = this.current; if (p) this.requestPark(); return p ?? null; }
-
-    /** Wake a thread blocked on a kernel wait, delivering `retVal` as the blocking
-     *  API's return value. If the CPU is idle (every thread was blocked), kick the
-     *  scheduler so the readied thread runs; otherwise the currently-running thread
-     *  picks it up at its next yield. */
-    wakeProc(proc: KProc, retVal: number): void {
-        proc.pendingRet = retVal;
-        if (proc.state === 'blocked') proc.state = 'ready';
-        if (this._idle) { const next = this.pickNext(); if (next) this.runProc(next, false); }
-    }
-
     // -- Cooperative scheduler (one logical CPU; switch at blocking points) ----
 
     private captureSnap(): KCpuSnapshot {
@@ -604,40 +670,67 @@ export class KernelRuntime implements KernelMemHost {
             eip: this.cpu.instruction_pointer[0] >>> 0,
             eflags: this.cpu.flags[0],
             fsBase: this.cpu.segment_offsets ? (this.cpu.segment_offsets[4] >>> 0) : 0,
+            fpu: {
+                st: this.cpu.fpu_st.slice(), top: this.cpu.fpu_stack_ptr[0], empty: this.cpu.fpu_stack_empty[0],
+                control: this.cpu.fpu_control_word[0], status: this.cpu.fpu_status_word[0], xmm: this.cpu.reg_xmm32s.slice(),
+            },
         };
     }
     private restoreSnap(s: KCpuSnapshot): void {
         this.cpu.reg32.set(s.reg);
         this.cpu.instruction_pointer[0] = s.eip | 0;
         this.cpu.flags[0] = s.eflags | 0;
+        this.cpu.fpu_st.set(s.fpu.st);
+        this.cpu.fpu_stack_ptr[0] = s.fpu.top;
+        this.cpu.fpu_stack_empty[0] = s.fpu.empty;
+        this.cpu.fpu_control_word[0] = s.fpu.control;
+        this.cpu.fpu_status_word[0] = s.fpu.status;
+        this.cpu.reg_xmm32s.set(s.fpu.xmm);
         if (this.cpu.segment_offsets) this.cpu.segment_offsets[4] = s.fsBase | 0;
     }
-    private procByEmu(emu: unknown): KProc | undefined { return this.procs.find(p => p.emu === emu); }
+    private procByEmu(emu: unknown): KProc | undefined {
+        return this.procs.find(p => p.emu === emu && p.state !== 'zombie') ?? this.procs.find(p => p.emu === emu);
+    }
+    /** Thread that JS code acting for `emu` works in: the one inside an API call, else the main one */
+    private callingProc(emu: unknown): KProc | null {
+        if (!emu || (this._handlerActive && this.current?.emu === emu)) return this.current;
+        return this.procByEmu(emu) ?? this.current;
+    }
 
-    /** Next runnable process, round-robin from after `current`. */
+    /** True while the running thread has had its turn and another one could go on.
+     *  Synchronous callbacks run to completion, as JS waits for their result. */
+    private shouldPreempt(): boolean {
+        if (this._cbBusy || this._idle || this.current?.state !== 'running') return false;
+        const next = this.pickNext();
+        return !!next && (next.urgent || nowMs() - this._sliceStart > QUANTUM_MS);
+    }
+
+    /** Next runnable process, urgent ones first, then round-robin from after `current`. */
     private pickNext(): KProc | null {
         const n = this.procs.length;
         if (n === 0) return null;
+        const urgent = this.procs.find(p => p.urgent && !p.suspended && (p.state === 'ready' || p.state === 'new'));
+        if (urgent) return urgent;
         const start = this.current ? this.procs.indexOf(this.current) : -1;
         for (let i = 1; i <= n; i++) {
             const p = this.procs[(start + i) % n];
-            if (p.state === 'ready' || p.state === 'new') return p;
+            if (!p.suspended && (p.state === 'ready' || p.state === 'new')) return p;
         }
         return null;
     }
 
-    /** Block the running process at its ring0 resume point and hand the CPU to
-     *  another runnable process (or idle). */
-    private blockCurrent(): void {
+    /** Take the running process off the CPU at its ring0 resume point and hand the
+     *  CPU to another runnable process (or idle). */
+    private blockCurrent(state: 'blocked' | 'ready' = 'blocked'): void {
         const proc = this.current;
         if (!proc) { this.goIdle(); return; }
-        proc.state = 'blocked';
+        proc.state = state;
         proc.parkedR0esp = this.cpu.reg32[4] >>> 0;
         proc.snap = this.captureSnap();
         // Save this thread's nested-callback context. The globally-shared callback
         // state is about to be reused by whichever thread runs next; on resume this
         // thread restores its own ring0 trap stack + live-handler frame.
-        proc.cbState = { apiR0esp: this._apiR0esp, tssEsp0: this._tssEsp0, handlerActive: this._handlerActive, handlerUserESP: this._handlerUserESP, wndProcDepth: (proc.emu?.wndProcDepth as number) ?? 0 };
+        proc.cbState = { apiR0esp: this._apiR0esp, tssEsp0: this._tssEsp0, handlerActive: this._handlerActive, handlerUserESP: this._handlerUserESP, wndProcDepth: proc.thread.wndProcDepth };
         const next = this.pickNext();
         if (next) this.runProc(next, false); else this.goIdle();
     }
@@ -647,14 +740,13 @@ export class KernelRuntime implements KernelMemHost {
     private exitCurrent(): void {
         const dead = this.current;
         if (dead) {
-            dead.state = 'zombie';
+            for (const p of this.procs) if (p === dead || (dead.emu && p.emu === dead.emu)) p.state = 'zombie';
             for (const w of dead.waiters) { w.pendingRet = 0 /* WAIT_OBJECT_0 */; if (w.state === 'blocked') w.state = 'ready'; }
             dead.waiters = [];
-            // Notify the UI the process ended. emuTick (which fires onExit/onCrash
-            // for the legacy backend) never runs under the kernel, so do it here —
-            // otherwise the EmulatorView never closes (X had to be clicked twice:
-            // once to destroy the guest window, again to tear down the shell).
+            // Notify the UI the process ended. Without this the EmulatorView
+            // never closes.
             const e = dead.emu;
+            if (e) e.halted = true;
             if (e && !e._kExitNotified) {
                 e._kExitNotified = true;
                 try {
@@ -700,12 +792,33 @@ export class KernelRuntime implements KernelMemHost {
         return true;
     }
 
-    private goIdle(): void { this._idle = true; this.haltCpu(); this.startFramePump(); }
+    private goIdle(): void {
+        this._idle = true;
+        this.haltCpu();
+        for (const p of this.procs) if (p.emu) this.syncThread(p.emu);
+        this.startFramePump();
+    }
 
-    // Continuous-repaint frame pump. The own-backend resets _paintSynthBudget and
-    // re-runs the message loop every rAF (emuTick), so an app that animates by
+    /** Point the emulator's per-thread state at the running thread, or at the main one while idle */
+    syncThread(emu: { currentThread: Thread | null }): void {
+        const cur = this.current;
+        const proc = cur && !this._idle && cur.emu === emu && cur.state === 'running' ? cur : this.procByEmu(emu);
+        if (proc) emu.currentThread = proc.thread;
+    }
+
+    procByTid(tid: number): KProc | undefined { return this.procs.find(p => p.tid === tid); }
+
+    /** Returns the previous suspend state */
+    setSuspended(proc: KProc, suspended: boolean): boolean {
+        const before = proc.suspended;
+        proc.suspended = suspended;
+        if (!suspended && this._idle) this.scheduleDrain();
+        return before;
+    }
+
+    // Continuous-repaint frame pump. An app that animates by
     // painting in WM_PAINT and re-invalidating (e.g. an OpenGL screensaver, which
-    // uses no timer) keeps getting WM_PAINT. The kernel parks the CPU when its
+    // uses no timer) must keep getting WM_PAINT. The kernel parks the CPU when its
     // message loop blocks, so without this it would paint until the per-schedule
     // budget runs out and then stall (black screen). Each frame: refill the budget
     // for blocked procs and deliver WM_PAINT to any window still needing one.
@@ -748,9 +861,9 @@ export class KernelRuntime implements KernelMemHost {
      *  (state 'new' → ring3 launcher) or restore its saved CPU state. */
     private runProc(proc: KProc, kick: boolean): void {
         this._idle = false;
+        this._sliceStart = nowMs();
         this.switchTo(proc);
-        // Fresh per-schedule WM_PAINT synthesis budget. The own-backend resets
-        // this each rAF tick (emuTick); the kernel has no tick, so without this
+        // Fresh per-schedule WM_PAINT synthesis budget. Without this
         // the budget stays 0 and GetMessage never synthesizes WM_PAINT → owner-
         // draw controls (e.g. calc's digit buttons) never repaint. Parking on an
         // empty queue is the kernel's natural per-frame throttle.
@@ -764,7 +877,6 @@ export class KernelRuntime implements KernelMemHost {
             // (switchTo already set _tssEsp0). Clear inherited callback context so
             // its first int 0x2E / callback doesn't reuse another thread's frame.
             this._apiR0esp = 0; this._handlerActive = false; this._handlerUserESP = 0;
-            if (proc.emu) proc.emu.wndProcDepth = 0; // fresh thread isn't inside any callback
         } else {
             this.restoreSnap(proc.snap!);
             if (proc.pendingRet !== undefined) {
@@ -778,7 +890,7 @@ export class KernelRuntime implements KernelMemHost {
             if (proc.cbState) {
                 this._apiR0esp = proc.cbState.apiR0esp; this._tssEsp0 = proc.cbState.tssEsp0;
                 this._handlerActive = proc.cbState.handlerActive; this._handlerUserESP = proc.cbState.handlerUserESP;
-                if (proc.emu) proc.emu.wndProcDepth = proc.cbState.wndProcDepth;
+                proc.thread.wndProcDepth = proc.cbState.wndProcDepth;
                 patchTssEsp0(this.emu, this._tssEsp0);
                 proc.cbState = null;
             }
@@ -795,8 +907,8 @@ export class KernelRuntime implements KernelMemHost {
     /** Resume a process blocked in an async API (GetMessage, Sleep…). The target
      *  emu + return value come from emuCompleteThunk; if the CPU is idle we run
      *  the process now, else it runs cooperatively when the current one blocks. */
-    resumeParkedThunk(emu?: unknown, retVal = 0): void {
-        const proc = emu ? this.procByEmu(emu) : this.current;
+    resumeParkedThunk(emu: { currentThread: Thread | null }, retVal = 0): void {
+        const proc = this.procs.find(p => p.thread === emu.currentThread);
         if (!proc || proc.state === 'zombie') return;
         proc.pendingRet = retVal;
         if (proc.state === 'blocked') proc.state = 'ready';
@@ -810,53 +922,84 @@ export class KernelRuntime implements KernelMemHost {
         // runs it when the current thread next blocks. (Single-threaded processes
         // never hit this: proc === this.current there.)
         if (this._handlerActive && proc !== this.current) return;
-        // Otherwise we're in the browser event loop with no proc actively running
-        // (the wasm loop only executes synchronously inside our runProc/_mainLoop).
+        // Another thread is in the middle of its work: it is interrupted at the next
+        // occasion, see shouldPreempt.
+        if (!this._idle && proc !== this.current && this.current?.state === 'running') return;
+        // Otherwise no proc is actively running.
         // Run the readied proc — gating only on _idle would wedge it whenever the
         // idle flag was left stale by an earlier drain race.
-        if (proc.state === 'ready' || proc.state === 'new') this.runProc(proc, true);
+        if (!proc.suspended && (proc.state === 'ready' || proc.state === 'new')) this.runProc(proc, true);
     }
 
-    /** Redirect a GUEST-INITIATED API call to tail-call a ring3 callback INLINE
-     *  at the top level, instead of running it in a nested synchronous _mainLoop.
+    /** Run a ring3 callback INLINE in place of finishing the current API call.
      *
-     *  Real Windows DispatchMessage/SendMessage simply CALL the wndproc in user
-     *  mode; the wndproc runs as ordinary ring3 code. Our nested callRing3Callback
-     *  drives a blocking sub-_mainLoop that can't yield — fatal for a wndproc that
-     *  runs its OWN message loop (modal press/drag tracking, e.g. winmine's smiley
-     *  button), which would spin the main thread until the hang guard kills it.
+     *  Windows calls a wndproc from DispatchMessage/SendMessage as ordinary user
+     *  code, so a wndproc may run a message loop of its own (a modal dialog, press
+     *  tracking). callRing3Callback cannot support that: its nested _mainLoop has
+     *  to return before the browser gets control again. Here the callback becomes
+     *  part of the guest's normal execution, so its GetMessage parks like any other.
      *
-     *  This builds the stdcall frame on the user stack with the callback's return
-     *  address pointing at the API thunk's `ret N` (the dispatcher already set
-     *  EIP=that and ESP=userESP for the live handler), then points the CPU at the
-     *  callback and returns true. The handler must then return undefined so the
-     *  PORT_API redirect path propagates EIP/ESP into the iret frame. The callback
-     *  then runs at ring3 in the SAME top-level loop (wndProcDepth stays 0), so its
-     *  internal GetMessage/PeekMessage/WaitMessage parks and yields like the main
-     *  loop, and returns to the thunk's `ret N` with its result in EAX — exactly
-     *  the user-mode tail-call semantics. Returns false when there is no live guest
-     *  handler context (caller falls back to a nested callRing3Callback). */
-    redirectToCallback(addr: number, args: number[], targetEmu?: unknown): boolean {
+     *  The callback returns to a shim that traps back into finishInline, which runs
+     *  `after` on the result and resumes the guest at the API thunk's `ret N`. The
+     *  handler must return undefined after this returns true. False means there is
+     *  no live API call of the target process to attach to. */
+    redirectToCallback(addr: number, args: number[], targetEmu?: unknown, after?: (ret: number) => number | undefined): boolean {
         if (!addr || !this._handlerActive) return false;
-        const proc = (targetEmu ? this.procByEmu(targetEmu) : null) ?? this.current;
+        const proc = this.callingProc(targetEmu);
         if (!proc || proc !== this.current || proc.state === 'zombie') return false;
         const cpu = this.cpu;
-        // The dispatcher set EIP=userEIP (the thunk's `ret N`) and ESP=userESP for
-        // this live handler; capture them as the callback's continuation + stack.
-        const cont = cpu.instruction_pointer[0] >>> 0;
-        let sp = cpu.reg32[4] >>> 0;
+        const esp = cpu.reg32[4] >>> 0;
+        let calls = this._inlineCalls.get(proc);
+        if (!calls) this._inlineCalls.set(proc, calls = []);
+        calls.push({ cont: cpu.instruction_pointer[0] >>> 0, esp, after });
+        let sp = esp;
         const push = (v: number) => { sp = (sp - 4) >>> 0; this.currentAS.writeU32(sp, v >>> 0); };
         for (let i = args.length - 1; i >= 0; i--) push(args[i]);
-        push(cont);                            // callback RETs here → the thunk's `ret N` returns to the guest
+        push(INLINE_RETURN_VA);
         cpu.reg32[4] = sp | 0;
-        cpu.instruction_pointer[0] = addr | 0; // dispatcher's redirect path propagates EIP/ESP to the iret frame
+        cpu.instruction_pointer[0] = addr | 0; // the PORT_API redirect path propagates EIP/ESP to the iret frame
         return true;
+    }
+
+    /** Block the current API call like GetMessage does, and run `resume` in its place
+     *  once the thread is woken. False when nothing could ever wake it: inside a
+     *  synchronous callback with no other thread to run. The handler must return
+     *  undefined after this returns true. */
+    parkThen(resume: () => number | undefined): boolean {
+        const proc = this.current;
+        if (!proc || !this._handlerActive) return false;
+        if (proc.thread.wndProcDepth > 0 && !this.canBlock()) return false;
+        const cpu = this.cpu;
+        let calls = this._inlineCalls.get(proc);
+        if (!calls) this._inlineCalls.set(proc, calls = []);
+        calls.push({ cont: cpu.instruction_pointer[0] >>> 0, esp: cpu.reg32[4] >>> 0, after: resume });
+        cpu.instruction_pointer[0] = INLINE_RETURN_VA | 0;
+        this._parkRedirected = true;
+        this.requestPark();
+        return true;
+    }
+
+    /** API handler behind the inline-return shim */
+    private finishInline(): number | undefined {
+        const cpu = this.cpu;
+        const esp = cpu.reg32[4] >>> 0;
+        const calls = this._inlineCalls.get(this.current!) ?? [];
+        // Calls deeper than the returning one were abandoned by an exception unwind
+        while (calls.length > 0 && calls[calls.length - 1].esp < esp) calls.pop();
+        const call = calls.pop();
+        if (!call) { console.error('[kernel] inline return without a call'); this.exitCurrent(); return 0; }
+        let ret: number | undefined = cpu.reg32[0] | 0;
+        cpu.instruction_pointer[0] = call.cont | 0;
+        cpu.reg32[4] = call.esp | 0;
+        if (call.after) ret = call.after(ret);
+        // `after` may itself have redirected to a further callback
+        if (ret !== undefined) cpu.reg32[0] = ret | 0;
+        return undefined;
     }
 
     /** Synchronously invoke a ring3 stdcall callback (wndproc / dialog proc /
      *  timer proc) for process `targetEmu` and return its result. Owns the FULL
-     *  ring3 setup — the legacy callStdcall pushed args onto cpu ESP, which is
-     *  wrong here: the callback can be invoked while the process is PARKED in
+     *  ring3 setup: args cannot go onto the current ESP, as the callback can be invoked while the process is PARKED in
      *  ring0 at GetMessage (e.g. a UI menu click dispatching WM_COMMAND), where
      *  cpu.reg32[4] is the ring0 stack pointer, not a user stack. Running a
      *  wndproc on the ring0 stack faults (#PF kernel-range) the moment it pushes.
@@ -870,7 +1013,7 @@ export class KernelRuntime implements KernelMemHost {
      *  exactly where it was. */
     callRing3Callback(addr: number, args: number[], targetEmu?: unknown, maxIterations = 500_000): number {
         const cpu = this.cpu;
-        const proc = (targetEmu ? this.procByEmu(targetEmu) : null) ?? this.current;
+        const proc = this.callingProc(targetEmu);
         if (!proc || proc.state === 'zombie') return 0;
 
         // Determine a SAFE source for the ring3 user ESP. Only two states are safe:
@@ -938,6 +1081,8 @@ export class KernelRuntime implements KernelMemHost {
         cpu.reg32[4] = esp0 | 0;
         cpu.instruction_pointer[0] = LAUNCHER_VA | 0;
 
+        const terminatedInside = (): boolean => (proc.state as KProcState) === 'zombie';
+        proc.thread.wndProcDepth++;
         const targetDepth = this._cbDepth;
         this._cbDepth = targetDepth + 1;
         this._idle = false;
@@ -950,7 +1095,7 @@ export class KernelRuntime implements KernelMemHost {
         const startMs = nowMs();
         let iters = 0, timedOut = false;
         while (this._cbDepth > targetDepth && iters < maxIterations) {
-            if (this._stopRequested || proc.state === 'zombie') break; // wndproc exited the process
+            if (this._stopRequested || terminatedInside()) break; // wndproc exited the process
             this._inHlt[0] = 0;
             this._mainLoop();
             iters++;
@@ -964,6 +1109,7 @@ export class KernelRuntime implements KernelMemHost {
         }
         this._cbBusy = prevCbBusy;
         this._inHlt[0] = 0;
+        proc.thread.wndProcDepth--;
         if (this._cbDepth > targetDepth) {
             // The callback didn't return normally. Two cases:
             //  (a) the process was already terminated inside the callback (an
@@ -972,7 +1118,7 @@ export class KernelRuntime implements KernelMemHost {
             //  (b) a genuine runaway guest loop / app hang hit the iter or wall-clock
             //      cap; terminate the process so the tab can't freeze.
             this._cbDepth = targetDepth;
-            const terminated = proc.state === 'zombie' || this._stopRequested;
+            const terminated = terminatedInside() || this._stopRequested;
             if (!terminated) {
                 console.warn(`[kernel] callRing3Callback runaway (${timedOut ? `${CB_BUDGET_MS}ms wall-clock` : `${maxIterations} iters`}, eip=0x${(cpu.get_real_eip() >>> 0).toString(16)}) — terminating process`);
                 this.exitCurrent();
@@ -989,7 +1135,7 @@ export class KernelRuntime implements KernelMemHost {
         patchTssEsp0(this.emu, prevEsp0 || proc.ring0StackTop || INIT_ESP);
 
         // If the callback terminated the process, don't touch its (dead) state.
-        if (proc.state === 'zombie') { return ret; }
+        if (terminatedInside()) { return ret; }
 
         // Restore the live CPU registers captured at callback entry.
         cpu.instruction_pointer[0] = s.eip; cpu.reg32[4] = s.esp;
@@ -1008,6 +1154,7 @@ export class KernelRuntime implements KernelMemHost {
             // macrotask, never inline.
             this._idle = true;
             this.haltCpu();
+            if (proc.emu) this.syncThread(proc.emu);
             if (this.pickNext()) this.scheduleDrain();
         }
         return ret;
@@ -1037,6 +1184,18 @@ export class KernelRuntime implements KernelMemHost {
      *  acts on it via exitCurrent(), which decides whether to run another
      *  process or stop the whole machine. */
     requestStop(): void { this._stopRequested = true; }
+
+    /** Run one slice of guest code right now, independently of the run loop */
+    step(emu: { currentThread: Thread | null; waitingForMessage: boolean }): void {
+        if (this._cbBusy || this._handlerActive) return;
+        if (this.pendingLaunch?.state !== 'new' && this._idle) {
+            const next = this.pickNext();
+            if (!next) { this.syncThread(emu); emu.waitingForMessage = true; return; }
+            this.runProc(next, false);
+        }
+        this._mainLoop();
+        this.syncThread(emu);
+    }
 
     async run(): Promise<void> { await this.emu.run(); }
     async stop(): Promise<void> {

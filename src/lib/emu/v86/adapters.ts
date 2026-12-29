@@ -2,9 +2,9 @@
 // existing win32 handlers — which access state through emu.memory.* and
 // emu.cpu.* — can run unchanged under the v86 backend.
 
-import type { IMemory, ICpu } from '../backend';
+import type { IMemory } from '../backend';
 import type { Memory } from '../memory';
-import type { CPU } from '../x86/cpu';
+import type { X86Cpu } from '../backend';
 import { encodeMBCS, decodeMBCS } from '../memory';
 import type { V86Runtime } from './runtime';
 
@@ -227,7 +227,7 @@ export class V86Memory implements IMemory {
     }
 }
 
-export class V86Cpu implements ICpu {
+export class V86Cpu {
     // The Int32Array views from v86 use the same EAX..EDI ordering as our CPU.
     // We expose reg32 directly — handlers write/read through this view, and v86
     // sees the updates in the next instruction.
@@ -329,10 +329,10 @@ export class V86Cpu implements ICpu {
 // DOS A20 gate, etc); those internals are never touched in v86 PE mode.
 export function makeV86BackendOverrides(rt: V86Runtime): {
     memory: Memory;
-    cpu: CPU;
+    cpu: X86Cpu;
 } {
     return {
         memory: new V86Memory(rt) as unknown as Memory,
-        cpu: new V86Cpu(rt) as unknown as CPU,
+        cpu: new V86Cpu(rt) as unknown as X86Cpu,
     };
 }

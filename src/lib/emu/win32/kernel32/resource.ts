@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { emuFindResourceEntryForModule } from '../../emu-load';
 
-function findResourceForModule(emu: Emulator, hModule: number, typeId: number | string, nameId: number | string): { dataRva: number; dataSize: number; imageBase: number } | null {
+export function findResourceForModule(emu: Emulator, hModule: number, typeId: number | string, nameId: number | string): { dataRva: number; dataSize: number; imageBase: number } | null {
   // Check if hModule points to a loaded DLL
   if (hModule && hModule !== emu.pe.imageBase) {
     for (const [, mod] of emu.loadedModules) {
@@ -70,25 +70,19 @@ export function registerResource(emu: Emulator): void {
     return emu.handles.alloc('resource', { typeId, nameId, dataRva: result.dataRva, dataSize: result.dataSize, imageBase: result.imageBase });
   });
 
-  // LoadResource - returns the same handle (in Win32, this is essentially a no-op)
+  type ResourceEntry = { typeId: number; nameId: number | string; dataRva: number; dataSize: number; imageBase?: number };
+  const resourceAddress = (res: ResourceEntry) => ((res.imageBase || emu.pe.imageBase) + res.dataRva) >>> 0;
+
+  // LoadResource: its result is already the address of the data, which programs rely on
   kernel32.register('LoadResource', 2, () => {
     const hModule = emu.readArg(0);
     const hResInfo = emu.readArg(1);
     console.log(`[RES] LoadResource hModule=0x${hModule.toString(16)} hResInfo=0x${hResInfo.toString(16)}`);
-    return hResInfo; // Return the same handle
+    const res = emu.handles.get<ResourceEntry>(hResInfo);
+    return res ? resourceAddress(res) : 0;
   });
 
-  // LockResource - returns a pointer to the resource data in emulated memory
-  kernel32.register('LockResource', 1, () => {
-    const hResData = emu.readArg(0);
-    const res = emu.handles.get<{ typeId: number; nameId: number | string; dataRva: number; dataSize: number; imageBase?: number }>(hResData);
-    if (!res) return 0;
-    // The resource data is in memory at imageBase + dataRva
-    const base = res.imageBase || emu.pe.imageBase;
-    const addr = (base + res.dataRva) >>> 0;
-    console.log(`[RES] LockResource => 0x${addr.toString(16)} (type=${res.typeId} name=${res.nameId})`);
-    return addr;
-  });
+  kernel32.register('LockResource', 1, () => emu.readArg(0));
 
   // SizeofResource
   kernel32.register('SizeofResource', 2, () => {

@@ -2,7 +2,7 @@ import type { Emulator } from '../../emulator';
 
 import type { WinMsg } from '../../emulator';
 import type { WindowInfo } from './types';
-import { WS_CAPTION, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME, WM_GETMINMAXINFO } from '../types';
+import { WS_CAPTION, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME, WS_CHILD, WM_GETMINMAXINFO } from '../types';
 
 // Helper: write a WinMsg into a MSG struct at pMsg, filling pt from lParam for mouse messages
 export function writeMsgStruct(emu: Emulator, pMsg: number, msg: WinMsg): void {
@@ -15,29 +15,13 @@ export function writeMsgStruct(emu: Emulator, pMsg: number, msg: WinMsg): void {
   if (msg.message >= 0x200 && msg.message <= 0x20d) {
     const clientX = (msg.lParam & 0xFFFF) << 16 >> 16;   // sign-extend
     const clientY = (msg.lParam >>> 16) << 16 >> 16;
-    const origin = clientToScreen(emu, msg.hwnd);
+    const origin = clientOrigin(emu, msg.hwnd ? emu.handles.get<WindowInfo>(msg.hwnd) : null);
     emu.memory.writeU32(pMsg + 20, ((origin.x + clientX) | 0) >>> 0);  // pt.x (screen)
     emu.memory.writeU32(pMsg + 24, ((origin.y + clientY) | 0) >>> 0);  // pt.y (screen)
   } else {
     emu.memory.writeU32(pMsg + 20, 0);
     emu.memory.writeU32(pMsg + 24, 0);
   }
-}
-
-// Compute the screen-coordinate origin of a window's client area
-function clientToScreen(emu: Emulator, hwnd: number): { x: number; y: number } {
-  const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
-  if (!wnd) return { x: 0, y: 0 };
-  const WS_CHILD = 0x40000000;
-  if (wnd.style & WS_CHILD) {
-    const parentOrigin = clientToScreen(emu, wnd.parent || 0);
-    return { x: parentOrigin.x + wnd.x, y: parentOrigin.y + wnd.y };
-  }
-  // Top-level: account for border and caption
-  const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-  const bw = (wnd.width - cw) / 2;
-  const topH = wnd.height - ch - bw;
-  return { x: wnd.x + bw, y: wnd.y + topH };
 }
 
 // Compute client area from total window dimensions
@@ -94,4 +78,22 @@ export function getClientSize(style: number, hasMenu: boolean, totalW: number, t
     cw: Math.max(1, totalW - 2 * bw),
     ch: Math.max(1, totalH - 2 * bw - captionH - menuH),
   };
+}
+
+/** Select a combo box item (-1 or undefined = none); the edit or static part shows its text */
+export function selectComboItem(wnd: WindowInfo, index: number | undefined): void {
+  wnd.cbSelectedIndex = index;
+  wnd.title = wnd.cbItems?.[index ?? -1] ?? '';
+}
+
+/** Position of a window's client area on the screen */
+export function clientOrigin(emu: Emulator, wnd: WindowInfo | null | undefined): { x: number; y: number } {
+  if (!wnd) return { x: 0, y: 0 }; // desktop
+  if (wnd.style & WS_CHILD) {
+    const parent = clientOrigin(emu, wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null);
+    return { x: parent.x + wnd.x, y: parent.y + wnd.y };
+  }
+  const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
+  const border = (wnd.width - cw) / 2;
+  return { x: wnd.x + border, y: wnd.y + wnd.height - ch - border };
 }

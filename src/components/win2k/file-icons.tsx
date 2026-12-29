@@ -152,7 +152,7 @@ export interface FileIconOptions {
 /** Return the appropriate 32px icon for a file (desktop, folder windows). */
 export function fileIcon32(name: string, opts: FileIconOptions = {}): preact.JSX.Element {
   if (opts.isFolder) return FOLDER_ICON_32;
-  if (opts.iconUrl) return <img src={opts.iconUrl} width={32} height={32} draggable={false} style={{ imageRendering: 'pixelated' }} />;
+  if (opts.iconUrl) return <img src={opts.iconUrl} draggable={false} style={{ width: '32px', height: '32px', objectFit: 'contain', imageRendering: 'pixelated' }} />;
   if (isExeByExtension(name)) return EXE_ICON_32;
   if (isHlpFile(name)) return HLP_ICON_32;
   if (isTextFile(name)) return TEXT_ICON_32;
@@ -162,7 +162,7 @@ export function fileIcon32(name: string, opts: FileIconOptions = {}): preact.JSX
 /** Return the appropriate 16px icon for a file (file dialog, list views). */
 export function fileIcon16(name: string, opts: FileIconOptions = {}): preact.JSX.Element {
   if (opts.isFolder) return FOLDER_ICON_16;
-  if (opts.iconUrl) return <img src={opts.iconUrl} width={16} height={16} draggable={false} style={{ imageRendering: 'pixelated' }} />;
+  if (opts.iconUrl) return <img src={opts.iconUrl} draggable={false} style={{ width: '16px', height: '16px', objectFit: 'contain', imageRendering: 'pixelated' }} />;
   if (isExeByExtension(name)) return EXE_ICON_16;
   if (isHlpFile(name)) return HLP_ICON_16;
   if (isTextFile(name)) return TEXT_ICON_16;

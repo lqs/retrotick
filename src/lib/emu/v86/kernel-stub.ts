@@ -14,14 +14,15 @@
 import {
     PHYS_KERNEL_IMAGE, PHYS_BOOT_PD,
     KOFF_GDT, KOFF_GDT_PTR, KOFF_IDT_PTR, KOFF_HIGH_INIT, KOFF_API_ENTRY,
-    KOFF_PF_ENTRY, KOFF_EXC_ENTRY, KOFF_CBRET, KOFF_HALT, KOFF_LAUNCHER,
+    KOFF_PF_ENTRY, KOFF_EXC_STUBS, KOFF_CBRET, KOFF_HALT, KOFF_LAUNCHER, KOFF_PREEMPT,
     KOFF_IDT, KOFF_TSS, KERNEL_IMAGE_SIZE,
     GDT_VA, GDT_PTR_VA, IDT_VA, IDT_PTR_VA, HIGH_INIT_VA, LAUNCHER_VA,
     API_ENTRY_VA, KERNEL_STACK_REGION,
     SEL_KCODE, SEL_KDATA, SEL_UCODE, SEL_UDATA, SEL_TSS, SEL_FS, GDT_FS_INDEX,
-    VEC_PF, VEC_API, VEC_CBRET,
-    PORT_API, PORT_PF, PORT_EXC, PORT_CBRET, PORT_BOOT,
+    VEC_PF, VEC_API, VEC_CBRET, VEC_IRQ_BASE, IRQ_PREEMPT, PORT_PREEMPT,
+    PORT_API, PORT_PF, PORT_CBRET, PORT_BOOT,
 } from './kconst';
+import { buildExceptionStubs, EXCEPTION_COUNT, EXCEPTION_STUB_SIZE, USER_EXCEPTIONS } from './faults';
 import type { V86Instance } from './types';
 
 const BOOT_GDT_PTR_PHYS = 0x00000800;  // boot GDT pointer (physical base, real mode)
@@ -61,7 +62,7 @@ function ptr6(base: number, limit: number): Uint8Array {
 }
 
 // ---------------------------------------------------------------------------
-// IDT: all 0..31 → generic stub; #PF → pf_entry; API/CBRET → DPL3 gates.
+// IDT: 0..31 → their exception stubs; #PF → pf_entry; API/CBRET → DPL3 gates.
 // ---------------------------------------------------------------------------
 function buildIDT(): Uint8Array {
     const idt = new Uint8Array(256 * 8);
@@ -72,9 +73,11 @@ function buildIDT(): Uint8Array {
         idt[b+4] = 0; idt[b+5] = access;
         idt[b+6] = (offVA >>> 16) & 0xFF; idt[b+7] = (offVA >>> 24) & 0xFF;
     };
-    const EXC_VA = KVOFF(KOFF_EXC_ENTRY);
-    for (let v = 0; v < 32; v++) gate(v, EXC_VA, 0x8E);          // DPL0 catch-all (v86 panics on empty gates)
+    for (let v = 0; v < EXCEPTION_COUNT; v++) {
+        gate(v, KVOFF(KOFF_EXC_STUBS + v * EXCEPTION_STUB_SIZE), USER_EXCEPTIONS.has(v) ? 0xEE : 0x8E);
+    }
     gate(VEC_PF, KVOFF(KOFF_PF_ENTRY), 0x8E);                   // #PF, DPL0
+    gate(VEC_IRQ_BASE + IRQ_PREEMPT, KVOFF(KOFF_PREEMPT), 0x8E);
     gate(VEC_API, API_ENTRY_VA, 0xEE);                          // API dispatch, DPL3
     gate(VEC_CBRET, KVOFF(KOFF_CBRET), 0xEE);                   // callback-return, DPL3
     return idt;
@@ -105,13 +108,13 @@ export function patchTssEsp0(emu: V86Instance, esp0: number): void {
 const API_ENTRY = new Uint8Array([0x60, 0xE6, PORT_API, 0x61, 0xCF]);
 // #PF: pushal; OUT (JS maps page / sets up AV); popal; add esp,4 (drop errcode); iret.
 const PF_ENTRY  = new Uint8Array([0x60, 0xE6, PORT_PF, 0x61, 0x83, 0xC4, 0x04, 0xCF]);
-// Generic exception catch-all: pushal; OUT; cli; hlt; jmp $-1 (M3 replaces with real handlers).
-const EXC_ENTRY = new Uint8Array([0x60, 0xE6, PORT_EXC, 0xFA, 0xF4, 0xEB, 0xFD]);
 // Callback-return entry (ring0; reached via int 0x2F from the ring3 shim when a
 // synchronously-invoked wndproc returns). EAX still holds the wndproc result;
 // OUT lets JS capture it + drop a nesting level, then HLT bleeds main_loop out.
 // No pushal — we never resume this stub, and EAX must stay intact for the OUT.
 const CBRET     = new Uint8Array([0xE6, PORT_CBRET, 0xFA, 0xF4, 0xEB, 0xFD]);
+// Thread switch: pushal; OUT (JS may switch to another thread); popal; iret.
+const PREEMPT   = new Uint8Array([0x60, 0xE6, PORT_PREEMPT, 0x61, 0xCF]);
 // Park block: cli; hlt; jmp $-1.
 const HALT      = new Uint8Array([0xFA, 0xF4, 0xEB, 0xFD]);
 
@@ -159,8 +162,9 @@ export function installKernelImage(emu: V86Instance): void {
     img.set(buildHighInit(), KOFF_HIGH_INIT);
     img.set(API_ENTRY, KOFF_API_ENTRY);
     img.set(PF_ENTRY, KOFF_PF_ENTRY);
-    img.set(EXC_ENTRY, KOFF_EXC_ENTRY);
+    img.set(buildExceptionStubs(), KOFF_EXC_STUBS);
     img.set(CBRET, KOFF_CBRET);
+    img.set(PREEMPT, KOFF_PREEMPT);
     img.set(HALT, KOFF_HALT);
     img.set(LAUNCHER, KOFF_LAUNCHER);
     img.set(buildIDT(), KOFF_IDT);

@@ -1,7 +1,25 @@
 import type { Emulator } from '../../emulator';
+import { encodeMBCS } from '../../memory';
+import { findResourceForModule } from '../kernel32/resource';
 import type { AccelEntry } from '../../../pe/types';
 import { rvaToFileOffset } from '../../../pe/read';
-import { WM_KEYDOWN, WM_SYSKEYDOWN, WM_COMMAND, WM_SYSCOMMAND } from '../types';
+import { WM_KEYDOWN, WM_SYSKEYDOWN, WM_CHAR, WM_SYSCHAR, WM_COMMAND, WM_SYSCOMMAND } from '../types';
+
+const RT_STRING = 6;
+const STRINGS_PER_BLOCK = 16;
+
+/** String `id` of a module: the program itself unless `instance` is one of its DLLs */
+function loadString(emu: Emulator, instance: number, id: number): string {
+  id &= 0xFFFF;
+  if (![...emu.loadedModules.values()].some(m => m.base === instance)) return emu.loadStringResource(id) ?? '';
+  const block = findResourceForModule(emu, instance, RT_STRING, Math.floor(id / STRINGS_PER_BLOCK) + 1);
+  if (!block) return '';
+  let address = block.imageBase + block.dataRva;
+  for (let skip = id % STRINGS_PER_BLOCK; skip > 0; skip--) address += 2 + emu.memory.readU16(address) * 2;
+  let text = '';
+  for (let i = 1, length = emu.memory.readU16(address); i <= length; i++) text += String.fromCharCode(emu.memory.readU16(address + i * 2));
+  return text;
+}
 
 export function registerResource(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -220,31 +238,23 @@ export function registerResource(emu: Emulator): void {
     return loadCursorImpl(hInstance, namePtr);
   });
 
-  user32.register('LoadStringA', 4, () => {
-    const _hInstance = emu.readArg(0);
-    const id = emu.readArg(1);
-    const bufPtr = emu.readArg(2);
-    const bufSize = emu.readArg(3);
-
-    const str = emu.loadStringResource(id);
-    if (!str || bufSize === 0) return 0;
-
-    const maxChars = Math.min(str.length, bufSize - 1);
-    for (let i = 0; i < maxChars; i++) {
-      emu.memory.writeU8(bufPtr + i, str.charCodeAt(i) & 0xFF);
-    }
-    emu.memory.writeU8(bufPtr + maxChars, 0);
-    return maxChars;
+  user32.register('LoadStringA', 4, () => { // (instance, id, buffer, size)
+    const text = loadString(emu, emu.readArg(0), emu.readArg(1));
+    const buffer = emu.readArg(2), size = emu.readArg(3);
+    if (!text || size === 0) return 0;
+    const bytes = encodeMBCS(text).subarray(0, size - 1);
+    emu.memory.copyFrom(buffer, bytes);
+    emu.memory.writeU8(buffer + bytes.length, 0);
+    return bytes.length;
   });
 
   // LoadStringW - writes wide chars to buffer
   user32.register('LoadStringW', 4, () => {
-    const _hInstance = emu.readArg(0);
     const id = emu.readArg(1);
     const bufPtr = emu.readArg(2);
     const bufSize = emu.readArg(3);
 
-    const str = emu.loadStringResource(id);
+    const str = loadString(emu, emu.readArg(0), id);
     if (!str || bufSize === 0) return 0;
 
     const maxChars = Math.min(str.length, bufSize - 1);
@@ -260,6 +270,8 @@ export function registerResource(emu: Emulator): void {
   const FSHIFT = 0x04;
   const FCONTROL = 0x08;
   const FALT = 0x10;
+/** Lowest identifier of the window menu commands (SC_SIZE) */
+const SC_FIRST = 0xF000;
 
   function loadAccelTable(hInstance: number, resourceId: number | string): number {
     // Find the accelerator resource
@@ -314,13 +326,14 @@ export function registerResource(emu: Emulator): void {
     const msgType = emu.memory.readU32(pMsg + 4);
     const vKey = emu.memory.readU32(pMsg + 8);
 
-    // TranslateAccelerator only processes key-down messages
-    if (msgType !== WM_KEYDOWN && msgType !== WM_SYSKEYDOWN) return 0;
+    const isKey = msgType === WM_KEYDOWN || msgType === WM_SYSKEYDOWN;
+    const isChar = msgType === WM_CHAR || msgType === WM_SYSCHAR;
+    if (!isKey && !isChar) return 0;
 
     for (const accel of accelData.entries) {
       if (accel.fVirt & FVIRTKEY) {
         // Virtual key match
-        if (vKey !== accel.key) continue;
+        if (!isKey || vKey !== accel.key) continue;
 
         // Check modifier state
         const shiftDown = emu.keyStates.has(0x10);
@@ -331,12 +344,13 @@ export function registerResource(emu: Emulator): void {
         if (!!(accel.fVirt & FCONTROL) !== ctrlDown) continue;
         if (!!(accel.fVirt & FALT) !== altDown) continue;
       } else {
-        // ASCII character match — only match WM_KEYDOWN with the character value
-        if (vKey !== accel.key) continue;
+        // Character match; only the Alt state counts, the others are part of the character
+        if (!isChar || vKey !== accel.key) continue;
+        if (!!(accel.fVirt & FALT) !== (msgType === WM_SYSCHAR)) continue;
       }
 
-      // Match found — send WM_COMMAND (or WM_SYSCOMMAND for Alt accelerators)
-      const msg = (accel.fVirt & FALT) ? WM_SYSCOMMAND : WM_COMMAND;
+      // Commands of the window menu go out as WM_SYSCOMMAND
+      const msg = accel.cmd >= SC_FIRST ? WM_SYSCOMMAND : WM_COMMAND;
       // wParam: HIWORD=1 (accelerator), LOWORD=cmd
       const wParam = (1 << 16) | accel.cmd;
       emu.postMessage(hWnd, msg, wParam, 0);

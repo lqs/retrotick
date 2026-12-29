@@ -1,0 +1,71 @@
+export const DD_OK = 0;
+const DDERR = (code: number): number => (0x88760000 | code) >>> 0;
+export const DDERR_GENERIC = 0x80004005;
+export const DDERR_UNSUPPORTED = 0x80004001;
+export const DDERR_INVALIDPARAMS = 0x80070057;
+export const E_NOINTERFACE = 0x80004002;
+export const DDERR_CANNOTDETACHSURFACE = DDERR(20);
+export const DDERR_INVALIDCAPS = DDERR(100);
+export const DDERR_INVALIDMODE = DDERR(120);
+export const DDERR_INVALIDPIXELFORMAT = DDERR(145);
+export const DDERR_INVALIDRECT = DDERR(150);
+export const DDERR_NOCLIPLIST = DDERR(205);
+export const DDERR_NOCOLORKEY = DDERR(215);
+export const DDERR_NOEXCLUSIVEMODE = DDERR(225);
+export const DDERR_NOTFOUND = DDERR(255);
+export const DDERR_NOOVERLAYHW = DDERR(260);
+export const DDERR_NORASTEROPHW = DDERR(280);
+export const DDERR_SURFACENOTATTACHED = DDERR(460);
+export const DDERR_WASSTILLDRAWING = DDERR(540);
+export const DDERR_PRIMARYSURFACEALREADYEXISTS = DDERR(564);
+export const DDERR_NOCLIPPERATTACHED = DDERR(568);
+export const DDERR_NOPALETTEATTACHED = DDERR(572);
+export const DDERR_NOTFLIPPABLE = DDERR(582);
+export const DDERR_NOTLOCKED = DDERR(584);
+export const DDERR_NODC = DDERR(586);
+export const DDERR_DCALREADYCREATED = DDERR(620);
+
+export const DDSCAPS_BACKBUFFER = 0x00000004;
+export const DDSCAPS_COMPLEX = 0x00000008;
+export const DDSCAPS_FLIP = 0x00000010;
+export const DDSCAPS_FRONTBUFFER = 0x00000020;
+export const DDSCAPS_OFFSCREENPLAIN = 0x00000040;
+export const DDSCAPS_PALETTE = 0x00000100;
+export const DDSCAPS_PRIMARYSURFACE = 0x00000200;
+export const DDSCAPS_SYSTEMMEMORY = 0x00000800;
+export const DDSCAPS_TEXTURE = 0x00001000;
+export const DDSCAPS_VIDEOMEMORY = 0x00004000;
+export const DDSCAPS_VISIBLE = 0x00008000;
+export const DDSCAPS_LOCALVIDMEM = 0x10000000;
+
+export const DDSD_CAPS = 0x00000001;
+export const DDSD_HEIGHT = 0x00000002;
+export const DDSD_WIDTH = 0x00000004;
+export const DDSD_PITCH = 0x00000008;
+export const DDSD_BACKBUFFERCOUNT = 0x00000020;
+export const DDSD_LPSURFACE = 0x00000800;
+export const DDSD_PIXELFORMAT = 0x00001000;
+export const DDSD_CKDESTBLT = 0x00004000;
+export const DDSD_CKSRCBLT = 0x00010000;
+export const DDSD_REFRESHRATE = 0x00040000;
+
+export const DDPF_PALETTEINDEXED8 = 0x00000020;
+export const DDPF_RGB = 0x00000040;
+
+export const DDSCL_FULLSCREEN = 0x00000001;
+export const DDSCL_NORMAL = 0x00000008;
+export const DDSCL_EXCLUSIVE = 0x00000010;
+
+export const REFRESH_RATE = 60;
+export const VIDEO_MEMORY = 64 * 1024 * 1024;
+
+/** First DWORD of an interface id → version of the interface */
+export const DDRAW_VERSIONS: Record<number, number> = {
+  0x6C14DB80: 1, 0xB3A6F3E0: 2, 0x9C59509A: 4, 0x15E65EC0: 7,
+};
+export const SURFACE_VERSIONS: Record<number, number> = {
+  0x6C14DB81: 1, 0x57805885: 2, 0xDA044E00: 3, 0x0B2B8630: 4, 0x06675A80: 7,
+};
+export const IID_IUNKNOWN = 0;
+/** From this version on descriptions are DDSURFACEDESC2 and capabilities DDSCAPS2 */
+export const EXTENDED_DESC_VERSION = 4;

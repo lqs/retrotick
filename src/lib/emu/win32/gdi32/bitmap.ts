@@ -1,7 +1,8 @@
 import type { Emulator } from '../../emulator';
+import { toCanvasPoint } from './dc-state';
 import type { BitmapInfo } from './types';
 import {
-  SRCCOPY, NOTSRCCOPY, SRCPAINT, SRCAND, SRCINVERT, BLACKNESS, WHITENESS,
+  SRCCOPY, NOTSRCCOPY, SRCPAINT, SRCAND, SRCINVERT, BLACKNESS, WHITENESS, DSTINVERT,
   DSNA, PSDPXAX,
   SIZEOF_BITMAP,
 } from '../types';
@@ -12,6 +13,7 @@ import { decodeDib } from '../../../pe/decode-dib';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
 import { resolvePaletteColors } from './palette';
 import { emuCompleteThunk } from '../../emu-exec';
+import { drawWithRop2, rectBounds, rop3ToRop2, R2_COPYPEN, R2_NOT } from '../../gdi-rop2';
 
 export function registerBitmap(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -441,6 +443,7 @@ export function registerBitmap(emu: Emulator): void {
     syncDibToCanvas(emu, srcDC);
     syncDibToCanvas(emu, dstDC);
 
+    const src = toCanvasPoint(srcDC, xSrc, ySrc);
     const srcBmp = emu.handles.get<BitmapInfo>(srcDC.selectedBitmap);
     const dstBmp = emu.handles.get<BitmapInfo>(dstDC.selectedBitmap);
     const srcMono = !!srcBmp?.monochrome;
@@ -448,7 +451,7 @@ export function registerBitmap(emu: Emulator): void {
 
     // Helper: get source pixels, applying mono↔color conversion as needed
     const getConvertedSrcData = (): ImageData => {
-      const raw = srcDC.ctx.getImageData(xSrc, ySrc, width, height);
+      const raw = srcDC.ctx.getImageData(src.x, src.y, width, height);
       const px = raw.data;
       if (srcMono && !dstMono) {
         // Mono→color: 0(black)→textColor, 1(white)→bkColor of dest DC
@@ -496,7 +499,7 @@ export function registerBitmap(emu: Emulator): void {
       if (srcMono || dstMono) {
         putResult(getConvertedSrcData());
       } else {
-        dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, width, height, xDst, yDst, width, height);
+        dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, width, height, xDst, yDst, width, height);
       }
     } else if (rop === NOTSRCCOPY) {
       const srcData = getConvertedSrcData();
@@ -564,7 +567,7 @@ export function registerBitmap(emu: Emulator): void {
     } else {
       // Default: SRCCOPY
       console.warn(`[GDI] BitBlt: unimplemented ROP 0x${(rop >>> 0).toString(16)} — falling back to SRCCOPY`);
-      dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, width, height, xDst, yDst, width, height);
+      dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, width, height, xDst, yDst, width, height);
     }
 
     emu.syncDCToCanvas(hdcDest);
@@ -769,7 +772,8 @@ export function registerBitmap(emu: Emulator): void {
     if (!dstDC || !srcDC) return 0;
 
     syncDibToCanvas(emu, srcDC);
-    dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, wSrc, hSrc, xDst, yDst, wDst, hDst);
+    const src = toCanvasPoint(srcDC, xSrc, ySrc);
+    dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, wSrc, hSrc, xDst, yDst, wDst, hDst);
     emu.syncDCToCanvas(hdcDest);
     return 1;
   });
@@ -781,8 +785,8 @@ export function registerBitmap(emu: Emulator): void {
     const hdc = emu.readArg(0);
     const x = emu.readArg(1) | 0;
     const y = emu.readArg(2) | 0;
-    const w = emu.readArg(3);
-    const h = emu.readArg(4);
+    const w = emu.readArg(3) | 0;
+    const h = emu.readArg(4) | 0;
     const rop = emu.readArg(5);
 
     const dc = emu.getDC(hdc);
@@ -794,12 +798,15 @@ export function registerBitmap(emu: Emulator): void {
     } else if (rop === WHITENESS) {
       dc.ctx.fillStyle = '#fff';
       dc.ctx.fillRect(x, y, w, h);
+    } else if (rop === DSTINVERT) {
+      drawWithRop2(dc, R2_NOT, () => dc.ctx.fillRect(x, y, w, h), rectBounds(x, y, w, h));
     } else {
-      // PATCOPY: fill with brush
       const brush = emu.getBrush(dc.selectedBrush);
       if (brush && !brush.isNull) {
-        dc.ctx.fillStyle = colorToCSS(brush.color);
-        dc.ctx.fillRect(x, y, w, h);
+        drawWithRop2(dc, rop3ToRop2(rop) || R2_COPYPEN, () => {
+          dc.ctx.fillStyle = colorToCSS(brush.color);
+          dc.ctx.fillRect(x, y, w, h);
+        }, rectBounds(x, y, w, h));
       }
     }
 

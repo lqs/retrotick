@@ -1,13 +1,29 @@
+import { translateMessage } from '../../win32/user32/translate-message';
 import type { Emulator, Win16Module, DialogControlInfo } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import type { NEResourceEntry } from '../../ne-loader';
 import { getNonClientMetrics } from '../../win32/user32/_helpers';
+import { WS_VISIBLE } from '../../win32/types';
 import type { Win16UserHelpers } from './index';
-import { emuCompleteThunk16 } from '../../emu-exec';
+import { emuCompleteThunk16 } from '../../emu-exec16';
 
 // Win16 USER module — Dialogs & controls
 
 export function registerWin16UserDialog(emu: Emulator, user: Win16Module, h: Win16UserHelpers): void {
+  const getDlgItem = (hDlg: number, id: number): WindowInfo | null => {
+    const hChild = emu.handles.get<WindowInfo>(hDlg)?.children?.get(id);
+    return hChild ? emu.handles.get<WindowInfo>(hChild) ?? null : null;
+  };
+  const getText = (wnd: WindowInfo | null): string => wnd?.domInput?.value ?? wnd?.title ?? '';
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Ordinal 93: GetDlgItemText(hDlg, nIDDlgItem, lpString, nMaxCount) — 10 bytes (2+2+4+2)
+  // ───────────────────────────────────────────────────────────────────────────
+  user.register('GetDlgItemText', 10, () => {
+    const [hDlg, nID, lpString, nMaxCount] = emu.readPascalArgs16([2, 2, 4, 2]);
+    return emu.writeString16(emu.resolveFarPtr(lpString), getText(getDlgItem(hDlg, nID)), nMaxCount);
+  }, 93);
+
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 87: DialogBox(hInst, lpTemplate_ptr, hWndParent, dlgProc_segptr) — 12 bytes
   // ───────────────────────────────────────────────────────────────────────────
@@ -78,25 +94,34 @@ export function registerWin16UserDialog(emu: Emulator, user: Win16Module, h: Win
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 94: SetDlgItemInt(hDlg, nID, wValue, bSigned) — 8 bytes (2+2+2+2)
   // ───────────────────────────────────────────────────────────────────────────
-  user.register('SetDlgItemInt', 8, () => 1, 94);
+  user.register('SetDlgItemInt', 8, () => {
+    const [hDlg, nID, wValue, bSigned] = emu.readPascalArgs16([2, 2, 2, 2]);
+    const child = getDlgItem(hDlg, nID);
+    if (!child) return 0;
+    child.title = String(bSigned ? (wValue << 16) >> 16 : wValue);
+    if (child.domInput) child.domInput.value = child.title;
+    emu.notifyControlOverlays();
+    return 1;
+  }, 94);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 95: GetDlgItemInt(hDlg, nIDDlgItem, lpTranslated, bSigned) — 10 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('GetDlgItemInt', 10, () => {
     const [hDlg, nID, lpTranslated, bSigned] = emu.readPascalArgs16([2, 2, 4, 2]);
-    if (lpTranslated) emu.memory.writeU16(lpTranslated, 0); // FALSE = translation failed
-    return 0;
+    // Leading blanks and an optional sign, then digits up to the first other character
+    const match = /^\s*([+-]?\d+)/.exec(getText(getDlgItem(hDlg, nID)));
+    const value = match ? parseInt(match[1], 10) : NaN;
+    const ok = bSigned ? value >= -32768 && value <= 32767 : value >= 0 && value <= 65535;
+    if (lpTranslated) emu.memory.writeU16(emu.resolveFarPtr(lpTranslated), ok ? 1 : 0);
+    return ok ? value & 0xFFFF : 0;
   }, 95);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 96: CheckRadioButton(hDlg, nFirst, nLast, nCheck) — 8 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('CheckRadioButton', 8, () => {
-    const hDlg = emu.readArg16(0);
-    const nFirst = emu.readArg16(2);
-    const nLast = emu.readArg16(4);
-    const nCheck = emu.readArg16(6);
+    const [hDlg, nFirst, nLast, nCheck] = emu.readPascalArgs16([2, 2, 2, 2]);
     const wnd = emu.handles.get<WindowInfo>(hDlg);
     if (wnd?.children) {
       for (const [ctrlId, childHwnd] of wnd.children) {
@@ -113,9 +138,7 @@ export function registerWin16UserDialog(emu: Emulator, user: Win16Module, h: Win
   // Ordinal 97: CheckDlgButton(hDlg, nID, uCheck) — 6 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('CheckDlgButton', 6, () => {
-    const hDlg = emu.readArg16(0);
-    const nID = emu.readArg16(2);
-    const uCheck = emu.readArg16(4);
+    const [hDlg, nID, uCheck] = emu.readPascalArgs16([2, 2, 2]);
     const wnd = emu.handles.get<WindowInfo>(hDlg);
     if (wnd?.children) {
       for (const [ctrlId, childHwnd] of wnd.children) {
@@ -132,8 +155,7 @@ export function registerWin16UserDialog(emu: Emulator, user: Win16Module, h: Win
   // Ordinal 98: IsDlgButtonChecked(hDlg, nID) — 4 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('IsDlgButtonChecked', 4, () => {
-    const hDlg = emu.readArg16(0);
-    const nID = emu.readArg16(2);
+    const [hDlg, nID] = emu.readPascalArgs16([2, 2]);
     const wnd = emu.handles.get<WindowInfo>(hDlg);
     if (wnd?.children) {
       for (const [ctrlId, childHwnd] of wnd.children) {
@@ -169,6 +191,11 @@ export function registerWin16UserDialog(emu: Emulator, user: Win16Module, h: Win
   // Ordinal 239: DialogBoxParam(hInst, lpTemplate, hWndParent, dlgProc, dwInitParam) — 16 bytes (2+4+2+4+4)
   // ───────────────────────────────────────────────────────────────────────────
   user.register('DialogBoxParam', 16, () => 0, 239);
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Ordinal 241: CreateDialogParam(hInst, lpTemplate, hWndParent, dlgProc, dwInitParam) — 16 bytes (2+4+2+4+4)
+  // ───────────────────────────────────────────────────────────────────────────
+  user.register('CreateDialogParam', 16, () => 0, 241);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 454: AdjustWindowRectEx(lpRect_ptr, dwStyle_long, bMenu, dwExStyle_long) — 14 bytes (4+4+2+4)
@@ -386,7 +413,7 @@ function showWin16Dialog(emu: Emulator, lpTemplate: number, hWndParent: number, 
       parent: hwnd,
       wndProc: 0,
       controlId: ctrl.id,
-      visible: true,
+      visible: (ctrl.style & WS_VISIBLE) !== 0,
       extraBytes: new Uint8Array(0),
       children: new Map(),
       hImage,
@@ -483,6 +510,7 @@ function showWin16Dialog(emu: Emulator, lpTemplate: number, hWndParent: number, 
 
     while (emu.messageQueue.length > 0) {
       const msg = emu.messageQueue.shift()!;
+      translateMessage(emu, msg.hwnd, msg.message, msg.wParam, msg.lParam);
       emu.callWndProc16(dlgWnd.wndProc, msg.hwnd, msg.message, msg.wParam, msg.lParam);
       emu.cpu.eip = eipSave;
       emu.cpu.reg[4] = espSave;

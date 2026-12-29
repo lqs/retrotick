@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useCallback } from 'preact/hooks';
 import type { Emulator, ControlOverlay } from '../lib/emu/emulator';
+import { selectComboItem } from '../lib/emu/win32/user32/_helpers';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import type { TreeViewItem, ListViewItem, ListViewColumn } from '../lib/emu/win32/user32/types';
 import { WM_COMMAND, WS_BORDER, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
@@ -153,8 +154,10 @@ export function renderControlOverlay(
     // postMessage would sit in the queue until the pump picks it up, but synchronous dispatch
     // ensures immediate visual feedback (e.g. selection highlight on owner-draw buttons).
     const ds = emu.dialogState;
-    if (ds && !ds.ended) {
-      const WM_COMMAND = 0x0111;
+    if (ds && !ds.ended && ds.wake) {
+      emu.waitingForMessage = savedWaiting;
+      emu.postMessage(ds.hwnd, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
+    } else if (ds && !ds.ended) {
       const dlgWnd = emu.handles.get<WindowInfo>(ds.hwnd);
       const wndProc = dlgWnd?.wndProc || ds.dlgProc;
       if (wndProc) {
@@ -192,7 +195,7 @@ export function renderControlOverlay(
   if (effectiveClass(ctrl) === 'BUTTON') {
     const bsType = ctrl.style & 0xF;
 
-    // Ownerdraw — Button overlay for clicks + companion canvas on top for custom drawing
+    // Ownerdraw — a canvas that shows what the app draws, and nothing of our own
     if (bsType === 0xB) {
       // Repaint the owner-drawn button so the app redraws it with the new
       // ODS_SELECTED state. Modal dialogs use the dialog pump's
@@ -235,7 +238,6 @@ export function renderControlOverlay(
       return (
         <div key={ctrl.childHwnd} style={{ ...posStyle, cursor: 'var(--win2k-cursor)', pointerEvents: isDisabled ? 'none' : 'auto' }}
           onPointerDown={onOwnerDrawMouseDown} onPointerUp={onOwnerDrawMouseUp}>
-          <Button fontCSS={ctrlFont(ctrl)} disabled={isDisabled}>{formatMnemonic(ctrl.title)}</Button>
           <canvas
             ref={useCallback((el: HTMLCanvasElement | null) => {
               const emu = emuRef.current;
@@ -263,7 +265,6 @@ export function renderControlOverlay(
               width: `${ctrl.width}px`, height: `${ctrl.height}px`,
               pointerEvents: 'none',
               imageRendering: 'pixelated',
-              ...(isDisabled ? { filter: 'grayscale(100%) opacity(0.5)' } : {}),
             }}
           />
         </div>
@@ -583,7 +584,7 @@ export function renderControlOverlay(
       if (!wnd) return;
 
       // Update selection
-      wnd.cbSelectedIndex = idx;
+      selectComboItem(wnd, idx);
 
       // Notifications with new selection
       const CBN_SELCHANGE = 1;
@@ -608,6 +609,17 @@ export function renderControlOverlay(
       emu.waitingForMessage = savedWaiting;
     };
 
+    const CBS_DROPDOWNLIST = 0x0003;
+    const onEditChange = (text: string) => {
+      const wnd = emuRef.current?.handles.get<WindowInfo>(ctrl.childHwnd);
+      if (!wnd) return;
+      wnd.title = text;
+      wnd.cbSelectedIndex = -1;
+      const CBN_EDITCHANGE = 5, CBN_EDITUPDATE = 6;
+      postCBN(CBN_EDITUPDATE);
+      postCBN(CBN_EDITCHANGE);
+    };
+
     // ComboBox display height is always one row; the full height is for the dropdown.
     const cbStyle = { ...posStyle, height: 21 };
 
@@ -620,6 +632,8 @@ export function renderControlOverlay(
           onOpen={onDropdownOpen}
           font={ctrlFont(ctrl)}
           disabled={isDisabled}
+          text={ctrl.title}
+          onTextChange={(ctrl.style & CBS_DROPDOWNLIST) === CBS_DROPDOWNLIST ? undefined : onEditChange}
         />
       </div>
     );

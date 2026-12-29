@@ -1,0 +1,167 @@
+import type { Emulator } from '../../emulator';
+import { emuCompleteThunk } from '../../emu-exec';
+import type { KernelRuntime } from '../../v86/kernel-runtime';
+
+const STD_INPUT_HANDLE = 0xFFFFFFF6;
+const WAIT_OBJECT_0 = 0;
+const WAIT_TIMEOUT = 0x102;
+const INFINITE = 0xFFFFFFFF;
+
+/** State of the objects that threads can wait for, whatever their type */
+interface Waitable {
+  signaled?: boolean; manualReset?: boolean;            // event
+  owner?: number; recursion?: number;                   // mutex; owner 0 means free
+  count?: number; maximum?: number;                     // semaphore
+  ktid?: number;                                        // thread
+  kpid?: number;                                        // process on the same kernel
+  childExited?: boolean;                                // process with an emulator of its own
+}
+
+interface Wait { objects: (Waitable | null)[]; all: boolean; thread: number; done: (result: number) => void }
+
+export function registerWaits(emu: Emulator): void {
+  const kernel32 = emu.registerDll('KERNEL32.DLL');
+  const waits: Wait[] = [];
+  const kernel = () => emu._v86Runtime as KernelRuntime | null;
+  const threadId = () => emu.currentThread?.id ?? 1;
+  const get = (handle: number) => emu.handles.get<Waitable>(handle);
+
+  const isReady = (object: Waitable | null, thread: number): boolean => {
+    if (!object) return true;
+    if (object.signaled !== undefined) return object.signaled;
+    if (object.owner !== undefined) return object.owner === 0 || object.owner === thread;
+    if (object.count !== undefined) return object.count > 0;
+    if (object.ktid !== undefined) return (kernel()?.procByTid(object.ktid)?.state ?? 'zombie') === 'zombie';
+    if (object.kpid !== undefined) return (kernel()?.procByPid(object.kpid)?.state ?? 'zombie') === 'zombie';
+    if (object.childExited !== undefined) return object.childExited;
+    return true;
+  };
+  /** Side effect of a wait that succeeded */
+  const take = (object: Waitable | null, thread: number): void => {
+    if (!object) return;
+    if (object.signaled !== undefined) { if (!object.manualReset) object.signaled = false; }
+    else if (object.owner !== undefined) { object.owner = thread; object.recursion = (object.recursion ?? 0) + 1; }
+    else if (object.count !== undefined) object.count--;
+  };
+  const poll = ({ objects, all, thread }: Pick<Wait, 'objects' | 'all' | 'thread'>): number => {
+    if (all) {
+      if (!objects.every(object => isReady(object, thread))) return WAIT_TIMEOUT;
+      objects.forEach(object => take(object, thread));
+      return WAIT_OBJECT_0;
+    }
+    const index = objects.findIndex(object => isReady(object, thread));
+    if (index < 0) return WAIT_TIMEOUT;
+    take(objects[index], thread);
+    return WAIT_OBJECT_0 + index;
+  };
+  /** Let everybody go on whose wait is over, in order of arrival */
+  const update = (): void => {
+    for (const wait of [...waits]) {
+      const result = poll(wait);
+      if (result === WAIT_TIMEOUT) continue;
+      waits.splice(waits.indexOf(wait), 1);
+      wait.done(result);
+    }
+  };
+  emu._waitObjectsChanged = update;
+
+  const waitFor = (handles: number[], all: boolean, timeout: number): number | undefined => {
+    const request = { objects: handles.map(get), all, thread: threadId() };
+    let result = poll(request);
+    if (result !== WAIT_TIMEOUT || timeout === 0) return result;
+    const wake = emu.parkThen(() => result, emu._currentThunkStackBytes);
+    // Inside a callback that nothing else can run beside, the wait would never end
+    if (!wake) return timeout === INFINITE ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait: Wait = { ...request, done: value => { clearTimeout(timer); result = value; wake(); } };
+    waits.push(wait);
+    if (timeout !== INFINITE) {
+      timer = setTimeout(() => {
+        waits.splice(waits.indexOf(wait), 1);
+        wait.done(WAIT_TIMEOUT);
+      }, timeout);
+    }
+    return undefined;
+  };
+
+  const waitForSingleObject = () => {
+    const handle = emu.readArg(0);
+    const timeout = emu.readArg(1) >>> 0;
+    const stackBytes = emu._currentThunkStackBytes;
+    if (handle === STD_INPUT_HANDLE && emu.consoleInputBuffer.length === 0) {
+      emu.waitingForMessage = true;
+      emu._consoleInputResume = { stackBytes, completer: emuCompleteThunk };
+      return undefined;
+    }
+    const object = get(handle);
+    if (timeout !== 0 && object && !isReady(object, threadId())) {
+      if (object.kpid !== undefined) {
+        emu.waitingForMessage = true;
+        kernel()!.waitForProcess(kernel()!.procByPid(object.kpid)!);
+        return undefined;
+      }
+    }
+    return waitFor([handle], false, timeout);
+  };
+  const waitForMultipleObjects = () => {
+    const count = emu.readArg(0), handles = emu.readArg(1);
+    return waitFor(Array.from({ length: count }, (_, i) => emu.memory.readU32(handles + i * 4)), !!emu.readArg(2), emu.readArg(3) >>> 0);
+  };
+  kernel32.register('WaitForSingleObject', 2, waitForSingleObject);
+  kernel32.register('WaitForSingleObjectEx', 3, waitForSingleObject);
+  kernel32.register('WaitForMultipleObjects', 4, waitForMultipleObjects);
+  kernel32.register('WaitForMultipleObjectsEx', 5, waitForMultipleObjects);
+
+  // --- Events ---
+
+  const createEvent = () => emu.handles.alloc('event', { manualReset: !!emu.readArg(1), signaled: !!emu.readArg(2) } satisfies Waitable);
+  const setEvent = (handle: number, signaled: boolean): number => {
+    const event = get(handle);
+    if (event?.signaled !== undefined) event.signaled = signaled;
+    if (signaled) update();
+    return 1;
+  };
+  emu._signalEvent = handle => { setEvent(handle, true); };
+  kernel32.register('CreateEventA', 4, createEvent);
+  kernel32.register('CreateEventW', 4, createEvent);
+  kernel32.register('OpenEventA', 3, () => emu.handles.alloc('event', { signaled: false } satisfies Waitable));
+  kernel32.register('SetEvent', 1, () => setEvent(emu.readArg(0), true));
+  kernel32.register('ResetEvent', 1, () => setEvent(emu.readArg(0), false));
+  kernel32.register('PulseEvent', 1, () => {
+    setEvent(emu.readArg(0), true);
+    return setEvent(emu.readArg(0), false);
+  });
+
+  // --- Mutexes and semaphores ---
+
+  const createMutex = () => {
+    const owned = !!emu.readArg(1);
+    return emu.handles.alloc('mutex', { owner: owned ? threadId() : 0, recursion: owned ? 1 : 0 } satisfies Waitable);
+  };
+  kernel32.register('CreateMutexA', 3, createMutex);
+  kernel32.register('CreateMutexW', 3, createMutex);
+  kernel32.register('OpenMutexA', 3, () => emu.handles.alloc('mutex', { owner: 0, recursion: 0 } satisfies Waitable));
+  // Not found: programs use it to look for another instance of themselves
+  kernel32.register('OpenMutexW', 3, () => 0);
+  kernel32.register('ReleaseMutex', 1, () => {
+    const mutex = get(emu.readArg(0));
+    if (mutex?.owner === undefined) return 1;
+    if (mutex.owner !== threadId()) return 0;
+    if (--mutex.recursion! === 0) { mutex.owner = 0; update(); }
+    return 1;
+  });
+
+  const createSemaphore = () => emu.handles.alloc('semaphore', { count: emu.readArg(1) | 0, maximum: emu.readArg(2) | 0 } satisfies Waitable);
+  kernel32.register('CreateSemaphoreA', 4, createSemaphore);
+  kernel32.register('CreateSemaphoreW', 4, createSemaphore);
+  kernel32.register('ReleaseSemaphore', 3, () => {
+    const semaphore = get(emu.readArg(0));
+    const released = emu.readArg(1) | 0, previous = emu.readArg(2);
+    if (semaphore?.count === undefined) return 1;
+    if (released <= 0 || semaphore.count + released > semaphore.maximum!) return 0;
+    if (previous) emu.memory.writeU32(previous, semaphore.count);
+    semaphore.count += released;
+    update();
+    return 1;
+  });
+}

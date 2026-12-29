@@ -1,10 +1,16 @@
-import type { CPU } from '../x86/cpu';
+import { systemFileData } from '../system-files';
+import { readConsoleLine, waitForInterrupt } from './console-input';
+import { toFarPointer } from './far-pointer';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 import type { DirEntry, FileInfo, FileManager, OpenFile } from '../file-manager';
 import { dosResolvePath, isDosValidDrive } from './path';
 import { teletypeOutput } from './video';
 
 const EAX = 0, ECX = 1, EDX = 2, EBX = 3, ESI = 6, EDI = 7;
+const LINE_FEED = 0x0A;
+/** Files live in memory, so they must not grow without bounds */
+const MAX_FILE_SIZE = 512 * 1024 * 1024;
 const CF = 0x001;
 
 /** Read a NUL-terminated string from DS:DX. */
@@ -48,10 +54,9 @@ export function dosGetDTA(cpu: CPU, emu: Emulator): void {
     cpu.es = emu._dosDtaSeg;
     cpu.setReg16(EBX, emu._dosDtaOfs!);
   } else {
-    // Real mode fallback
-    const dta = emu._dosDTA || 0;
-    cpu.setReg16(EBX, dta & 0xFFFF);
-    cpu.es = (dta >>> 4) & 0xFFFF;
+    const dta = toFarPointer(emu, emu._dosDTA || 0);
+    cpu.setReg16(EBX, dta.offset);
+    cpu.es = dta.segment;
   }
 }
 
@@ -79,6 +84,7 @@ export function getSyncFileData(fs: FileManager, fileInfo: FileInfo, emu: Emulat
     const ab = emu.additionalFiles.get(fileInfo.name);
     return ab ? new Uint8Array(ab) : null;
   }
+  if (fileInfo.source === 'system') return systemFileData(fileInfo.name);
   if (fileInfo.source === 'external') {
     const ext = fs.externalFiles.get(resolved.toUpperCase());
     if (ext) return ext.data;
@@ -212,18 +218,22 @@ export function dosReadFile(cpu: CPU, emu: Emulator): void {
   const dx = cpu.getReg16(EDX);
   const bufAddr = dsBase + dx;
   if (h <= 2) {
-    cpu.setReg16(EAX, 0);
+    // Console in cooked mode: one line, ended by CR LF
+    const line = emu.isDOS && count > 2 ? readConsoleLine(cpu, emu, count - 2) : [];
+    if (!line) { waitForInterrupt(cpu, emu); return; }
+    if (emu.isDOS && count > 2) teletypeOutput(cpu, emu, LINE_FEED);
+    const text = emu.isDOS && count > 2 ? Uint8Array.from([...line, 0x0D, 0x0A]) : new Uint8Array(0);
+    cpu.mem.copyFrom(bufAddr, text);
+    cpu.setReg16(EAX, text.length);
     cpu.setFlag(CF, false);
   } else {
     const f = emu._dosFiles.get(h);
     if (f) {
-      const avail = Math.min(count, f.data.length - f.pos);
+      const avail = Math.max(0, Math.min(count, f.data.length - f.pos));
       if (emu.traceDosInt) {
         console.log(`[READ] h=${h.toString(16)} pos=0x${f.pos.toString(16)} cnt=${count.toString(16)} ds:dx=${cpu.ds.toString(16)}:${dx.toString(16)} lin=0x${bufAddr.toString(16)} rm=${cpu.realMode} name="${f.name ?? '?'}" avail=${avail.toString(16)}`);
       }
-      for (let i = 0; i < avail; i++) {
-        cpu.mem.writeU8(bufAddr + i, f.data[f.pos + i]);
-      }
+      cpu.mem.copyFrom(bufAddr, f.data.subarray(f.pos, f.pos + avail));
       f.pos += avail;
       cpu.setReg16(EAX, avail);
       cpu.setFlag(CF, false);
@@ -255,14 +265,18 @@ export function dosWriteFile(cpu: CPU, emu: Emulator): void {
     const f = emu._dosFiles.get(handle);
     if (f) {
       const needed = f.pos + count;
-      if (needed > f.data.length) {
+      // Writing nothing sets the file size to the current position
+      if (needed > f.data.length || count === 0) {
+        if (needed > MAX_FILE_SIZE) { // disk full
+          cpu.setReg16(EAX, 0);
+          cpu.setFlag(CF, false);
+          return;
+        }
         const newData = new Uint8Array(needed);
-        newData.set(f.data);
+        newData.set(f.data.subarray(0, needed));
         f.data = newData;
       }
-      for (let i = 0; i < count; i++) {
-        f.data[f.pos + i] = cpu.mem.readU8(bufAddr + i);
-      }
+      f.data.set(cpu.mem.slice(bufAddr, count), f.pos);
       f.pos += count;
       const of = emu.handles.get<OpenFile>(handle);
       if (of) {
@@ -303,7 +317,7 @@ export function dosSeekFile(cpu: CPU, emu: Emulator): void {
     if (origin === 0) f.pos = offset;           // SEEK_SET
     else if (origin === 1) f.pos += offset;      // SEEK_CUR
     else if (origin === 2) f.pos = f.data.length + offset; // SEEK_END
-    f.pos = Math.max(0, Math.min(f.pos, f.data.length));
+    f.pos = Math.max(0, f.pos); // may lie behind the end; a write there extends the file
     const of = emu.handles.get<OpenFile>(h);
     if (of) of.pos = f.pos;
     if (emu.traceDosInt) {

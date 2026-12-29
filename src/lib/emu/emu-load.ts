@@ -1,136 +1,43 @@
 import type { Emulator } from './emulator';
 import type { PEInfo } from '../pe/types';
-import { loadPE, parsePEHeader } from './pe-loader';
-import { loadNE } from './ne-loader';
-import { FlatMemory } from './x86/flat-memory';
+import { loadPE } from './pe-loader';
+import { isCodeSegment, loadNE, segmentLimit } from './ne-loader';
+import { HALT_THUNK_16, LARGE_BLOCK_FIRST_TILE, SYSTEM_CLASS_PROC_16, THUNK_LINEAR_BASE, THUNK_SELECTOR, TILE_SIZE, WNDPROC_RETURN_THUNK_16 } from './ne-selectors';
+import { createNeMachine, type NeCpu } from './machine/ne-machine';
 import type { LoadedNE } from './ne-loader';
-import { setAnsiCodePage, setAnsiCodePageFromCP, setAnsiEncoding, guessEncodingFromBytes } from './memory';
-import { registerGdi32 } from './win32/gdi32/index';
+import { detectCodePage } from './code-page';
 import { registerKernel32 } from './win32/kernel32/index';
 import { registerUser32 } from './win32/user32/index';
+import { registerGdi32 } from './win32/gdi32/index';
 import { registerMsvcrt } from './win32/msvcrt';
 import { registerAdvapi32 } from './win32/advapi32';
 import { registerComctl32 } from './win32/comctl32';
-import { registerWinmm } from './win32/winmm';
 import { registerShell32 } from './win32/shell32';
-import { registerOleaut32 } from './win32/oleaut32';
-import { registerComdlg32 } from './win32/comdlg32';
-import { registerOle32 } from './win32/ole32';
-import { registerMsacm32 } from './win32/msacm32';
-import { registerVersion } from './win32/version';
-import { registerWinspool } from './win32/winspool';
-import { registerOpengl32 } from './win32/opengl32';
-import { registerGlu32 } from './win32/glu32';
-import { registerWs2_32 } from './win32/ws2_32';
-import { registerDdraw } from './win32/ddraw';
-import { registerDsound } from './win32/dsound';
-import { registerShlwapi } from './win32/shlwapi';
-import { registerPsapi } from './win32/psapi';
-import { registerIphlpapi } from './win32/iphlpapi';
-import { registerSecur32 } from './win32/secur32';
-import { registerSetupapi } from './win32/setupapi';
-import { registerMpr } from './win32/mpr';
-import { registerImm32 } from './win32/imm32';
-import { registerNtdll } from './win32/ntdll';
-import { registerMsimg32 } from './win32/msimg32';
-import { registerVdmdbg } from './win32/vdmdbg';
-import { registerWinsta } from './win32/winsta';
-import { registerUtildll } from './win32/utildll';
-import { registerNetapi32 } from './win32/netapi32';
-import { registerUxtheme } from './win32/uxtheme';
-import { registerWin16Kernel, registerWin16User, registerWin16Gdi, registerWin16Shell, registerWin16Ddeml, registerWin16Mmsystem, registerWin16Commdlg, registerWin16Keyboard, registerWin16Win87em, registerWin16Sound, registerWin16Ver, registerWin16Commctrl, registerWin16Sconfig, registerWin16Lzexpand } from './win16/index';
-import { setupXmsStub } from './dos/xms';
-import { setupDpmiStub } from './dos/dpmi';
-import { setupEmsDeviceHeader, EMS_DEVICE_SEG, setupVcpiPrivateArea, VCPI_PRIVATE_AREA } from './dos/ems';
+import { attachKernelPEToEmulator } from './v86/kernel-bootstrap';
+import { registerWin16Kernel, registerWin16User, registerWin16Gdi, registerWin16Shell, registerWin16Ddeml, registerWin16Mmsystem, registerWin16Commdlg, registerWin16Keyboard, registerWin16Win87em, registerWin16Sound, registerWin16Ver, registerWin16Commctrl, registerWin16Sconfig, registerWin16Lzexpand, registerWin16Toolhelp } from './win16/index';
+import { installHardwareHandlers, installInterruptStub, INT_STUB_SIZE } from './dos/bios-traps';
+import { IRQ_GUS, IRQ_SOUND_BLASTER, PcDevices } from './dos/devices';
+import { createDosMachine, type DosCpu } from './machine/dos-machine';
+import { setupEmsDeviceHeader, EMS_DEVICE_SEG, EMS_ENTRY_OFF } from './dos/ems';
 import { setupBiosRom } from './dos/bios-rom';
 import { VGA_FONT_8X8_ROM, ROM_FONT_8X8_ADDR, ROM_FONT_8X8_SEG, ROM_FONT_8X8_OFF, ROM_FONT_CGA_ADDR } from './dos/vga-font-data';
 import { VGA_FONT_8X16_ROM, ROM_FONT_8X16_ADDR, ROM_FONT_8X16_SEG, ROM_FONT_8X16_OFF } from './dos/vga-font-16';
-import { buildThunkTable, preloadStrings, verifyIAT, initTEB, initThreadTEB } from './emu-thunks-pe';
+import { buildThunkTable, preloadStrings } from './emu-thunks-pe';
 import { Thread } from './thread';
-import { parsePE, extractExports, extractMenus } from '../pe';
+import { handleNeInterrupt } from './win16/kernel/dos';
+import { extractMenus } from '../pe';
 
 import { buildNEThunkTable } from './emu-thunks-ne';
-import { handleSehDispatchReturn } from './emu-window';
 import { loadMZ, loadCOM } from './mz-loader';
 import { ArmCPU, SP as ARM_SP, LR as ARM_LR, PC as ARM_PC } from './arm/cpu';
 import { registerCoredll, registerWs2 } from './wince/coredll';
 
-const ALIGN_64K = 0x10000;
-
-function findFreeBase(
-  occupiedRanges: { base: number; size: number }[],
-  preferredBase: number,
-  sizeOfImage: number,
-): number {
-  function overlaps(base: number, size: number): boolean {
-    const end = base + size;
-    for (const r of occupiedRanges) {
-      const rEnd = r.base + r.size;
-      if (base < rEnd && end > r.base) return true;
-    }
-    return false;
-  }
-
-  if (!overlaps(preferredBase, sizeOfImage)) return preferredBase;
-
-  // Search upward from preferred base in 64KB steps
-  let candidate = ((preferredBase + ALIGN_64K) & ~(ALIGN_64K - 1)) >>> 0;
-  for (let i = 0; i < 4096; i++) {
-    if (!overlaps(candidate, sizeOfImage)) return candidate;
-    candidate = (candidate + ALIGN_64K) >>> 0;
-  }
-  throw new Error(`Cannot find free base for DLL (preferred=0x${preferredBase.toString(16)}, size=0x${sizeOfImage.toString(16)})`);
-}
-
-interface DllEntry {
+interface NEDllEntry {
+  name: string;
   entryPoint: number;
-  imageBase: number;
-  dllName: string;
-  deps: string[];
-}
-
-function topoSortDlls(entries: DllEntry[], loadedSet: Set<string>): DllEntry[] {
-  // Kahn's algorithm: edges only for deps that are in loadedSet (skip JS-stub-only deps)
-  const byName = new Map<string, DllEntry>();
-  for (const e of entries) byName.set(e.dllName, e);
-
-  const inDeg = new Map<string, number>();
-  const adj = new Map<string, string[]>();
-  for (const e of entries) {
-    if (!inDeg.has(e.dllName)) inDeg.set(e.dllName, 0);
-    if (!adj.has(e.dllName)) adj.set(e.dllName, []);
-    for (const dep of e.deps) {
-      if (!loadedSet.has(dep)) continue;
-      // dep must be initialized before e → edge dep → e
-      if (!adj.has(dep)) adj.set(dep, []);
-      adj.get(dep)!.push(e.dllName);
-      inDeg.set(e.dllName, (inDeg.get(e.dllName) ?? 0) + 1);
-    }
-  }
-
-  const queue: string[] = [];
-  for (const [name, deg] of inDeg) {
-    if (deg === 0) queue.push(name);
-  }
-
-  const result: DllEntry[] = [];
-  while (queue.length > 0) {
-    const name = queue.shift()!;
-    const entry = byName.get(name);
-    if (entry) result.push(entry);
-    for (const next of adj.get(name) ?? []) {
-      const newDeg = (inDeg.get(next) ?? 1) - 1;
-      inDeg.set(next, newDeg);
-      if (newDeg === 0) queue.push(next);
-    }
-  }
-
-  // If cycle detected, append remaining (shouldn't happen but be safe)
-  for (const e of entries) {
-    if (!result.includes(e)) result.push(e);
-  }
-
-  return result;
+  dataSegSelector: number;
+  codeSegSelector: number;
+  heapSize: number;
 }
 
 export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: PEInfo, canvas: HTMLCanvasElement): Promise<void> {
@@ -163,56 +70,7 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     emu.currentDrive = drive;
   }
 
-  // Detect ANSI code page from resources.
-  // Prefer the explicit codePage field from resource data entries;
-  // fall back to guessing from the language ID.
-  if (peInfo.resources) {
-    let detected = false;
-    for (const res of peInfo.resources) {
-      for (const entry of res.entries) {
-        for (const lang of entry.languages) {
-          if (lang.codePage && lang.codePage !== 0 && lang.codePage !== 1252) {
-            setAnsiCodePageFromCP(lang.codePage);
-            detected = true;
-            break;
-          }
-        }
-        if (detected) break;
-      }
-      if (detected) break;
-    }
-    if (!detected) {
-      for (const res of peInfo.resources) {
-        for (const entry of res.entries) {
-          for (const lang of entry.languages) {
-            if (lang.languageId) {
-              setAnsiCodePage(lang.languageId);
-              detected = true;
-              break;
-            }
-          }
-          if (detected) break;
-        }
-        if (detected) break;
-      }
-    }
-    // Last resort: scan PE data sections for CJK byte patterns
-    if (!detected && peInfo.sections) {
-      const data = new Uint8Array(arrayBuffer);
-      for (const sec of peInfo.sections) {
-        if (sec.pointerToRawData && sec.sizeOfRawData > 0) {
-          const slice = data.subarray(sec.pointerToRawData, sec.pointerToRawData + Math.min(sec.sizeOfRawData, 0x10000));
-          const enc = guessEncodingFromBytes(slice);
-          if (enc) {
-            setAnsiEncoding(enc);
-            detected = true;
-            break;
-          }
-        }
-      }
-    }
-  }
-  emu.cpu.emu = emu;
+  detectCodePage(peInfo, arrayBuffer);
   emu.canvasCtx = canvas.getContext('2d')!;
   emu.canvasCtx.imageSmoothingEnabled = false;
 
@@ -221,14 +79,12 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     emu.isDOS = true;
     emu.isConsole = true;
     emu.initConsoleBuffer();
-    emu.memory.a20Mask = 0xFFFFF; // A20 off for DOS programs
+    const cpu = await attachDosMachine(emu);
 
     const mz = loadCOM(arrayBuffer, emu.memory, emu.exePath, {
       soundBlaster: emu.dosEnableSoundBlaster, gus: emu.dosEnableGus,
-    });
-    setupDosEnvironment(emu, mz);
-    emu.flatMemory = new FlatMemory();
-    emu.memory.enableFlatMode(emu.flatMemory.wasmMemory.buffer, 0x08000000);
+    }, emu.commandLine);
+    setupDosEnvironment(emu, cpu, mz);
     console.log(`[EMU] COM loaded: entry CS:IP=${mz.entryCS.toString(16)}:${mz.entryIP.toString(16)} SS:SP=${mz.entrySS.toString(16)}:${mz.entrySP.toString(16)} imageSize=${mz.imageSize}`);
     return;
   }
@@ -238,9 +94,7 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     emu.isDOS = true;
     emu.isConsole = true;
     emu.initConsoleBuffer();
-    // A20 gate off by default: addresses wrap at 1MB (8086 compatibility).
-    // EXEPACK and other packers rely on this wrap behavior.
-    emu.memory.a20Mask = 0xFFFFF;
+    const cpu = await attachDosMachine(emu);
 
     // Make the executable itself available for self-reading (overlay data access)
     // Extract just the filename from exePath for DOS file lookup
@@ -249,41 +103,10 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
       emu.additionalFiles.set(exeName, arrayBuffer);
     }
 
-    const mz = loadMZ(arrayBuffer, emu.memory, peInfo.mzHeader, emu.exePath, {
+    const mz = loadMZ(arrayBuffer, emu.memory, emu.exePath, {
       soundBlaster: emu.dosEnableSoundBlaster, gus: emu.dosEnableGus,
-    });
-    setupDosEnvironment(emu, mz);
-    // Enable flat memory for DOS — shares buffer with WASM JIT (zero-copy)
-    emu.flatMemory = new FlatMemory();
-    emu.memory.enableFlatMode(emu.flatMemory.wasmMemory.buffer, 0x08000000);
-
-    // Pseudo-V86: start the DOS program with PE=1 + EFLAGS.VM=1 but keep
-    // realMode=true (segment addressing is sel*16 like RM). DOS/4GW(/Pro)
-    // detects V86-under-monitor and takes the VCPI client path — bypassing
-    // the raw PM switch code that currently halts at 442K steps for DOOM.
-    //
-    // We intentionally leave _vcpiSavedIVT unset here — HW IRQ dispatch in
-    // emu-exec.ts filters out "PM-modified" IVT entries using that snapshot,
-    // which would erroneously skip RM DOS programs' own timer/keyboard/sound
-    // handlers if installed after V86 init. The VCPI DE00 handler populates
-    // _vcpiSavedIVT lazily only when DOS/4GW actually calls INT 67h DE00,
-    // which is strictly AFTER such handlers are installed.
-    if (emu.dosEnableV86) {
-      setupVcpiPrivateArea(emu.memory);
-      emu._vcpiPrivateArea = VCPI_PRIVATE_AREA;
-      emu._gdtBase = VCPI_PRIVATE_AREA;
-      emu._gdtLimit = 0xFF;
-      emu._idtBase = VCPI_PRIVATE_AREA + 0x2000;
-      emu._idtLimit = 0x7FF;
-      emu._ldtr = 0x08;
-      emu._tr = 0x10;
-      // PE bit is NOT stored in _cr0 — it is shadowed at CR0-read sites
-      // (SMSW / MOV r,CR0) when _vm86 is true. Keeping _cr0.PE=0 lets guest
-      // programs that do their own real→PM switch (e.g. TESTEXT) see a clean
-      // RM→PM transition when they write CR0 with PE=1 and exit pseudo-V86.
-      emu.cpu._vm86 = true;             // getFlags() ORs in bit 17
-      console.log(`[EMU] Pseudo-V86 enabled: CR0=${emu._cr0.toString(16)} EFLAGS.VM=1 GDT=${emu._gdtBase.toString(16)} IDT=${emu._idtBase.toString(16)}`);
-    }
+    }, emu.commandLine);
+    setupDosEnvironment(emu, cpu, mz);
 
     console.log(`[EMU] MZ loaded: entry CS:IP=${mz.entryCS.toString(16)}:${mz.entryIP.toString(16)} SS:SP=${mz.entrySS.toString(16)}:${mz.entrySP.toString(16)} imageSize=${mz.imageSize}`);
     return;
@@ -292,15 +115,16 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
   // NE (16-bit) executable branch
   if (peInfo.isNE) {
     emu.isNE = true;
-    emu.ne = loadNE(arrayBuffer, emu.memory);
-
-    // Set up CPU for 16-bit mode
-    emu.cpu.use32 = false;
-    emu.cpu.segBases = emu.ne.selectorToBase;
-    // Build segment limits from NE segment info (selector → limit)
-    for (const seg of emu.ne.segments) {
-      emu.cpu.segLimits.set(seg.selector, seg.minAlloc - 1);
-    }
+    const machine = await createNeMachine();
+    const cpu = machine.cpu;
+    emu.memory = machine.memory;
+    emu.cpu = cpu as unknown as Emulator['cpu'];
+    cpu.onInterrupt = vector => handleNeInterrupt(emu, vector);
+    emu.ne = loadNE(arrayBuffer, emu.memory, { selectorToBase: cpu.segBases });
+    mapNESegments(cpu, emu.ne);
+    cpu.setCode(THUNK_SELECTOR, true);
+    cpu.installThunks(THUNK_LINEAR_BASE + 1, HALT_THUNK_16);
+    cpu.installThunks(HALT_THUNK_16, THUNK_LINEAR_BASE + TILE_SIZE);
     emu.cpu.cs = emu.ne.codeSegSelector;
     emu.cpu.ds = emu.ne.dataSegSelector;
     emu.cpu.es = emu.ne.dataSegSelector;
@@ -330,17 +154,8 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     const neDllEntries = await loadNEDlls(emu);
 
     // Global heap/virtual allocator after all NE segments (exe + DLLs)
-    // nextSelector * 0x10000 is the next linear address after all segments
-    const heapStart = (emu.ne.nextSelector + 1) * 0x10000;
-    emu.heapBase = heapStart;
-    emu.heapPtr = emu.heapBase;
-    emu.virtualBase = heapStart + 0x01000000;
-    emu.virtualPtr = emu.virtualBase;
-
-    // Map heap segment so x86 code can access heap data via FAR pointers
-    // (e.g., LockResource returns linear addr that x86 code uses as seg:off)
-    const heapSel = heapStart >>> 16;
-    emu.cpu.segBases.set(heapSel, heapStart);
+    emu.heapBase = emu.heapPtr = emu.ne.nextSelector * TILE_SIZE;
+    emu.virtualBase = emu.virtualPtr = LARGE_BLOCK_FIRST_TILE * TILE_SIZE;
 
     // Register Win16 API handlers
     registerWin16Kernel(emu);
@@ -357,28 +172,31 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     registerWin16Commctrl(emu);
     registerWin16Sconfig(emu);
     registerWin16Lzexpand(emu);
+    registerWin16Toolhelp(emu);
 
     // Build thunk table for NE (includes thunks from loaded DLLs)
     buildNEThunkTable(emu);
 
     // Set up HALT thunk — push as far return address
-    const HALT_ADDR = 0x000F_FF00;
-    const HALT_SELECTOR = 0xFE;
-    emu.thunkToApi.set(HALT_ADDR, { dll: 'SYSTEM', name: 'HALT', stackBytes: 0 });
+    emu.thunkToApi.set(HALT_THUNK_16, { dll: 'SYSTEM', name: 'HALT', stackBytes: 0 });
     emu.apiDefs.set('SYSTEM:HALT', { handler: () => { emu.exitedNormally = true; emu.halted = true; return 0; }, stackBytes: 0 });
 
     // Set up WNDPROC_RETURN thunk for 16-bit
-    const WNDPROC_RETURN_16 = 0x000F_FF04;
-    emu.thunkToApi.set(WNDPROC_RETURN_16, { dll: 'SYSTEM', name: 'WNDPROC_RETURN', stackBytes: 0 });
+    emu.thunkToApi.set(WNDPROC_RETURN_THUNK_16, { dll: 'SYSTEM', name: 'WNDPROC_RETURN', stackBytes: 0 });
     emu.apiDefs.set('SYSTEM:WNDPROC_RETURN', { handler: () => {
       emu.wndProcResult = emu.cpu.reg[0]; // AX
       emu.wndProcDepth--;
       return emu.wndProcResult;
     }, stackBytes: 0 });
 
+    // System classes behave like DefWindowProc when called directly
+    const defWindowProc = emu.apiDefs.get('USER:ord_107')!;
+    emu.thunkToApi.set(SYSTEM_CLASS_PROC_16, { dll: 'SYSTEM', name: 'CLASS_PROC', stackBytes: defWindowProc.stackBytes });
+    emu.apiDefs.set('SYSTEM:CLASS_PROC', defWindowProc);
+
     // Push halt address as FAR return from WinMain
-    emu.cpu.push16(HALT_SELECTOR);
-    emu.cpu.push16(HALT_ADDR - (emu.ne.selectorToBase.get(HALT_SELECTOR) ?? 0));
+    emu.cpu.push16(THUNK_SELECTOR);
+    emu.cpu.push16(HALT_THUNK_16 - THUNK_LINEAR_BASE);
 
     rebuildThunkPages(emu);
 
@@ -409,7 +227,7 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
 
     // Create main thread BEFORE DLL init so thread-delegated getters/setters
     // (wndProcResult, wndProcDepth, etc.) work during callWndProc16
-    const mainThread = new Thread(emu.nextThreadId++, Thread.createInitialState(emu.cpu));
+    const mainThread = new Thread(1);
     emu.threads.push(mainThread);
     emu.currentThread = mainThread;
 
@@ -470,409 +288,13 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     return;
   }
 
-  // Detect console subsystem
   const IMAGE_SUBSYSTEM_WINDOWS_CUI = 3;
   if (peInfo.optionalHeader.subsystem === IMAGE_SUBSYSTEM_WINDOWS_CUI) {
     emu.isConsole = true;
     emu.initConsoleBuffer();
   }
 
-  // Load PE into memory
-  emu.pe = loadPE(arrayBuffer, emu.memory);
-  console.log(`[EMU] PE loaded: imageBase=0x${emu.pe.imageBase.toString(16)} entry=0x${emu.pe.entryPoint.toString(16)} thunkBase=0x${emu.pe.thunkBase.toString(16)} sizeOfImage=0x${emu.pe.sizeOfImage.toString(16)} apis=${emu.pe.apiMap.size}`);
-  console.log(`[EMU] PE image range: 0x${emu.pe.imageBase.toString(16)} - 0x${(emu.pe.imageBase + emu.pe.sizeOfImage).toString(16)}`);
-
-  // Initialize heap after all PE sections
-  emu.heapBase = ((emu.pe.stackTop + 0x10000 + 0xFFFF) & ~0xFFFF) >>> 0;
-  emu.heapPtr = emu.heapBase;
-  // Virtual memory allocator uses a separate high region, page-aligned
-  emu.virtualBase = ((emu.heapBase + 0x1000000 + 0xFFF) & ~0xFFF) >>> 0; // 16MB above heap
-  emu.virtualPtr = emu.virtualBase;
-  console.log(`[EMU] stack top: 0x${emu.pe.stackTop.toString(16)}, heap base: 0x${emu.heapBase.toString(16)}, virtual base: 0x${emu.virtualBase.toString(16)}`);
-
-  // Allocate and initialize TEB (Thread Environment Block) for FS segment
-  initTEB(emu);
-
-  // Initialize dynamic thunk allocator after main PE thunks
-  emu.dynamicThunkPtr = ((emu.pe.thunkBase + emu.pe.apiMap.size * 4 + 0xFFF) & ~0xFFF) >>> 0;
-
-  // Register API handlers
-  registerKernel32(emu);
-  registerUser32(emu);
-  registerGdi32(emu);
-  registerMsvcrt(emu);
-  registerAdvapi32(emu);
-  registerComctl32(emu);
-  registerWinmm(emu);
-  registerShell32(emu);
-  registerOleaut32(emu);
-  registerComdlg32(emu);
-  registerOle32(emu);
-  registerMsacm32(emu);
-  registerVersion(emu);
-  registerWinspool(emu);
-  registerOpengl32(emu);
-  registerGlu32(emu);
-  registerWs2_32(emu);
-  registerDdraw(emu);
-  registerDsound(emu);
-  registerShlwapi(emu);
-  registerPsapi(emu);
-  registerIphlpapi(emu);
-  registerSecur32(emu);
-  registerSetupapi(emu);
-  registerMpr(emu);
-
-  registerMsimg32(emu);
-  registerImm32(emu);
-  registerNtdll(emu);
-  registerNetapi32(emu);
-  registerUxtheme(emu);
-  registerVdmdbg(emu);
-  registerWinsta(emu);
-  registerUtildll(emu);
-
-  // Build thunk dispatch table with argument count detection
-  buildThunkTable(emu);
-
-  // Detect missing DLLs: imported DLLs with no JS stubs and not in additionalFiles
-  {
-    const importedDlls = new Set<string>();
-    for (const info of emu.pe.apiMap.values()) importedDlls.add(info.dll.toLowerCase());
-    const additionalLower = new Set<string>();
-    for (const fname of emu.additionalFiles.keys()) additionalLower.add(fname.replace(/.*[/\\]/, '').toLowerCase());
-    for (const dllLower of importedDlls) {
-      if (additionalLower.has(dllLower)) continue;
-      // Check if JS stubs exist for this DLL
-      const prefix = dllLower.toUpperCase() + ':';
-      let hasStubs = false;
-      for (const key of emu.apiDefs.keys()) {
-        if (key.startsWith(prefix)) { hasStubs = true; break; }
-      }
-      if (!hasStubs) {
-        emu.missingDlls.push(dllLower.includes('.') ? dllLower : dllLower + '.dll');
-      }
-    }
-    if (emu.missingDlls.length > 0) {
-      console.warn(`[PE] Missing DLLs (no JS stubs, not in additionalFiles): ${emu.missingDlls.join(', ')}`);
-    }
-  }
-
-  // Pre-load DLLs from additionalFiles that are referenced in the import table.
-  // This patches IAT thunks to point to real DLL code instead of JS stubs.
-  // Handles transitive dependencies (DLL A imports DLL B which imports DLL C).
-  const dllEntryPoints: { entryPoint: number; imageBase: number; dllName: string; deps: string[] }[] = [];
-  if (emu.additionalFiles.size > 0) {
-    // Collect DLL names referenced in imports — use a queue for transitive deps
-    const dllQueue: string[] = [];
-    const processedDlls = new Set<string>();
-
-    // Seed with main exe's imports
-    for (const info of emu.pe.apiMap.values()) {
-      const lower = info.dll.toLowerCase();
-      if (!processedDlls.has(lower)) { processedDlls.add(lower); dllQueue.push(info.dll); }
-    }
-
-    // Track loaded DLL PE info for IAT patching across all loaded modules
-    const loadedDllPes: { dllName: string; pe: typeof emu.pe; exportByName: Map<string, number>; exportByOrd: Map<number, number> }[] = [];
-
-    // Track occupied memory ranges for address conflict detection
-    const occupiedRanges: { base: number; size: number }[] = [
-      { base: emu.pe.imageBase, size: emu.pe.sizeOfImage },
-    ];
-
-    while (dllQueue.length > 0) {
-      const dllName = dllQueue.shift()!;
-
-      // Find matching file in additionalFiles (strip path prefixes from keys)
-      let ab: ArrayBuffer | undefined;
-      const dllLower = dllName.toLowerCase();
-      for (const [fname, data] of emu.additionalFiles) {
-        if (fname.replace(/.*[/\\]/, '').toLowerCase() === dllLower) { ab = data; break; }
-      }
-      if (!ab) continue;
-      if (emu.loadedModules.has(dllLower)) continue;
-
-      try {
-        // Parse PE header to check for address conflicts
-        const { imageBase: preferred, sizeOfImage: dllSize } = parsePEHeader(ab);
-        const actualBase = findFreeBase(occupiedRanges, preferred, dllSize);
-        const baseOverride = actualBase !== preferred ? actualBase : undefined;
-        if (baseOverride !== undefined) {
-          console.log(`[DLL] ${dllName}: rebasing from 0x${preferred.toString(16)} to 0x${actualBase.toString(16)} (conflict)`);
-        }
-
-        const dllPe = loadPE(ab, emu.memory, baseOverride);
-        const dllPeInfo = parsePE(ab);
-        const exportResult = extractExports(dllPeInfo, ab);
-        const exportFuncs = exportResult?.functions ?? [];
-
-        // Build thunks for the DLL's own imports
-        const savedPe = emu.pe;
-        emu.pe = dllPe;
-        buildThunkTable(emu);
-        emu.pe = savedPe;
-
-        // Enqueue any new DLLs imported by this DLL
-        for (const info of dllPe.apiMap.values()) {
-          const subLower = info.dll.toLowerCase();
-          if (!processedDlls.has(subLower)) { processedDlls.add(subLower); dllQueue.push(info.dll); }
-        }
-
-        // Build export lookup: name/ordinal → real code address
-        // Skip forwarded exports (fn.forwardedTo) — they point to another DLL
-        const exportByName = new Map<string, number>();
-        const exportByOrd = new Map<number, number>();
-        for (const fn of exportFuncs) {
-          if (fn.forwardedTo) continue;
-          if (fn.name) exportByName.set(fn.name, dllPe.imageBase + fn.rva);
-          exportByOrd.set(fn.ordinal, dllPe.imageBase + fn.rva);
-        }
-        loadedDllPes.push({ dllName, pe: dllPe, exportByName, exportByOrd });
-
-        // Track occupied range for subsequent DLLs
-        occupiedRanges.push({ base: dllPe.imageBase, size: dllPe.sizeOfImage });
-
-        // Store as loaded module and register exports
-        emu.loadedModules.set(dllLower, { base: dllPe.imageBase, resourceRva: dllPe.resourceRva, imageBase: dllPe.imageBase, sizeOfImage: dllPe.sizeOfImage });
-        emu.loadedDllExports.set(dllLower, { base: dllPe.imageBase, exports: exportFuncs });
-        // Remember entry point for DllMain call, with dependency info
-        if (dllPe.entryPoint !== dllPe.imageBase) {
-          const deps: string[] = [];
-          for (const info of dllPe.apiMap.values()) {
-            const depLower = info.dll.toLowerCase();
-            if (!deps.includes(depLower)) deps.push(depLower);
-          }
-          dllEntryPoints.push({ entryPoint: dllPe.entryPoint, imageBase: dllPe.imageBase, dllName: dllLower, deps });
-        }
-        console.log(`[DLL] Pre-loaded ${dllName} at 0x${dllPe.imageBase.toString(16)}, ${exportFuncs.length} exports`);
-      } catch (e: unknown) {
-        console.warn(`[DLL] Failed to pre-load ${dllName}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-
-    // Patch thunks: resolve imports to real DLL code across all loaded modules.
-    // Build reverse index: thunkAddr → list of memory locations containing that value.
-    const imageRanges: { base: number; end: number }[] = [
-      { base: emu.pe.imageBase, end: emu.pe.imageBase + Math.min(emu.pe.sizeOfImage, 0x100000) },
-    ];
-    for (const d of loadedDllPes) {
-      imageRanges.push({ base: d.pe.imageBase, end: d.pe.imageBase + Math.min(d.pe.sizeOfImage, 0x100000) });
-    }
-
-    // Collect all thunk addresses we need to resolve
-    const thunkAddrs = new Set<number>();
-    for (const [thunkAddr] of emu.thunkToApi) thunkAddrs.add(thunkAddr);
-
-    // Single scan: build map from thunkAddr → memory locations that reference it
-    const thunkLocations = new Map<number, number[]>();
-    for (const range of imageRanges) {
-      for (let addr = range.base; addr < range.end; addr += 4) {
-        const val = emu.memory.readU32(addr);
-        if (thunkAddrs.has(val)) {
-          let locs = thunkLocations.get(val);
-          if (!locs) { locs = []; thunkLocations.set(val, locs); }
-          locs.push(addr);
-        }
-      }
-    }
-
-    // Now resolve and patch using the pre-built index
-    for (const dll of loadedDllPes) {
-      for (const [thunkAddr, info] of emu.thunkToApi) {
-        if (info.dll !== dll.dllName) continue;
-
-        let realAddr = dll.exportByName.get(info.name);
-        if (!realAddr) {
-          const ordMatch = info.name.match(/^ord_(\d+)$/);
-          if (ordMatch) realAddr = dll.exportByOrd.get(parseInt(ordMatch[1]));
-        }
-        if (realAddr) {
-          const locs = thunkLocations.get(thunkAddr);
-          if (locs) {
-            for (const loc of locs) emu.memory.writeU32(loc, realAddr);
-          }
-          emu.thunkToApi.delete(thunkAddr);
-          console.log(`[DLL] Resolved ${dll.dllName}:${info.name} → 0x${realAddr.toString(16)}`);
-        }
-      }
-    }
-  }
-
-  // Set up CPU
-  emu.cpu.eip = emu.pe.entryPoint;
-  emu.cpu.reg[4] = emu.pe.stackTop; // ESP
-
-  // Push a sentinel return address (will cause halt when main returns)
-  const HALT_ADDR = 0x00FD0000;
-  emu.cpu.push32(HALT_ADDR);
-  emu.thunkToApi.set(HALT_ADDR, { dll: 'SYSTEM', name: 'HALT', stackBytes: 0 });
-  emu.apiDefs.set('SYSTEM:HALT', { handler: () => {
-    console.log(`[HALT] Program halting normally. ESP=0x${(emu.cpu.reg[4] >>> 0).toString(16)}`);
-    const sp = emu.cpu.reg[4] >>> 0;
-    for (let i = 0; i < 16; i++) {
-      const addr = emu.memory.readU32(sp + i * 4);
-      console.log(`  [ESP+${i*4}] = 0x${(addr >>> 0).toString(16)}`);
-    }
-    emu.exitedNormally = true; emu.halted = true; return 0;
-  }, stackBytes: 0 });
-
-  // Set up WndProc return thunk
-  const WNDPROC_RETURN_THUNK = 0x00FE0000;
-  emu.thunkToApi.set(WNDPROC_RETURN_THUNK, { dll: 'SYSTEM', name: 'WNDPROC_RETURN', stackBytes: 0 });
-  emu.apiDefs.set('SYSTEM:WNDPROC_RETURN', { handler: () => {
-    emu.wndProcResult = emu.cpu.reg[0]; // EAX
-    emu.wndProcDepth--;
-    return emu.wndProcResult;
-  }, stackBytes: 0 });
-
-  // Set up SEH dispatch return thunk (for exception handler returns)
-  const SEH_DISPATCH_RETURN_THUNK = 0x00FE0004;
-  emu.thunkToApi.set(SEH_DISPATCH_RETURN_THUNK, { dll: 'SYSTEM', name: 'SEH_DISPATCH_RETURN', stackBytes: 0 });
-  emu.apiDefs.set('SYSTEM:SEH_DISPATCH_RETURN', { handler: () => {
-    return handleSehDispatchReturn(emu);
-  }, stackBytes: 0 });
-
-  // Create main thread (Thread 0) from current CPU state
-  const mainThread = new Thread(emu.nextThreadId++, Thread.createInitialState(emu.cpu));
-  mainThread.stackTop = emu.pe.stackTop;
-  emu.threads.push(mainThread);
-  emu.currentThread = mainThread;
-
-  // Build thunk page set for fast EIP lookup in hot loop
-  rebuildThunkPages(emu);
-
-  // Pre-extract string resources
-  preloadStrings(emu);
-
-  // Verify all IAT entries were resolved
-  verifyIAT(emu);
-
-  // Fix data imports: some MSVCRT symbols are data, not functions
-  for (const [addr, info] of emu.pe.apiMap) {
-    if (info.name === '_acmdln') {
-      const emptyStr = emu.allocHeap(4);
-      emu.memory.writeU8(emptyStr, 0);
-      emu.memory.writeU32(addr, emptyStr);
-    } else if (info.name === '_wcmdln') {
-      // _wcmdln is a data import: pointer to wide command line string
-      const cmdLine = emu.commandLine || emu.exeName;
-      const wstr = emu.allocHeap((cmdLine.length + 1) * 2);
-      emu.memory.writeUTF16String(wstr, cmdLine);
-      emu.memory.writeU32(addr, wstr);
-    } else if (info.name === '_adjust_fdiv') {
-      emu.memory.writeU32(addr, 0);
-    }
-  }
-
-  // Call DllMain for pre-loaded DLLs (DLL_PROCESS_ATTACH)
-  // Topological sort: leaves first (DLLs with no loadable deps initialized first)
-  // DllMain(hinstDLL, fdwReason=DLL_PROCESS_ATTACH, lpReserved=0) is stdcall(3)
-  // We use callWndProc which pushes 4 args: hwnd=hinstDLL, message=1, wParam=0, lParam=0
-  // DllMain only reads the first 3, and since it's stdcall(3) it pops 12 bytes on return.
-  // callWndProc pushed 16 bytes of args, so we need to fix up ESP after.
-  {
-    const loadedSet = new Set(dllEntryPoints.map(d => d.dllName));
-    const sorted = topoSortDlls(dllEntryPoints, loadedSet);
-    for (const { entryPoint, imageBase, dllName } of sorted) {
-      console.log(`[DLL] Calling DllMain at 0x${entryPoint.toString(16)} for ${dllName} (0x${imageBase.toString(16)})`);
-      const savedESP = emu.cpu.reg[4];
-      const savedEIP = emu.cpu.eip;
-      const result = emu.callWndProc(entryPoint, imageBase, 1, 0, 0);
-      emu.cpu.reg[4] = savedESP;
-      emu.cpu.eip = savedEIP;
-      console.log(`[DLL] DllMain returned EAX=0x${(result ?? 0).toString(16)}`);
-    }
-  }
-
-  // Mark executable code sections as read-only (prevents code corruption from wild writes).
-  // On real Windows, .text is PAGE_EXECUTE_READ — writes trigger access violations.
-  const IMAGE_SCN_MEM_EXECUTE = 0x20000000;
-  const IMAGE_SCN_MEM_WRITE = 0x80000000;
-  for (const sec of (emu.pe.sections ?? [])) {
-    if (sec.virtualSize > 0 && (sec.characteristics & IMAGE_SCN_MEM_EXECUTE) && !(sec.characteristics & IMAGE_SCN_MEM_WRITE)) {
-      emu.memory.markReadOnly(emu.pe.imageBase + sec.virtualAddress, sec.virtualSize);
-    }
-  }
-
-  // CPL applet support: if this is a .cpl file (DLL), call DllMain then bootstrap CPlApplet
-  if (emu.exeName.toLowerCase().endsWith('.cpl') && (peInfo.coffHeader.characteristics & 0x2000)) {
-    const cplAppletAddr = findCPlAppletExport(emu, arrayBuffer);
-    if (cplAppletAddr) {
-      console.log(`[CPL] Found CPlApplet at 0x${cplAppletAddr.toString(16)}`);
-
-      // Call DllMain(hModule, DLL_PROCESS_ATTACH, 0)
-      if (emu.pe.entryPoint !== emu.pe.imageBase) {
-        console.log(`[CPL] Calling DllMain at 0x${emu.pe.entryPoint.toString(16)}`);
-        const savedESP = emu.cpu.reg[4];
-        const savedEIP = emu.cpu.eip;
-        emu.callWndProc(emu.pe.entryPoint, emu.pe.imageBase, 1, 0, 0);
-        emu.cpu.reg[4] = savedESP;
-        emu.cpu.eip = savedEIP;
-      }
-
-      // Call CPlApplet(0, CPL_INIT=1, 0, 0)
-      {
-        const savedESP = emu.cpu.reg[4];
-        const savedEIP = emu.cpu.eip;
-        const initResult = emu.callWndProc(cplAppletAddr, 0, 1, 0, 0);
-        emu.cpu.reg[4] = savedESP;
-        emu.cpu.eip = savedEIP;
-        console.log(`[CPL] CPlApplet(CPL_INIT) returned ${initResult}`);
-      }
-
-      // Set up EIP to call CPlApplet(0, CPL_DBLCLK=5, 0, 0) which opens the applet dialog
-      // Write a small code stub: push 4 args, call CPlApplet, then ret to HALT_ADDR
-      const CPL_DBLCLK = 5;
-      const stubAddr = emu.allocHeap(32);
-      let off = 0;
-      // push 0 (lParam2)
-      emu.memory.writeU8(stubAddr + off, 0x6A); off++;
-      emu.memory.writeU8(stubAddr + off, 0x00); off++;
-      // push 0 (lParam1)
-      emu.memory.writeU8(stubAddr + off, 0x6A); off++;
-      emu.memory.writeU8(stubAddr + off, 0x00); off++;
-      // push CPL_DBLCLK (uMsg)
-      emu.memory.writeU8(stubAddr + off, 0x6A); off++;
-      emu.memory.writeU8(stubAddr + off, CPL_DBLCLK); off++;
-      // push 0 (hwndCPl)
-      emu.memory.writeU8(stubAddr + off, 0x6A); off++;
-      emu.memory.writeU8(stubAddr + off, 0x00); off++;
-      // call CPlApplet (relative)
-      emu.memory.writeU8(stubAddr + off, 0xE8); off++;
-      const relAddr = cplAppletAddr - (stubAddr + off + 4);
-      emu.memory.writeU32(stubAddr + off, relAddr >>> 0); off += 4;
-      // ret (will return to HALT_ADDR on stack)
-      emu.memory.writeU8(stubAddr + off, 0xC3); off++;
-
-      emu.cpu.eip = stubAddr;
-      console.log(`[CPL] Bootstrap stub at 0x${stubAddr.toString(16)}, will call CPlApplet(0, CPL_DBLCLK, 0, 0)`);
-    } else {
-      console.warn('[CPL] CPlApplet export not found');
-    }
-  }
-}
-
-function findCPlAppletExport(emu: Emulator, arrayBuffer: ArrayBuffer): number | null {
-  try {
-    const peInfo = parsePE(arrayBuffer);
-    const exportResult = extractExports(peInfo, arrayBuffer);
-    if (!exportResult) return null;
-    for (const fn of exportResult.functions) {
-      if (fn.name === 'CPlApplet') {
-        return emu.pe.imageBase + fn.rva;
-      }
-    }
-  } catch {}
-  return null;
-}
-
-interface NEDllEntry {
-  name: string;
-  entryPoint: number;
-  dataSegSelector: number;
-  codeSegSelector: number;
-  heapSize: number;
+  await attachKernelPEToEmulator(emu, arrayBuffer, peInfo);
 }
 
 /** Search for a DLL in PATH directories via the FileManager. */
@@ -915,6 +337,14 @@ async function findNEDllInPath(emu: Emulator, modName: string): Promise<ArrayBuf
   return undefined;
 }
 
+/** Set limits and types of the descriptors for a module's segments */
+function mapNESegments(cpu: NeCpu, module: LoadedNE): void {
+  for (const seg of module.segments) {
+    cpu.segLimits.set(seg.selector, segmentLimit(module, seg));
+    cpu.setCode(seg.selector, isCodeSegment(seg));
+  }
+}
+
 /** Load NE DLLs referenced by the main NE exe. Returns DLL entry points to call. */
 async function loadNEDlls(emu: Emulator): Promise<NEDllEntry[]> {
   if (!emu.ne) return [];
@@ -928,7 +358,7 @@ async function loadNEDlls(emu: Emulator): Promise<NEDllEntry[]> {
   const builtinModules = new Set([
     'KERNEL', 'USER', 'GDI', 'KEYBOARD', 'WIN87EM',
     'SHELL', 'COMMDLG', 'DDEML', 'MMSYSTEM', 'LZEXPAND',
-    'SOUND',
+    'SOUND', 'TOOLHELP',
   ]);
 
   // Store loaded DLL info for resolving imports
@@ -999,8 +429,8 @@ async function loadNEDlls(emu: Emulator): Promise<NEDllEntry[]> {
     // Add DLL segments to the main segment list (for WILD EIP validation)
     for (const seg of dll.segments) {
       ne.segments.push(seg);
-      emu.cpu.segLimits.set(seg.selector, seg.minAlloc - 1);
     }
+    mapNESegments(emu.cpu as unknown as NeCpu, dll);
 
     console.log(`[NE DLL] ${modName}: ${dll.segments.length} segments, ${dll.entryPoints.size} exports, ${dll.apiMap.size} imports`);
 
@@ -1081,15 +511,21 @@ async function loadNEDlls(emu: Emulator): Promise<NEDllEntry[]> {
 }
 
 /** Set up DOS environment (CPU, BDA, IVT, heap, audio) shared by MZ and COM loaders. */
-function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ): void {
+/** Give the program a fresh PC; returns its CPU */
+async function attachDosMachine(emu: Emulator): Promise<DosCpu> {
+  const devices = new PcDevices(emu);
+  const { cpu, memory } = await createDosMachine(devices);
+  emu.dosDevices = devices;
+  emu.memory = memory;
+  emu.cpu = cpu as unknown as Emulator['cpu'];
+  return cpu;
+}
+
+function setupDosEnvironment(emu: Emulator, cpu: DosCpu, mz: import('./mz-loader').LoadedMZ): void {
   emu._dosLoadSegment = mz.loadSegment;
   emu._dosPSP = mz.loadSegment;
   emu._dosImageSize = mz.imageSize;
   emu._dosMcbFirstSeg = mz.mcbFirstSeg;
-
-  // Set up CPU for 16-bit real mode
-  emu.cpu.use32 = false;
-  emu.cpu.realMode = true;
 
   emu.cpu.cs = mz.entryCS;
   emu.cpu.ds = mz.loadSegment; // PSP segment (DOS convention: DS=ES=PSP)
@@ -1097,11 +533,7 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
   emu.cpu.ss = mz.entrySS;
   emu.cpu.eip = (emu.cpu.segBase(mz.entryCS)) + mz.entryIP;
   emu.cpu.reg[4] = mz.entrySP; // SP
-  // IF=1: enable hardware interrupts. Real-mode programs start with IOPL=0 —
-  // the previous IOPL=3 hack made DOS4GW's V86-detection trick (sub_82A4 in
-  // dos4gw.exe) believe we were already in V86, leading to the wrong code path.
-  // IOPL=0 + the matching DOSBox-style "DE00 fails from real mode" lets DOS4GW
-  // take its raw mode-switch path (sub_8087) which works without VCPI.
+  // Programs start with interrupts enabled
   emu.cpu.setFlags(emu.cpu.getFlags() | 0x0200);
 
   // Set up video memory area (B800:0000)
@@ -1120,17 +552,10 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
   // win).
   setupBiosRom(emu.memory);
 
-  // Set up per-interrupt BIOS stubs at F000:i*5, each containing: INT i; RETF 2
+  // Set up per-interrupt BIOS stubs at F000:i*5
   const IRET_SEG = 0xF000;
   const BIOS_BASE = IRET_SEG * 16;
-  for (let i = 0; i < 256; i++) {
-    const off = i * 5;
-    emu.memory.writeU8(BIOS_BASE + off, 0xCD);
-    emu.memory.writeU8(BIOS_BASE + off + 1, i);
-    emu.memory.writeU8(BIOS_BASE + off + 2, 0xCA);
-    emu.memory.writeU8(BIOS_BASE + off + 3, 0x02);
-    emu.memory.writeU8(BIOS_BASE + off + 4, 0x00);
-  }
+  for (let i = 0; i < 256; i++) installInterruptStub(cpu, emu, i, BIOS_BASE + i * INT_STUB_SIZE);
 
   // Shared default IRET stub at F000:0500 — a single IRET (0xCF).
   // Unused high-numbered interrupts all point here so DOS extenders like
@@ -1168,35 +593,12 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
   const dosInts = [0x20, 0x21, 0x25, 0x26, 0x27, 0x2F];
   for (let idx = 0; idx < dosInts.length; idx++) {
     const intNum = dosInts[idx];
-    const off = idx * 5;
-    emu.memory.writeU8(DOS_KERNEL_BASE + off, 0xCD);
-    emu.memory.writeU8(DOS_KERNEL_BASE + off + 1, intNum);
-    emu.memory.writeU8(DOS_KERNEL_BASE + off + 2, 0xCA);
-    emu.memory.writeU8(DOS_KERNEL_BASE + off + 3, 0x02);
-    emu.memory.writeU8(DOS_KERNEL_BASE + off + 4, 0x00);
+    const off = idx * INT_STUB_SIZE;
+    installInterruptStub(cpu, emu, intNum, DOS_KERNEL_BASE + off);
     defaultVec.set(intNum, (DOS_KERNEL_SEG << 16) | off);
   }
 
-  // Mouse callback return trampoline at F000:0500
-  // When the user callback does RETF, it arrives here.
-  // The stack contains all saved registers + FLAGS/CS/IP for IRET.
-  // This code restores everything and returns to the interrupted program.
-  {
-    const TRAMP = BIOS_BASE + 0x0500; // F000:0500
-    const code = [
-      0x07,       // POP ES
-      0x1F,       // POP DS
-      0x5F,       // POP DI
-      0x5E,       // POP SI
-      0x5D,       // POP BP
-      0x5A,       // POP DX
-      0x59,       // POP CX
-      0x5B,       // POP BX
-      0x58,       // POP AX
-      0xCF,       // IRET → pops IP, CS, FLAGS
-    ];
-    for (let j = 0; j < code.length; j++) emu.memory.writeU8(TRAMP + j, code[j]);
-  }
+  for (const [vector, address] of installHardwareHandlers(cpu, emu)) defaultVec.set(vector, address);
 
   for (let i = 0; i < 256; i++) {
     const vec = defaultVec.get(i)!;
@@ -1276,16 +678,15 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
   emu.memory.writeU8(sftBase + 0x0E, 0x00);
   emu.memory.writeU8(sftBase + 0x0F, 0x00);
 
-  if (emu.dosEnableXms) setupXmsStub(emu.memory);
-  if (emu.dosEnableDpmi) setupDpmiStub(emu.memory);
 
   if (emu.dosEnableEms) {
     // EMS device driver header at E000:0000 so programs can detect EMS
     // by checking the device name "EMMXXXX0" at INT 67h segment:000Ah.
     setupEmsDeviceHeader(emu.memory);
     // Override INT 67h vector to point to E000 segment (after the IVT loop)
-    const emsVec = (EMS_DEVICE_SEG << 16) | 0x0000;
-    emu.memory.writeU16(0x67 * 4, 0x0000);
+    const emsVec = (EMS_DEVICE_SEG << 16) | EMS_ENTRY_OFF;
+    installInterruptStub(cpu, emu, 0x67, EMS_DEVICE_SEG * 16 + EMS_ENTRY_OFF);
+    emu.memory.writeU16(0x67 * 4, EMS_ENTRY_OFF);
     emu.memory.writeU16(0x67 * 4 + 2, EMS_DEVICE_SEG);
     emu._dosBiosDefaultVectors.set(0x67, emsVec);
     emu._dosIntVectors.set(0x67, emsVec);
@@ -1326,7 +727,7 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
   const UCDOS_STUB_SEG = 0xF000;
   const UCDOS_STUB_OFF = 0x0900;
   const ucdosLin = UCDOS_STUB_SEG * 16 + UCDOS_STUB_OFF;
-  emu.memory.writeU8(ucdosLin, 0xCF); // IRET at entry point
+  installInterruptStub(cpu, emu, 0x79, ucdosLin);
   // "TP" signature at SEG:0104 = F000:0104 = linear 0xF0104
   const sigAddr = UCDOS_STUB_SEG * 16 + 0x0104;
   emu.memory.writeU8(sigAddr, 0x54);     // 'T'
@@ -1356,6 +757,8 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
     emu.memory.writeU8(BIOS_BASE + int75off + 1, 0xCF); // IRET
   }
 
+  emu._dosLastTimerTick = performance.now();
+
   // Heap/virtual allocator
   const imageEnd = mz.loadSegment * 16 + mz.imageSize + 0x100;
   emu.heapBase = ((imageEnd + 0xF) & ~0xF);
@@ -1370,17 +773,8 @@ function setupDosEnvironment(emu: Emulator, mz: import('./mz-loader').LoadedMZ):
   // identity-mapped page.
   emu.dosAudio.readMemory = (addr: number) => emu.memory.readPhysicalU8(addr);
   emu.dosAudio.writeMemory = (addr: number, val: number) => emu.memory.writeU8(addr, val);
-  emu.dosAudio.onSBIRQ = () => {
-    const intNum = emu._picMasterBase + 7; // IRQ 7
-    if (!(emu._picMasterMask & 0x80) && !emu._pendingHwInts.includes(intNum))
-      emu._pendingHwInts.push(intNum);
-  };
-  // Wire GUS IRQ (IRQ 5)
-  emu.dosAudio.onGUSIRQ = () => {
-    const intNum = emu._picMasterBase + 5; // IRQ 5
-    if (!(emu._picMasterMask & 0x20) && !emu._pendingHwInts.includes(intNum))
-      emu._pendingHwInts.push(intNum);
-  };
+  emu.dosAudio.onSBIRQ = () => cpu.pic.raise(IRQ_SOUND_BLASTER);
+  emu.dosAudio.onGUSIRQ = () => cpu.pic.raise(IRQ_GUS);
   emu.dosAudio.gus.readMemory = (addr: number) => emu.memory.readPhysicalU8(addr);
 }
 

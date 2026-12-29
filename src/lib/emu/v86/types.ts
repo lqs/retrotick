@@ -1,10 +1,19 @@
 // Public types for the v86 backend.
 
 export interface V86Cpu {
+    wasm_memory: WebAssembly.Memory;
+    get_pic_addr_master(): number;
+    get_pic_addr_slave(): number;
+    device_raise_irq(irq: number): void;
+    device_lower_irq(irq: number): void;
+    handle_irqs(): void;
+    run_hardware_timers(...args: unknown[]): number;
     reg32: Int32Array;            // [EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI]
     sreg: Uint16Array;            // [ES, CS, SS, DS, FS, GS]
     cr: Int32Array;               // [CR0..CR4]
     flags: Int32Array;
+    flags_changed: Int32Array;
+    get_eflags(): number;
     instruction_pointer: Int32Array;
     get_real_eip(): number;
     full_clear_tlb(): void;

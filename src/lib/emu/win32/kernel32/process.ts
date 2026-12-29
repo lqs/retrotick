@@ -1,7 +1,6 @@
 import type { Emulator } from '../../emulator';
-import { initThreadTEB } from '../../emu-thunks-pe';
-
-const IMAGE_SUBSYSTEM_WINDOWS_CUI = 3;
+import type { ChildProcessHandle } from './create-process';
+import type { KernelRuntime } from '../../v86/kernel-runtime';
 
 /** Build EXCEPTION_RECORD + CONTEXT and dispatch to the SEH handler chain.
  *  The caller must already have popped its own thunk frame off the stack;
@@ -69,32 +68,6 @@ export function raiseSehException(
   return undefined;
 }
 
-/** Check if an exe buffer is a console (CUI) subsystem app */
-function isConsoleExe(data: ArrayBuffer): boolean {
-  const view = new DataView(data);
-  if (data.byteLength < 64) return false;
-  const peOffset = view.getUint32(0x3C, true);
-  if (peOffset + 0x5C > data.byteLength) return false;
-  if (view.getUint32(peOffset, true) !== 0x00004550) return false;
-  const subsystem = view.getUint16(peOffset + 0x5C, true);
-  return subsystem === IMAGE_SUBSYSTEM_WINDOWS_CUI;
-}
-
-// Strip the first token (program name) from a Windows command line, returning only the arguments
-function stripProgramName(cmdLine: string): string {
-  const trimmed = cmdLine.trimStart();
-  if (!trimmed) return '';
-  let rest: string;
-  if (trimmed.startsWith('"')) {
-    const end = trimmed.indexOf('"', 1);
-    rest = end > 0 ? trimmed.substring(end + 1) : '';
-  } else {
-    const sp = trimmed.indexOf(' ');
-    rest = sp > 0 ? trimmed.substring(sp) : '';
-  }
-  return rest.trimStart();
-}
-
 export function registerProcess(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
@@ -139,6 +112,12 @@ export function registerProcess(emu: Emulator): void {
       const ok = krt?.terminateProcess?.(kinfo.kpid, uExitCode);
       console.log(`[PROCESS] TerminateProcess: v86 pid=0x${kinfo.kpid.toString(16)} ok=${ok}`);
       return ok ? 1 : 0;
+    }
+
+    const child = emu.handles.get<Partial<ChildProcessHandle>>(hProcess);
+    if (child?.childExited !== undefined) {
+      if (!child.childExited) child.terminate?.();
+      return 1;
     }
 
     // Check if it's a handle to a child process or the current process
@@ -308,6 +287,7 @@ export function registerProcess(emu: Emulator): void {
   kernel32.register('SetErrorMode', 1, () => 0);
   kernel32.register('GetErrorMode', 0, () => 0);
   const CREATE_SUSPENDED = 0x00000004;
+  const DEFAULT_STACK_SIZE = 0x100000;
   kernel32.register('CreateThread', 6, () => {
     const _lpThreadAttributes = emu.readArg(0);
     const dwStackSize = emu.readArg(1);
@@ -317,92 +297,34 @@ export function registerProcess(emu: Emulator): void {
     const lpThreadId = emu.readArg(5);
 
     // Kernel backend: a real schedulable thread sharing the process address space.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const krt = emu._v86Runtime as any;
-    if (krt && krt.createThread && krt.current) {
-      const t = krt.createThread(krt.current, lpStartAddress, lpParameter, dwStackSize || 0x100000);
-      if (lpThreadId) emu.memory.writeU32(lpThreadId, t.tid);
-      console.log(`[THREAD] (kernel) CreateThread tid=${t.tid} start=0x${lpStartAddress.toString(16)} param=0x${lpParameter.toString(16)}`);
-      return emu.handles.alloc('thread', { ktid: t.tid });
-    }
-
-    // Create the thread with its own stack and TEB
-    const thread = emu.createThread(lpStartAddress, lpParameter, dwStackSize);
-
-    // Set up TEB for the new thread (reuse PEB from main thread)
-    const mainTeb = emu.cpu.fsBase;
-    const mainPeb = emu.memory.readU32(mainTeb + 0x30);
-    const teb = initThreadTEB(emu, thread.stackTop, thread.id, mainPeb);
-    thread.state.fsBase = teb;
-
-    if (dwCreationFlags & CREATE_SUSPENDED) {
-      thread.suspended = true;
-    }
-
-    if (lpThreadId) emu.memory.writeU32(lpThreadId, thread.id);
-
-    console.log(`[THREAD] CreateThread id=${thread.id} start=0x${lpStartAddress.toString(16)} param=0x${lpParameter.toString(16)} stack=0x${thread.stackTop.toString(16)} suspended=${thread.suspended}`);
-
-    return emu.handles.alloc('thread', { threadId: thread.id });
+    const kernel = emu._v86Runtime as KernelRuntime;
+    const t = kernel.createThread(kernel.current!, lpStartAddress, lpParameter, dwStackSize || DEFAULT_STACK_SIZE,
+      (dwCreationFlags & CREATE_SUSPENDED) !== 0);
+    if (lpThreadId) emu.memory.writeU32(lpThreadId, t.tid);
+    console.log(`[THREAD] CreateThread tid=${t.tid} start=0x${lpStartAddress.toString(16)} param=0x${lpParameter.toString(16)}`);
+    return emu.handles.alloc('thread', { ktid: t.tid });
   });
 
   // Thread/priority stubs
   kernel32.register('GetCurrentThread', 0, () => 0xFFFFFFFE); // pseudo-handle
   kernel32.register('ExitThread', 1, () => {
-    const exitCode = emu.readArg(0);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const krt = emu._v86Runtime as any;
-    if (krt && krt.requestThreadExit) { krt.requestThreadExit(); return undefined; }
-    if (emu.currentThread) {
-      emu.currentThread.exited = true;
-      emu.currentThread.exitCode = exitCode;
-      const next = emu.getNextRunnableThread();
-      if (next) {
-        emu.switchToThread(next);
-        return undefined; // skip thunk completion — we switched threads
-      }
-      // Threads blocked in GetMessage/Sleep are still alive — switch to one
-      // and idle until its async resume fires.
-      const waiter = emu.threads.find(t => !t.exited && t !== emu.currentThread);
-      if (waiter) {
-        emu.switchToThread(waiter);
-        return undefined;
-      }
-    }
-    // Last thread — halt
-    emu.exitedNormally = true;
-    emu.halted = true;
-    return 0;
+    (emu._v86Runtime as KernelRuntime).requestThreadExit();
+    return undefined;
   });
   kernel32.register('GetPriorityClass', 1, () => 0x20); // NORMAL_PRIORITY_CLASS
   kernel32.register('SetPriorityClass', 2, () => 1);
   kernel32.register('GetThreadPriority', 1, () => 0); // THREAD_PRIORITY_NORMAL
   kernel32.register('SetThreadPriority', 2, () => 1);
   kernel32.register('SetThreadAffinityMask', 2, () => 1); // previous affinity mask
-  kernel32.register('ResumeThread', 1, () => {
-    const hThread = emu.readArg(0);
-    const info = emu.handles.get<{ threadId?: number }>(hThread);
-    if (info?.threadId) {
-      const thread = emu.threads.find(t => t.id === info.threadId);
-      if (thread && thread.suspended) {
-        thread.suspended = false;
-        return 1; // previous suspend count was 1
-      }
-    }
-    return 0; // previous suspend count
-  });
-  kernel32.register('SuspendThread', 1, () => {
-    const hThread = emu.readArg(0);
-    const info = emu.handles.get<{ threadId?: number }>(hThread);
-    if (info?.threadId) {
-      const thread = emu.threads.find(t => t.id === info.threadId);
-      if (thread) {
-        thread.suspended = true;
-        return 0; // previous suspend count was 0
-      }
-    }
-    return 0;
-  });
+  /** Returns the previous suspend count */
+  const setThreadSuspended = (suspended: boolean): number => {
+    const kernel = emu._v86Runtime as KernelRuntime;
+    const tid = emu.handles.get<{ ktid?: number }>(emu.readArg(0))?.ktid;
+    const thread = tid === undefined ? undefined : kernel.procByTid(tid);
+    return thread && kernel.setSuspended(thread, suspended) ? 1 : 0;
+  };
+  kernel32.register('ResumeThread', 1, () => setThreadSuspended(false));
+  kernel32.register('SuspendThread', 1, () => setThreadSuspended(true));
   kernel32.register('GetProcessAffinityMask', 3, () => {
     const procMaskPtr = emu.readArg(1);
     const sysMaskPtr = emu.readArg(2);
@@ -430,191 +352,6 @@ export function registerProcess(emu: Emulator): void {
   });
   kernel32.register('SetProcessAffinityMask', 2, () => 1);
   kernel32.register('SetProcessShutdownParameters', 2, () => 1);
-  kernel32.register('CreateProcessA', 10, () => {
-    const lpApplicationName = emu.readArg(0);
-    const lpCommandLine = emu.readArg(1);
-    // args 2-7: security attrs, inherit, flags, env, curdir, startupinfo
-    const lpProcessInformation = emu.readArg(9);
-
-    let exePath = '';
-    let cmdLine = '';
-    if (lpApplicationName) {
-      exePath = emu.memory.readCString(lpApplicationName);
-    }
-    if (lpCommandLine) {
-      cmdLine = emu.memory.readCString(lpCommandLine);
-    }
-    if (!exePath && cmdLine) {
-      const trimmed = cmdLine.trimStart();
-      if (trimmed.startsWith('"')) {
-        const end = trimmed.indexOf('"', 1);
-        exePath = end > 0 ? trimmed.substring(1, end) : trimmed.substring(1);
-      } else {
-        const sp = trimmed.indexOf(' ');
-        exePath = sp > 0 ? trimmed.substring(0, sp) : trimmed;
-      }
-    }
-
-
-    const lastSlash = Math.max(exePath.lastIndexOf('\\'), exePath.lastIndexOf('/'));
-    const baseName = lastSlash >= 0 ? exePath.substring(lastSlash + 1) : exePath;
-
-    let lowerBase = baseName.toLowerCase();
-    const candidates = [lowerBase];
-    if (!lowerBase.includes('.')) candidates.push(lowerBase + '.exe');
-    let found = false;
-    let matchedName = baseName;
-    for (const candidate of candidates) {
-      for (const [name] of emu.additionalFiles) {
-        const nameLower = name.toLowerCase();
-        // Match by exact name or by trailing basename (after / or \)
-        const nameBase = nameLower.includes('/') ? nameLower.substring(nameLower.lastIndexOf('/') + 1)
-          : nameLower.includes('\\') ? nameLower.substring(nameLower.lastIndexOf('\\') + 1)
-          : nameLower;
-        if (nameLower === candidate || nameBase === candidate) {
-          found = true;
-          matchedName = name;
-          break;
-        }
-      }
-      if (found) break;
-    }
-
-    if (!found) {
-      console.log(`[CreateProcessA] exe not found: "${exePath}" (baseName="${baseName}")`);
-      return 0;
-    }
-
-    // Pass only the arguments (strip program name) so the child doesn't see the exe name twice
-    const childArgs = stripProgramName(cmdLine);
-    const childExeData = emu.additionalFiles.get(matchedName);
-
-    // Kernel backend: spawn a real concurrent process with its own address space.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const krt = emu._v86Runtime as any;
-    if (krt && krt.spawn && childExeData) {
-      const childProc = krt.spawn(childExeData, matchedName, childArgs, emu.pid || 0);
-      if (childProc) {
-        if (lpProcessInformation) {
-          const hProcess = emu.handles.alloc('process', { kpid: childProc.pid, name: matchedName });
-          const hThread = emu.handles.alloc('thread', { kpid: childProc.pid, name: matchedName });
-          emu.memory.writeU32(lpProcessInformation, hProcess);
-          emu.memory.writeU32(lpProcessInformation + 4, hThread);
-          emu.memory.writeU32(lpProcessInformation + 8, childProc.pid);
-          emu.memory.writeU32(lpProcessInformation + 12, childProc.pid + 1);
-        }
-        console.log(`[CreateProcessA] spawned ${matchedName} as pid ${childProc.pid}`);
-        return 1;
-      }
-    }
-
-    if (lpProcessInformation) {
-      const hProcess = emu.handles.alloc('process', { name: matchedName });
-      const hThread = emu.handles.alloc('thread', { name: matchedName });
-      emu.memory.writeU32(lpProcessInformation, hProcess);
-      emu.memory.writeU32(lpProcessInformation + 4, hThread);
-      emu.memory.writeU32(lpProcessInformation + 8, 100);
-      emu.memory.writeU32(lpProcessInformation + 12, 101);
-    }
-
-    if (emu.isConsole && childExeData && isConsoleExe(childExeData) && emu.onCreateChildConsole) {
-      const hProcess = lpProcessInformation ? emu.memory.readU32(lpProcessInformation) : 0;
-      emu.onCreateChildConsole(matchedName, childArgs, hProcess);
-    } else if (emu.onCreateProcess) {
-      emu.onCreateProcess(matchedName, childArgs);
-    }
-
-
-    return 1;
-  });
-
-  kernel32.register('CreateProcessW', 10, () => {
-    const lpApplicationName = emu.readArg(0);
-    const lpCommandLine = emu.readArg(1);
-    // args 2-7: security attrs, inherit, flags, env, curdir, startupinfo
-    const lpProcessInformation = emu.readArg(9);
-
-    // Extract exe name from application name or command line
-    let exePath = '';
-    let cmdLine = '';
-    if (lpApplicationName) {
-      exePath = emu.memory.readUTF16String(lpApplicationName);
-    }
-    if (lpCommandLine) {
-      cmdLine = emu.memory.readUTF16String(lpCommandLine);
-    }
-    if (!exePath && cmdLine) {
-      // Extract exe path from command line (first token)
-      const trimmed = cmdLine.trimStart();
-      if (trimmed.startsWith('"')) {
-        const end = trimmed.indexOf('"', 1);
-        exePath = end > 0 ? trimmed.substring(1, end) : trimmed.substring(1);
-      } else {
-        const sp = trimmed.indexOf(' ');
-        exePath = sp > 0 ? trimmed.substring(0, sp) : trimmed;
-      }
-    }
-
-    // Extract base filename
-    const lastSlash = Math.max(exePath.lastIndexOf('\\'), exePath.lastIndexOf('/'));
-    const baseName = lastSlash >= 0 ? exePath.substring(lastSlash + 1) : exePath;
-
-    // Check if we have this file in additionalFiles (try with .exe if no extension)
-    let lowerBase = baseName.toLowerCase();
-    const candidates = [lowerBase];
-    if (!lowerBase.includes('.')) candidates.push(lowerBase + '.exe');
-    let found = false;
-    let matchedName = baseName;
-    for (const candidate of candidates) {
-      for (const [name] of emu.additionalFiles) {
-        const nameLower = name.toLowerCase();
-        const nameBase = nameLower.includes('/') ? nameLower.substring(nameLower.lastIndexOf('/') + 1)
-          : nameLower.includes('\\') ? nameLower.substring(nameLower.lastIndexOf('\\') + 1)
-          : nameLower;
-        if (nameLower === candidate || nameBase === candidate) {
-          found = true;
-          matchedName = name;
-          break;
-        }
-      }
-      if (found) break;
-    }
-
-    // Fill PROCESS_INFORMATION struct (hProcess, hThread, dwProcessId, dwThreadId)
-    if (lpProcessInformation) {
-      const hProcess = emu.handles.alloc('process', { name: matchedName });
-      const hThread = emu.handles.alloc('thread', { name: matchedName });
-      emu.memory.writeU32(lpProcessInformation, hProcess);
-      emu.memory.writeU32(lpProcessInformation + 4, hThread);
-      emu.memory.writeU32(lpProcessInformation + 8, 100); // dwProcessId
-      emu.memory.writeU32(lpProcessInformation + 12, 101); // dwThreadId
-    }
-
-    if (!found) {
-      // Return success anyway - fill process info so the caller doesn't crash
-      if (lpProcessInformation) {
-        const hProcess = emu.handles.alloc('process', { name: baseName });
-        const hThread = emu.handles.alloc('thread', { name: baseName });
-        emu.memory.writeU32(lpProcessInformation, hProcess);
-        emu.memory.writeU32(lpProcessInformation + 4, hThread);
-        emu.memory.writeU32(lpProcessInformation + 8, 100);
-        emu.memory.writeU32(lpProcessInformation + 12, 101);
-      }
-      return 1;
-    }
-
-    // Pass only the arguments (strip program name) so the child doesn't see the exe name twice
-    const childArgs = stripProgramName(cmdLine);
-    const childExeData = emu.additionalFiles.get(matchedName);
-    if (emu.isConsole && childExeData && isConsoleExe(childExeData) && emu.onCreateChildConsole) {
-      const hProcess = lpProcessInformation ? emu.memory.readU32(lpProcessInformation) : 0;
-      emu.onCreateChildConsole(matchedName, childArgs, hProcess);
-    } else if (emu.onCreateProcess) {
-      emu.onCreateProcess(matchedName, childArgs);
-    }
-
-    return 1; // success
-  });
   kernel32.register('GetThreadTimes', 5, () => {
     // Write zeroes into the 4 FILETIME out params
     const creationTime = emu.readArg(1);
@@ -690,8 +427,6 @@ export function registerProcess(emu: Emulator): void {
   // GetTickCount64: return millisecond count as low DWORD (64-bit not possible in 32-bit return)
   kernel32.register('GetTickCount64', 0, () => Date.now() & 0x7FFFFFFF);
 
-  // WaitForSingleObjectEx: same as WaitForSingleObject
-  kernel32.register('WaitForSingleObjectEx', 3, () => 0); // WAIT_OBJECT_0
 
   // FreeLibraryAndExitThread: just return
   kernel32.register('FreeLibraryAndExitThread', 2, () => 0);

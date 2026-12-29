@@ -81,14 +81,14 @@ export function DosSettingsWindow({ onClose, onFocus, onMinimize, zIndex, focuse
             {/* Memory & PM */}
             <div style={{ marginBottom: '10px' }}>
               <div style={{ font: FONT, marginBottom: '6px', fontWeight: 'bold' }}>{t().labelMemory}</div>
-              {(['xms', 'ems', 'v86', 'dpmi'] as const).map(key => (
+              {(['xms', 'ems'] as const).map(key => (
                 <label key={key} style={radioStyle}>
                   <input
                     type="checkbox"
                     checked={settings[key]}
                     onChange={() => setSettings(s => ({ ...s, [key]: !s[key] }))}
                   />
-                  {{ xms: 'XMS (Extended Memory)', ems: 'EMS / VCPI (EMM386)', v86: 'V86 mode (EMM386-like)', dpmi: 'DPMI 0.9 (experimental)' }[key]}
+                  {{ xms: 'XMS (Extended Memory)', ems: 'EMS (Expanded Memory)' }[key]}
                 </label>
               ))}
             </div>
@@ -134,19 +134,6 @@ export function DosSettingsWindow({ onClose, onFocus, onMinimize, zIndex, focuse
                   <option key={hz} value={hz}>{hz} Hz</option>
                 ))}
               </select>
-            </div>
-
-            {/* JIT compiler */}
-            <div style={{ marginBottom: '10px' }}>
-              <div style={{ font: FONT, marginBottom: '6px', fontWeight: 'bold' }}>{t().labelJit}</div>
-              <label style={{ ...radioStyle, marginBottom: 0 }}>
-                <input
-                  type="checkbox"
-                  checked={settings.jitEnabled}
-                  onChange={() => setSettings(s => ({ ...s, jitEnabled: !s.jitEnabled }))}
-                />
-                {t().jitExperimental}
-              </label>
             </div>
 
             {/* Debug */}

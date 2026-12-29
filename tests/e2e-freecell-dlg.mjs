@@ -4,7 +4,6 @@ const cards = fs.readFileSync(new URL('../examples/cards.dll', import.meta.url))
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 820, height: 660 } });
 const logs=[]; page.on('console',m=>logs.push(m.text()));
-await page.addInitScript(() => localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true })));
 await page.goto('http://localhost:5173/', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });
 const b64=(b)=>b.toString('base64');

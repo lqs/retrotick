@@ -387,7 +387,7 @@ export function Window({
             >
               {iconUrl ? (
                 <img src={iconUrl} style={{
-                  display: 'block', width: '16px', height: '16px',
+                  display: 'block', width: '16px', height: '16px', objectFit: 'contain',
                   imageRendering: 'pixelated', pointerEvents: 'none',
                 }} />
               ) : (

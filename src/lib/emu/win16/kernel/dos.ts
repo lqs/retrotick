@@ -1,6 +1,27 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import type { KernelState } from './index';
-import { handleInt21 } from '../../dos/int21';
+import { WIN_FLAGS } from '../../ne-loader';
+import { handleDosInt } from '../../dos/index';
+import { TILE_SIZE, hwSelector } from '../../ne-selectors';
+import { getEnvironmentSelector } from './psp';
+
+const DOS_INT = 0x21;
+const DOS_GET_VECTOR = 0x35;
+const BIOS_ROM_WINDOW = 0x1F;
+
+/** DOS and BIOS services for a protected-mode program */
+export function handleNeInterrupt(emu: Emulator, vector: number): boolean {
+  const { cpu } = emu;
+  const service = cpu.getReg8(4);
+  if (!handleDosInt(cpu, vector, emu)) return false;
+  if (vector === DOS_INT && service === DOS_GET_VECTOR && !cpu.segBases.has(cpu.es)) {
+    // Default handlers live in the BIOS; programs need a selector they can load
+    const rom = hwSelector(BIOS_ROM_WINDOW);
+    if (!cpu.segBases.has(rom)) cpu.segBases.set(rom, rom * TILE_SIZE);
+    cpu.es = rom;
+  }
+  return true;
+}
 
 export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: KernelState): void {
   const fs = emu.fs;
@@ -24,7 +45,7 @@ export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: Ker
   // Delegates to the shared INT 21h handler in dos-int.ts
   // Must return current DX:AX so emuCompleteThunk16 preserves the INT 21h results
   kernel.register('DOS3Call', 0, () => {
-    handleInt21(emu.cpu, emu);
+    handleNeInterrupt(emu, DOS_INT);
     const retAx = emu.cpu.reg[0] & 0xFFFF;
     const retDx = emu.cpu.reg[2] & 0xFFFF;
     return (retDx << 16) | retAx;
@@ -34,18 +55,11 @@ export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: Ker
   kernel.register('GetExeVersion', 0, () => 0x030A, 105);
 
   // --- Ordinal 131: GetDOSEnvironment() — 0 bytes ---
-  kernel.register('GetDOSEnvironment', 0, () => {
-    const envAddr = emu.allocHeap(4);
-    emu.memory.writeU8(envAddr, 0);
-    emu.memory.writeU8(envAddr + 1, 0);
-    const seg = emu.cpu.ds;
-    emu.cpu.setReg16(2, seg);
-    emu.cpu.reg[0] = (emu.cpu.reg[0] & 0xFFFF0000) | (envAddr & 0xFFFF);
-    return (seg << 16) | (envAddr & 0xFFFF);
-  }, 131);
+  // Returns a far pointer to a block of NUL-terminated strings ending in an empty one
+  kernel.register('GetDOSEnvironment', 0, () => getEnvironmentSelector(emu, state) * TILE_SIZE, 131);
 
   // --- Ordinal 132: GetWinFlags() — 0 bytes ---
-  kernel.register('GetWinFlags', 0, () => 0x0413, 132);
+  kernel.register('GetWinFlags', 0, () => WIN_FLAGS, 132);
 
   // --- Ordinal 134: GetWindowsDirectory(ptr word) — 6 bytes (ptr+word) ---
   kernel.register('GetWindowsDirectory', 6, () => {

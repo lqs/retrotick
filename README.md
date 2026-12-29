@@ -73,6 +73,8 @@ We strongly recommend contributing with [Claude Code](https://claude.ai/code) or
 
 This project is released under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). The initial codebase was generated entirely by AI. You are free to use, modify, and distribute this project for any purpose without attribution. Third-party dependencies retain their own licenses (MIT).
 
+`public/dos/CWSDPMI.EXE` is CWSDPMI r7, Copyright (C) 1995-2010 Charles W Sandmann, distributed unmodified. You have the right to receive its source code and binary updates; both are available from the [DJGPP archive](http://www.delorie.com/pub/djgpp/current/v2misc/) (`csdpmi7s.zip`, `csdpmi7b.zip`).
+
 ## Disclaimer
 
 Like QEMU, DOSBox, Wine, and other emulators, RetroTick implements documented public interfaces (x86 instruction set, Win32 API, PE/NE/MZ file formats) and does not contain code derived from any proprietary implementation. During development, AI coding tools were used and may have inspected bytes from test executables to diagnose compatibility issues, much like a developer using a debugger or hex editor. Such analysis only reveals which public APIs and x86 instructions a program uses, not its proprietary logic.

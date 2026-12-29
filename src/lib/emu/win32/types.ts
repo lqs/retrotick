@@ -26,6 +26,12 @@ export const WM_NOTIFY = 0x004E;
 export const WM_NCCREATE = 0x0081;
 export const WM_NCDESTROY = 0x0082;
 export const WM_NCCALCSIZE = 0x0083;
+export const WM_VKEYTOITEM = 0x002E;
+export const WM_CHARTOITEM = 0x002F;
+export const WM_QUERYDRAGICON = 0x0037;
+export const WM_COMPAREITEM = 0x0039;
+export const WM_INITDIALOG = 0x0110;
+export const WM_CTLCOLORMSGBOX = 0x0132;
 export const WM_NCHITTEST = 0x0084;
 export const WM_NCPAINT = 0x0085;
 export const WM_NCACTIVATE = 0x0086;
@@ -34,6 +40,7 @@ export const WM_KEYDOWN = 0x0100;
 export const WM_KEYUP = 0x0101;
 export const WM_CHAR = 0x0102;
 export const WM_SYSKEYDOWN = 0x0104;
+export const WM_SYSCHAR = 0x0106;
 export const WM_SYSKEYUP = 0x0105;
 export const WM_COMMAND = 0x0111;
 export const WM_SYSCOMMAND = 0x0112;
@@ -127,6 +134,7 @@ export const PATCOPY = 0x00F00021;
 export const PATPAINT = 0x00FB0A09;
 export const PATINVERT = 0x005A0049;
 export const BLACKNESS = 0x00000042;
+export const DSTINVERT = 0x00550009;
 export const WHITENESS = 0x00FF0062;
 export const DSNA = 0x00220326;      // dst = dst AND NOT src ("DSna")
 export const PSDPXAX = 0x00B8074A;   // dst = pat XOR (dst AND (pat XOR src)) ("PSDPxax")
@@ -251,6 +259,12 @@ export const DT_CENTER = 0x00000001;
 export const DT_RIGHT = 0x00000002;
 export const DT_VCENTER = 0x00000004;
 export const DT_BOTTOM = 0x00000008;
+export const DT_WORDBREAK = 0x00000010;
+export const DT_EXPANDTABS = 0x00000040;
+export const DT_CALCRECT = 0x00000400;
+export const DT_NOPREFIX = 0x00000800;
+export const DT_END_ELLIPSIS = 0x00008000;
+export const DT_WORD_ELLIPSIS = 0x00040000;
 export const DT_SINGLELINE = 0x00000020;
 export const DT_NOCLIP = 0x00000100;
 
@@ -304,11 +318,23 @@ export const GWL_EXSTYLE = -20;
 export const GWLP_USERDATA = -21;
 export const GWLP_WNDPROC = -4;
 
+// File attributes
+export const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+
 // Registry
 export const ERROR_SUCCESS = 0;
 export const ERROR_FILE_NOT_FOUND = 2;
+export const ERROR_PATH_NOT_FOUND = 3;
+export const ERROR_INVALID_HANDLE = 6;
+export const ERROR_NOT_ENOUGH_MEMORY = 8;
+export const ERROR_NO_MORE_FILES = 18;
+export const ERROR_FILE_EXISTS = 80;
+export const ERROR_INVALID_PARAMETER = 87;
+export const ERROR_ALREADY_EXISTS = 183;
 export const ERROR_MORE_DATA = 234;
 export const ERROR_NO_MORE_ITEMS = 259;
+export const ERROR_DIRECTORY = 267;
+export const ERROR_INVALID_ADDRESS = 487;
 export const HKEY_CURRENT_USER = 0x80000001;
 
 // Heap flags
@@ -383,6 +409,7 @@ export const SC_MAXIMIZE = 0xF030;
 export const SC_RESTORE = 0xF120;
 
 // WinMine specific
+export const WA_ACTIVE = 1;
 export const WA_INACTIVE = 0;
 
 // DIB / BI constants

@@ -1,5 +1,4 @@
 import type { Emulator } from '../emulator';
-import { emuCompleteThunk } from '../emu-exec';
 
 function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
   const _hwnd = emu.readArg(0);
@@ -23,17 +22,14 @@ function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
     extraInfo = title.substring(hashIdx + 1);
   }
 
-  const stackBytes = emu._currentThunkStackBytes;
-  emu.waitingForMessage = true;
+  const complete = emu.suspendCall();
   emu.onShowCommonDialog?.({
     type: 'about',
     caption,
     extraInfo,
     otherText,
     onDismiss: () => {
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, 1, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
+      complete(() => 1);
     },
   });
   return undefined;

@@ -182,7 +182,7 @@ export function Taskbar({ runningApps, focusedAppId, onActivateApp, onMinimizeAp
               }}
             >
               {app.iconUrl ? (
-                <img src={app.iconUrl} style={{ width: '16px', height: '16px', flexShrink: 0, imageRendering: 'pixelated' }} />
+                <img src={app.iconUrl} style={{ width: '16px', height: '16px', objectFit: 'contain', flexShrink: 0, imageRendering: 'pixelated' }} />
               ) : app.iconElement ? (
                 <span style={{ display: 'inline-flex', width: '16px', height: '16px', flexShrink: 0 }}>{app.iconElement}</span>
               ) : null}

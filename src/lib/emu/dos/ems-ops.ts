@@ -1,6 +1,6 @@
 // EMS sub-function handlers (AH=4E, 50, 53, 57) — split from ems.ts for size
 
-import type { CPU } from '../x86/cpu';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 import { EMS_PAGE_FRAME_SEG, EMS_PAGE_SIZE, EAX, EBX, ECX, EDX, saveBack, mapPage, unmapPage } from './ems';
 

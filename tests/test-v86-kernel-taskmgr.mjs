@@ -36,6 +36,24 @@ const finish = (ok, msg) => { console.log(`\n[RESULT] taskmgr multi-process: ${o
     const names = [...new Set(live.map(p => p.emu?.exeName).filter(Boolean))];
     console.log(`[taskmgr] window=0x${(emu.mainWindow >>> 0).toString(16)} live kernel processes: ${names.join(', ')} (pids ${pids.join(', ')})`);
 
+    // Controls that a dialog template leaves hidden stay hidden (one graph per possible CPU here).
+    const WS_VISIBLE = 0x10000000, BS_OWNERDRAW = 0x0B;
+    const buttons = [...emu.handles.findByType('window')].map(([, w]) => w)
+        .filter(w => w.classInfo.className.toUpperCase() === 'BUTTON' && (w.style & 0x0F) === BS_OWNERDRAW);
+    const hidden = buttons.filter(w => !(w.style & WS_VISIBLE));
+    if (!hidden.length || hidden.some(w => w.visible)) return finish(false, `(${hidden.filter(w => w.visible).length} of ${hidden.length} hidden graphs are shown)`);
+
+    // An invalidated owner-drawn button makes its parent paint it.
+    const graph = buttons.find(w => w.visible);
+    emu.drawItemStructAddr = 0;
+    graph.needsPaint = true;
+    emu.postMessage(emu.mainWindow, 0, 0, 0);
+    await sleep(500);
+    if (graph.needsPaint || !emu.drawItemStructAddr) return finish(false, '(invalidated graph was not drawn)');
+
+    const { idle, busy } = rt.cpuTimes();
+    if (!(idle > 0 && busy > 0)) return finish(false, `(CPU times idle=${idle} busy=${busy})`);
+
     const ok = hasWindow && pids.length >= 2 && names.some(n => /taskmgr/i.test(n)) && names.some(n => /calc/i.test(n));
     finish(ok, `(window=${hasWindow}, ${pids.length} concurrent processes with distinct CR3s)`);
 })();

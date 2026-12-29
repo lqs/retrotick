@@ -5,7 +5,6 @@ const calc = fs.readFileSync(new URL('../examples/calc.exe', import.meta.url));
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
 const logs=[]; page.on('console',m=>logs.push(m.text()));
-await page.addInitScript(() => localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true })));
 await page.goto(APP_URL, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });
 const b64 = calc.toString('base64');

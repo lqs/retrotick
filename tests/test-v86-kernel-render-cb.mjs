@@ -19,7 +19,7 @@ emu.canvas = { width: 300, height: 300, style: {}, getContext: () => mc }; emu.c
 
 let avSeen = false, exhausted = false;
 const origErr = console.error, origWarn = console.warn;
-console.error = (...a) => { if (/kernel-AV/.test(a.join(' '))) avSeen = true; origErr(...a); };
+console.error = (...a) => { if (/kernel-(AV|exc)/.test(a.join(' '))) avSeen = true; origErr(...a); };
 console.warn = (...a) => { if (/exhausted/.test(a.join(' '))) exhausted = true; origWarn(...a); };
 
 const WM_CTLCOLORSTATIC = 0x0138, WM_CTLCOLORBTN = 0x0135;

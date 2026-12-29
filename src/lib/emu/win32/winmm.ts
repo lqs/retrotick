@@ -1,3 +1,6 @@
+import { MmTimers } from './mm-timer';
+import { registerMixer } from './winmm-mixer';
+import { registerMmio } from './winmm-mmio';
 import type { Emulator } from '../emulator';
 import { rvaToFileOffset } from '../../pe/read';
 
@@ -34,7 +37,7 @@ function parseWav(data: Uint8Array, audioCtx: AudioContext): AudioBuffer | null 
       fmtOffset = pos + 8;
     } else if (chunkId === 0x64617461) { // 'data'
       dataOffset = pos + 8;
-      dataSize = chunkSize;
+      dataSize = Math.min(chunkSize, data.length - dataOffset); // some files claim more than they hold
     }
     pos += 8 + ((chunkSize + 1) & ~1); // pad to word boundary
   }
@@ -465,41 +468,23 @@ export function registerWinmm(emu: Emulator): void {
   // timeEndPeriod(uPeriod) → MMRESULT
   winmm.register('timeEndPeriod', 1, () => 0);
 
+  const TIMERR_NOERROR = 0, MMSYSERR_INVALPARAM = 11;
+  const timers = new MmTimers(emu);
+
   // timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent) → timerID
-  const TIME_ONESHOT = 0x0000;
-  const TIME_PERIODIC = 0x0001;
-  let nextTimerId = 1;
-  winmm.register('timeSetEvent', 5, () => {
-    const uDelay = emu.readArg(0);
-    const _uResolution = emu.readArg(1);
-    const lpTimeProc = emu.readArg(2);
-    const dwUser = emu.readArg(3);
-    const fuEvent = emu.readArg(4);
-    const id = nextTimerId++;
-    const periodic = (fuEvent & TIME_PERIODIC) !== 0;
-    emu._mmTimers.set(id, {
-      callback: lpTimeProc,
-      dwUser,
-      delay: Math.max(uDelay, 1),
-      periodic,
-      nextFire: Date.now() + uDelay,
-    });
-    console.log(`[WINMM] timeSetEvent id=${id} delay=${uDelay} periodic=${periodic} callback=0x${lpTimeProc.toString(16)}`);
-    return id;
-  });
+  winmm.register('timeSetEvent', 5, () => timers.set(emu.readArg(0), emu.readArg(2), emu.readArg(3), emu.readArg(4)));
 
   // timeKillEvent(uTimerID) → MMRESULT
-  winmm.register('timeKillEvent', 1, () => {
-    const id = emu.readArg(0);
-    emu._mmTimers.delete(id);
-    return 0;
-  });
+  winmm.register('timeKillEvent', 1, () => timers.kill(emu.readArg(0)) ? TIMERR_NOERROR : MMSYSERR_INVALPARAM);
 
   // MCI — stub: return 0 (success, no-op)
   winmm.register('mciSendCommandA', 4, () => 0);
   winmm.register('mciSendCommandW', 4, () => 0);
   winmm.register('mciSendStringA', 4, () => 0);
   winmm.register('mciSendStringW', 4, () => 0);
+  // No command fails, so there is no error to describe
+  winmm.register('mciGetErrorStringA', 3, () => 0);
+  winmm.register('mciGetErrorStringW', 3, () => 0);
 
   // MIDI — stub: no devices
   winmm.register('midiOutGetNumDevs', 0, () => 0);
@@ -884,230 +869,8 @@ export function registerWinmm(emu: Emulator): void {
     return 0;
   });
 
-  // MMIO — in-memory file I/O for WAV recording/playback
-  interface MmioFile {
-    data: Uint8Array;
-    pos: number;
-    size: number;       // logical size (bytes written)
-    capacity: number;   // allocated capacity
-  }
-  const mmioFiles = new Map<number, MmioFile>();
-  let nextMmioHandle = 0x5000;
-
-  const mmioOpenImpl = () => {
-    // Ignore file name — always create in-memory file
-    const initialCap = 1024 * 1024; // 1MB initial
-    const handle = nextMmioHandle++;
-    mmioFiles.set(handle, {
-      data: new Uint8Array(initialCap),
-      pos: 0,
-      size: 0,
-      capacity: initialCap,
-    });
-    return handle;
-  };
-  winmm.register('mmioOpenA', 3, mmioOpenImpl);
-  winmm.register('mmioOpenW', 3, mmioOpenImpl);
-
-  winmm.register('mmioClose', 2, () => {
-    const hmmio = emu.readArg(0);
-    mmioFiles.delete(hmmio);
-    return 0;
-  });
-
-  winmm.register('mmioRead', 3, () => {
-    const hmmio = emu.readArg(0);
-    const pch = emu.readArg(1);
-    const cch = emu.readArg(2);
-    const f = mmioFiles.get(hmmio);
-    if (!f) return -1;
-    const toRead = Math.min(cch, f.size - f.pos);
-    if (toRead <= 0) return 0;
-    for (let i = 0; i < toRead; i++) {
-      emu.memory.writeU8(pch + i, f.data[f.pos + i]);
-    }
-    f.pos += toRead;
-    return toRead;
-  });
-
-  winmm.register('mmioWrite', 3, () => {
-    const hmmio = emu.readArg(0);
-    const pch = emu.readArg(1);
-    const cch = emu.readArg(2);
-    const f = mmioFiles.get(hmmio);
-    if (!f) return -1;
-    // Grow buffer if needed
-    const needed = f.pos + cch;
-    if (needed > f.capacity) {
-      const newCap = Math.max(f.capacity * 2, needed);
-      const newData = new Uint8Array(newCap);
-      newData.set(f.data.subarray(0, f.size));
-      f.data = newData;
-      f.capacity = newCap;
-    }
-    for (let i = 0; i < cch; i++) {
-      f.data[f.pos + i] = emu.memory.readU8(pch + i);
-    }
-    f.pos += cch;
-    if (f.pos > f.size) f.size = f.pos;
-    return cch;
-  });
-
-  winmm.register('mmioSeek', 3, () => {
-    const hmmio = emu.readArg(0);
-    const lOffset = emu.readArg(1) | 0; // signed
-    const iOrigin = emu.readArg(2);
-    const f = mmioFiles.get(hmmio);
-    if (!f) return -1;
-    let newPos: number;
-    if (iOrigin === 0) newPos = lOffset;           // SEEK_SET
-    else if (iOrigin === 1) newPos = f.pos + lOffset; // SEEK_CUR
-    else newPos = f.size + lOffset;                    // SEEK_END
-    f.pos = Math.max(0, newPos);
-    return f.pos;
-  });
-
-  // MMCKINFO struct: ckid(4), cksize(4), fccType(4), dwDataOffset(4), dwFlags(4) = 20 bytes
-  winmm.register('mmioDescend', 4, () => {
-    const hmmio = emu.readArg(0);
-    const lpck = emu.readArg(1);
-    const lpckParent = emu.readArg(2);
-    const fuDescend = emu.readArg(3);
-    const f = mmioFiles.get(hmmio);
-    if (!f) return -1;
-    const MMIO_FINDCHUNK = 0x0010;
-    const MMIO_FINDRIFF = 0x0020;
-
-    if (fuDescend & (MMIO_FINDCHUNK | MMIO_FINDRIFF)) {
-      // Search for chunk — read from current pos
-      const searchId = emu.memory.readU32(lpck); // ckid or fccType to find
-      const limit = lpckParent ? emu.memory.readU32(lpckParent + 12) + emu.memory.readU32(lpckParent + 4) + 8 : f.size;
-      while (f.pos + 8 <= limit) {
-        const ckid = (f.data[f.pos]) | (f.data[f.pos+1]<<8) | (f.data[f.pos+2]<<16) | (f.data[f.pos+3]<<24);
-        const cksize = (f.data[f.pos+4]) | (f.data[f.pos+5]<<8) | (f.data[f.pos+6]<<16) | (f.data[f.pos+7]<<24);
-        if (fuDescend & MMIO_FINDRIFF) {
-          // RIFF/LIST: check fccType at pos+8
-          if ((ckid === 0x46464952 || ckid === 0x5453494C) && f.pos + 12 <= limit) { // 'RIFF' or 'LIST'
-            const fccType = (f.data[f.pos+8]) | (f.data[f.pos+9]<<8) | (f.data[f.pos+10]<<16) | (f.data[f.pos+11]<<24);
-            if (fccType === searchId) {
-              emu.memory.writeU32(lpck, ckid);
-              emu.memory.writeU32(lpck + 4, cksize);
-              emu.memory.writeU32(lpck + 8, fccType);
-              emu.memory.writeU32(lpck + 12, f.pos + 12);
-              emu.memory.writeU32(lpck + 16, 0);
-              f.pos += 12;
-              return 0;
-            }
-          }
-        } else {
-          if (ckid === searchId) {
-            emu.memory.writeU32(lpck, ckid);
-            emu.memory.writeU32(lpck + 4, cksize);
-            emu.memory.writeU32(lpck + 8, 0);
-            emu.memory.writeU32(lpck + 12, f.pos + 8);
-            emu.memory.writeU32(lpck + 16, 0);
-            f.pos += 8;
-            return 0;
-          }
-        }
-        f.pos += 8 + ((cksize + 1) & ~1);
-      }
-      return 257; // MMIOERR_CHUNKNOTFOUND
-    }
-
-    // No search flag — just read current chunk header
-    if (f.pos + 8 > f.size) return 257;
-    const ckid = (f.data[f.pos]) | (f.data[f.pos+1]<<8) | (f.data[f.pos+2]<<16) | (f.data[f.pos+3]<<24);
-    const cksize = (f.data[f.pos+4]) | (f.data[f.pos+5]<<8) | (f.data[f.pos+6]<<16) | (f.data[f.pos+7]<<24);
-    emu.memory.writeU32(lpck, ckid);
-    emu.memory.writeU32(lpck + 4, cksize);
-    if (ckid === 0x46464952 || ckid === 0x5453494C) { // RIFF or LIST
-      const fccType = f.pos + 12 <= f.size
-        ? (f.data[f.pos+8]) | (f.data[f.pos+9]<<8) | (f.data[f.pos+10]<<16) | (f.data[f.pos+11]<<24)
-        : 0;
-      emu.memory.writeU32(lpck + 8, fccType);
-      emu.memory.writeU32(lpck + 12, f.pos + 12);
-      f.pos += 12;
-    } else {
-      emu.memory.writeU32(lpck + 8, 0);
-      emu.memory.writeU32(lpck + 12, f.pos + 8);
-      f.pos += 8;
-    }
-    emu.memory.writeU32(lpck + 16, 0);
-    return 0;
-  });
-
-  winmm.register('mmioAscend', 3, () => {
-    const hmmio = emu.readArg(0);
-    const lpck = emu.readArg(1);
-    const f = mmioFiles.get(hmmio);
-    if (!f) return -1;
-    const ckid = emu.memory.readU32(lpck);
-    const dataOffset = emu.memory.readU32(lpck + 12);
-    const dataSize = f.pos - dataOffset;
-    // Update chunk size in file
-    const sizeOffset = dataOffset - ((ckid === 0x46464952 || ckid === 0x5453494C) ? 8 : 4);
-    if (sizeOffset >= 0 && sizeOffset + 4 <= f.size) {
-      f.data[sizeOffset] = dataSize & 0xFF;
-      f.data[sizeOffset + 1] = (dataSize >> 8) & 0xFF;
-      f.data[sizeOffset + 2] = (dataSize >> 16) & 0xFF;
-      f.data[sizeOffset + 3] = (dataSize >> 24) & 0xFF;
-    }
-    // Also update MMCKINFO.cksize
-    emu.memory.writeU32(lpck + 4, dataSize);
-    // Pad to word boundary
-    if (f.pos & 1) {
-      if (f.pos < f.capacity) { f.data[f.pos] = 0; }
-      f.pos++;
-      if (f.pos > f.size) f.size = f.pos;
-    }
-    return 0;
-  });
-
-  winmm.register('mmioCreateChunk', 3, () => {
-    const hmmio = emu.readArg(0);
-    const lpck = emu.readArg(1);
-    const fuCreate = emu.readArg(2);
-    const f = mmioFiles.get(hmmio);
-    if (!f) return -1;
-    const MMIO_CREATERIFF = 0x0020;
-    const MMIO_CREATELIST = 0x0040;
-    const ckid = emu.memory.readU32(lpck);
-    const fccType = emu.memory.readU32(lpck + 8);
-
-    // Grow if needed
-    const needed = f.pos + 12;
-    if (needed > f.capacity) {
-      const newCap = Math.max(f.capacity * 2, needed);
-      const newData = new Uint8Array(newCap);
-      newData.set(f.data.subarray(0, f.size));
-      f.data = newData;
-      f.capacity = newCap;
-    }
-
-    if (fuCreate & (MMIO_CREATERIFF | MMIO_CREATELIST)) {
-      const id = (fuCreate & MMIO_CREATERIFF) ? 0x46464952 : 0x5453494C; // 'RIFF' or 'LIST'
-      f.data[f.pos] = id & 0xFF; f.data[f.pos+1] = (id>>8)&0xFF; f.data[f.pos+2] = (id>>16)&0xFF; f.data[f.pos+3] = (id>>24)&0xFF;
-      f.data[f.pos+4] = 0; f.data[f.pos+5] = 0; f.data[f.pos+6] = 0; f.data[f.pos+7] = 0; // size placeholder
-      f.data[f.pos+8] = fccType&0xFF; f.data[f.pos+9] = (fccType>>8)&0xFF; f.data[f.pos+10] = (fccType>>16)&0xFF; f.data[f.pos+11] = (fccType>>24)&0xFF;
-      emu.memory.writeU32(lpck, id);
-      emu.memory.writeU32(lpck + 4, 0);
-      emu.memory.writeU32(lpck + 12, f.pos + 12);
-      f.pos += 12;
-    } else {
-      f.data[f.pos] = ckid&0xFF; f.data[f.pos+1] = (ckid>>8)&0xFF; f.data[f.pos+2] = (ckid>>16)&0xFF; f.data[f.pos+3] = (ckid>>24)&0xFF;
-      f.data[f.pos+4] = 0; f.data[f.pos+5] = 0; f.data[f.pos+6] = 0; f.data[f.pos+7] = 0;
-      emu.memory.writeU32(lpck + 4, 0);
-      emu.memory.writeU32(lpck + 12, f.pos + 8);
-      f.pos += 8;
-    }
-    if (f.pos > f.size) f.size = f.pos;
-    emu.memory.writeU32(lpck + 16, 0);
-    return 0;
-  });
-
-  winmm.register('mmioGetInfo', 3, () => 0);
-  winmm.register('mmioSetInfo', 3, () => 0);
+  registerMmio(emu, winmm);
+  registerMixer(winmm);
 
   // Joystick APIs
   const JOYERR_UNPLUGGED = 167;

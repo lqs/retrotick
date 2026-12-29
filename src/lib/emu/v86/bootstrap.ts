@@ -49,6 +49,8 @@ import { registerOpengl32 } from '../win32/opengl32';
 import { registerGlu32 } from '../win32/glu32';
 import { registerDdraw } from '../win32/ddraw';
 import { registerDsound } from '../win32/dsound';
+import { registerDplayx } from '../win32/dplayx';
+import { registerMsvfw32 } from '../win32/msvfw32';
 import { registerWinspool } from '../win32/winspool';
 import { registerSecur32 } from '../win32/secur32';
 import { registerSetupapi } from '../win32/setupapi';
@@ -169,6 +171,7 @@ export async function attachV86PEToEmulator(
     registerGlu32(emu);
     registerDdraw(emu);
     registerDsound(emu);
+    registerDplayx(emu); registerMsvfw32(emu);
     registerWinspool(emu);
     registerSecur32(emu);
     registerSetupapi(emu);
@@ -360,7 +363,7 @@ export async function attachV86PEToEmulator(
     // (which delegates to currentThread) actually works. Without this,
     // emu.wndProcDepth++ is a silent no-op and APIs that branch on nesting
     // depth (PeekMessage, WaitMessage) misbehave.
-    const mainThread = new Thread(emu.nextThreadId++, Thread.createInitialState(emu.cpu));
+    const mainThread = new Thread(1);
     emu.threads.push(mainThread);
     emu.currentThread = mainThread;
 

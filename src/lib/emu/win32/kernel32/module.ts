@@ -1,110 +1,5 @@
 import type { Emulator } from '../../emulator';
-import { loadPE, parsePEHeader } from '../../pe-loader';
-import type { LoadedPE } from '../../pe-loader';
-import { parsePE, extractExports } from '../../../pe';
-
-import { buildThunkTable } from '../../emu-thunks-pe';
-import { rebuildThunkPages } from '../../emu-load';
-import { emuCallDllMain, emuCompleteThunk } from '../../emu-exec';
 import type { FileInfo } from '../../file-manager';
-
-// Module-level type no longer needed — exports are stored on emu.loadedDllExports
-
-/**
- * After loading a DLL, check if it imports from other DLLs available in additionalFiles.
- * If so, load those DLLs and patch the parent DLL's IAT to point to real code.
- */
-function resolveSubDllImports(emu: Emulator, parentPe: LoadedPE): void {
-  // Collect DLLs imported by the parent DLL that we have in additionalFiles
-  const importedDlls = new Set<string>();
-  for (const info of parentPe.apiMap.values()) {
-    importedDlls.add(info.dll);
-  }
-
-  for (const dllName of importedDlls) {
-    const subLower = dllName.toLowerCase();
-    if (emu.loadedModules.has(subLower)) continue;
-
-    let subAb: ArrayBuffer | undefined;
-    for (const [fname, data] of emu.additionalFiles) {
-      if (fname.toLowerCase() === subLower) { subAb = data; break; }
-    }
-    if (!subAb) continue;
-
-    try {
-      // Detect address conflicts
-      const { imageBase: preferred, sizeOfImage: dllSize } = parsePEHeader(subAb);
-      const occupiedRanges: { base: number; size: number }[] = [];
-      occupiedRanges.push({ base: emu.pe.imageBase, size: emu.pe.sizeOfImage });
-      for (const [, mod] of emu.loadedModules) {
-        occupiedRanges.push({ base: mod.base, size: mod.sizeOfImage ?? 0x100000 });
-      }
-      let actualBase = preferred;
-      for (const r of occupiedRanges) {
-        if (actualBase < r.base + r.size && actualBase + dllSize > r.base) {
-          actualBase = ((r.base + r.size + 0xFFFF) & ~0xFFFF) >>> 0;
-        }
-      }
-      const baseOverride = actualBase !== preferred ? actualBase : undefined;
-
-      const subPe = loadPE(subAb, emu.memory, baseOverride);
-      const subPeInfo = parsePE(subAb);
-      const subExportResult = extractExports(subPeInfo, subAb);
-      const subExportFuncs = subExportResult?.functions ?? [];
-
-      // Build thunks for the sub-DLL's own imports
-      const savedPe = emu.pe;
-      emu.pe = subPe;
-      buildThunkTable(emu);
-      emu.pe = savedPe;
-      rebuildThunkPages(emu);
-
-      const exportByName = new Map<string, number>();
-      const exportByOrd = new Map<number, number>();
-      for (const fn of subExportFuncs) {
-        if (fn.forwardedTo) continue;
-        if (fn.name) exportByName.set(fn.name, subPe.imageBase + fn.rva);
-        exportByOrd.set(fn.ordinal, subPe.imageBase + fn.rva);
-      }
-
-      emu.loadedDllExports.set(subLower, { base: subPe.imageBase, exports: subExportFuncs });
-      emu.loadedModules.set(subLower, { base: subPe.imageBase, resourceRva: subPe.resourceRva, imageBase: subPe.imageBase, sizeOfImage: subPe.sizeOfImage });
-
-      // Patch parent DLL's IAT: resolve thunks for this sub-DLL
-      const parentBase = parentPe.imageBase;
-      const parentEnd = parentBase + Math.min(parentPe.sizeOfImage, 0x100000);
-      for (const [thunkAddr, info] of emu.thunkToApi) {
-        if (info.dll !== dllName) continue;
-        let realAddr = exportByName.get(info.name);
-        if (!realAddr) {
-          const ordMatch = info.name.match(/^ord_(\d+)$/);
-          if (ordMatch) realAddr = exportByOrd.get(parseInt(ordMatch[1]));
-        }
-        if (realAddr) {
-          for (let addr = parentBase; addr < parentEnd; addr += 4) {
-            if (emu.memory.readU32(addr) === thunkAddr) {
-              emu.memory.writeU32(addr, realAddr);
-            }
-          }
-          emu.thunkToApi.delete(thunkAddr);
-          console.log(`[DLL] Resolved ${dllName}:${info.name} → 0x${realAddr.toString(16)}`);
-        }
-      }
-
-      console.log(`[DLL] Sub-loaded ${dllName} at 0x${subPe.imageBase.toString(16)}, ${subExportFuncs.length} exports`);
-
-      // Recurse for the sub-DLL's own dependencies
-      resolveSubDllImports(emu, subPe);
-
-      // Call DllMain(DLL_PROCESS_ATTACH) for the sub-DLL
-      if (subPe.entryPoint && subPe.entryPoint !== subPe.imageBase) {
-        emuCallDllMain(emu, subPe.entryPoint, subPe.imageBase);
-      }
-    } catch (e: unknown) {
-      console.warn(`[DLL] Failed to sub-load ${dllName}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-}
 
 // DLLs that provide built-in window classes and need no real binary
 const builtinDlls = new Set(['riched20.dll', 'riched32.dll', 'msftedit.dll']);
@@ -173,141 +68,31 @@ function findDllInPath(emu: Emulator, basename: string): PathSearchResult {
   return undefined;
 }
 
-/** Load a DLL PE buffer into the emulator. Returns the base address. */
-function loadDllFromBuffer(emu: Emulator, ab: ArrayBuffer, rawName: string, basename: string): number {
-  // Detect address conflicts before loading
-  const { imageBase: preferred, sizeOfImage: dllSize } = parsePEHeader(ab);
-  const occupiedRanges: { base: number; size: number }[] = [];
-  occupiedRanges.push({ base: emu.pe.imageBase, size: emu.pe.sizeOfImage });
-  for (const [, mod] of emu.loadedModules) {
-    occupiedRanges.push({ base: mod.base, size: mod.sizeOfImage ?? 0x100000 });
-  }
-  let actualBase = preferred;
-  for (const r of occupiedRanges) {
-    if (actualBase < r.base + r.size && actualBase + dllSize > r.base) {
-      actualBase = ((r.base + r.size + 0xFFFF) & ~0xFFFF) >>> 0;
-    }
-  }
-  const baseOverride = actualBase !== preferred ? actualBase : undefined;
-
-  // Load DLL PE into emulator memory
-  const pe = loadPE(ab, emu.memory, baseOverride);
-
-  // Build thunks for the DLL's own imports (it imports from kernel32, user32, etc.)
-  const savedPe = emu.pe;
-  emu.pe = pe;
-  buildThunkTable(emu);
-  emu.pe = savedPe;
-  rebuildThunkPages(emu);
-
-  // Extract export table
-  const peInfo = parsePE(ab);
-  const exportResult = extractExports(peInfo, ab);
-  const exportFuncs = exportResult?.functions ?? [];
-
-  emu.loadedDllExports.set(basename, { base: pe.imageBase, exports: exportFuncs });
-  emu.loadedModules.set(basename, { base: pe.imageBase, resourceRva: pe.resourceRva, imageBase: pe.imageBase, sizeOfImage: pe.sizeOfImage });
-
-  console.log(`[LoadLibrary] Loaded "${rawName}" at 0x${pe.imageBase.toString(16)}, ${exportFuncs.length} exports`);
-
-  // Resolve transitive dependencies
-  if (emu.additionalFiles.size > 0) {
-    resolveSubDllImports(emu, pe);
-  }
-
-  // Call DllMain(DLL_PROCESS_ATTACH)
-  if (pe.entryPoint && pe.entryPoint !== pe.imageBase) {
-    emuCallDllMain(emu, pe.entryPoint, pe.imageBase);
-  }
-
-  return pe.imageBase;
-}
-
+/** Load a DLL and run its DllMain; undefined when its file has to be fetched first */
 function loadDll(emu: Emulator, rawName: string): number | undefined {
-  // Normalize: strip path, lowercase, ensure .dll extension
   let basename = rawName.replace(/^.*[\\/]/, '').toLowerCase();
   if (!basename.includes('.')) basename += '.dll';
-  const existing = emu.loadedModules.get(basename);
-  if (existing) return existing.base;
+  const base = emu._kernelLoadLibrary!(rawName);
+  if (base) return base;
 
-  // Ring3 kernel: load real DLLs (from additionalFiles) into the process address
-  // space and run DllMain via the kernel, not the own-backend loadDllFromBuffer
-  // (which steps cpu.step — absent here). System DLLs we only stub get a non-zero
-  // handle so GetProcAddress (which mints int 0x2E thunks) still works.
-  if (emu._kernelLoadLibrary) {
-    const base = emu._kernelLoadLibrary(rawName);
-    if (base) return base;
-    if (hasRegisteredApis(emu, basename)) return emu.pe.imageBase;
-    if (!emu.missingDlls.includes(basename)) {
-      emu.missingDlls.push(basename);
-      console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
-      emu.onMissingDll?.(basename);
-    }
-    return 0;
+  const found = findDllInPath(emu, basename);
+  if (found && 'pending' in found) {
+    const complete = emu.suspendCall();
+    emu.fs.fetchFileData(found.fileInfo, emu.additionalFiles, found.fullPath).then(data => {
+      complete(() => (data ? emu._kernelLoadLibrary!(rawName, data) : 0));
+    });
+    return undefined;
   }
+  if (found) return emu._kernelLoadLibrary!(rawName, found);
 
-  // Find in additionalFiles (case-insensitive, strip path prefixes from keys)
-  let ab: ArrayBuffer | undefined;
-  for (const [fname, data] of emu.additionalFiles) {
-    const key = fname.replace(/.*[/\\]/, '').toLowerCase();
-    if (key === basename) { ab = data; break; }
+  // System DLLs implemented by the emulator have no image of their own
+  if (hasRegisteredApis(emu, basename)) return emu.pe.imageBase;
+  if (!emu.missingDlls.includes(basename)) {
+    emu.missingDlls.push(basename);
+    console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
+    emu.onMissingDll?.(basename);
   }
-
-  // If not in additionalFiles, search PATH directories via FileManager
-  if (!ab) {
-    const pathResult = findDllInPath(emu, basename);
-    if (pathResult && 'pending' in (pathResult as object)) {
-      // Async path: file is in IndexedDB, needs async fetch
-      const info = pathResult as PathSearchPending;
-      const stackBytes = emu._currentThunkStackBytes;
-      emu.waitingForMessage = true;
-      const capturedRawName = rawName;
-      const capturedBasename = basename;
-      emu.fs.fetchFileData(info.fileInfo, emu.additionalFiles, info.fullPath).then(buf => {
-        emu.waitingForMessage = false;
-        if (buf) {
-          // Cache for future lookups
-          const dfm = emu.fs as { virtualFileCache?: Map<string, ArrayBuffer> };
-          dfm.virtualFileCache?.set(info.fileInfo.name.toUpperCase(), buf);
-          try {
-            const base = loadDllFromBuffer(emu, buf, capturedRawName, capturedBasename);
-            emuCompleteThunk(emu, base, stackBytes);
-          } catch (e: unknown) {
-            console.log(`[LoadLibrary] Failed to load "${capturedRawName}": ${e instanceof Error ? e.message : String(e)}`);
-            emuCompleteThunk(emu, 0, stackBytes);
-          }
-        } else {
-          emuCompleteThunk(emu, 0, stackBytes);
-        }
-        if (emu.running && !emu.halted) {
-          requestAnimationFrame(emu.tick);
-        }
-      });
-      return undefined; // signals async in progress
-    }
-    ab = pathResult as ArrayBuffer | undefined;
-  }
-
-  if (!ab) {
-    if (!hasRegisteredApis(emu, basename)) {
-      // Truly missing DLL — notify user
-      if (!emu.missingDlls.includes(basename)) {
-        emu.missingDlls.push(basename);
-        console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
-        emu.onMissingDll?.(basename);
-      }
-      return 0;
-    }
-    // Known system DLL with JS stubs — return imageBase so GetProcAddress works
-    return emu.pe.imageBase;
-  }
-
-  try {
-    return loadDllFromBuffer(emu, ab, rawName, basename);
-  } catch (e: unknown) {
-    console.log(`[LoadLibrary] Failed to load "${rawName}": ${e instanceof Error ? e.message : String(e)}`);
-    return 0;
-  }
+  return 0;
 }
 
 function findExport(emu: Emulator, hModule: number, funcName: string, ordinal: number): number {
@@ -394,47 +179,13 @@ export function registerModule(emu: Emulator): void {
       return exportAddr;
     }
 
-    // Ring3 kernel: mint a trappable `int 0x2E` thunk for any registered apiDef.
-    // (The own-backend thunkToApi/dynamicThunkPtr path below doesn't trap under
-    // v86, so it would hand back an address that faults when called.) Returns 0
-    // for unimplemented APIs so the caller's GetProcAddress-fallback path runs.
-    if (emu._kernelGetProcThunk) {
-      // Best-effort DLL name from the module handle (its base address); '' lets
-      // the hook match the function name across any registered DLL.
-      let dllName = '';
-      for (const [n, m] of emu.loadedModules) {
-        if (m.base === hModule || m.imageBase === hModule) { dllName = n; break; }
-      }
-      return emu._kernelGetProcThunk(dllName, funcName);
+    // Implemented by the emulator: the module handle narrows the search when it names a real image
+    let dllName = '';
+    for (const [n, m] of emu.loadedModules) {
+      if (m.base === hModule || m.imageBase === hModule) { dllName = n; break; }
     }
-
-    // Check if the function is already known in the thunk table
-    for (const [addr, info] of emu.thunkToApi) {
-      if (info.name === funcName) return addr;
-    }
-
-    // Check if there's an API handler registered for any DLL
-    for (const key of emu.apiDefs.keys()) {
-      const colonIdx = key.indexOf(':');
-      if (colonIdx >= 0 && key.slice(colonIdx + 1) === funcName) {
-        const dll = key.slice(0, colonIdx);
-        // Try existing thunk first
-        for (const [addr, info] of emu.thunkToApi) {
-          if (info.dll === dll && info.name === funcName) return addr;
-        }
-        // Create a dynamic thunk for this API
-        if (emu.dynamicThunkPtr) {
-          const thunkAddr = emu.dynamicThunkPtr;
-          emu.dynamicThunkPtr += 4;
-          const def = emu.apiDefs.get(key);
-          const stackBytes = def?.stackBytes ?? 0;
-          emu.thunkToApi.set(thunkAddr, { dll, name: funcName, stackBytes });
-          emu.thunkPages.add(thunkAddr >>> 12);
-          console.log(`[GetProcAddress] Created dynamic thunk for ${dll}:${funcName} at 0x${thunkAddr.toString(16)} stackBytes=${stackBytes}`);
-          return thunkAddr;
-        }
-      }
-    }
+    const thunk = emu._kernelGetProcThunk!(dllName, funcName);
+    if (thunk) return thunk;
 
     if (!emu._gpaNotFound) emu._gpaNotFound = new Set();
     if (!emu._gpaNotFound.has(funcName)) {

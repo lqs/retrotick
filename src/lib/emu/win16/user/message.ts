@@ -1,8 +1,10 @@
+import { selectComboItem } from '../../win32/user32/_helpers';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import type { Win16UserHelpers } from './index';
-import { emuCompleteThunk16 } from '../../emu-exec';
+import { emuCompleteThunk16 } from '../../emu-exec16';
 import { getClientSize } from '../../win32/user32/_helpers';
+import { translateMessage } from '../../win32/user32/translate-message';
 
 // Win16 USER module — Message loop & dispatch
 
@@ -18,8 +20,8 @@ const LB16_GETCURSEL     = 0x0409;
 const LB16_GETTEXT       = 0x040A;
 const LB16_GETTEXTLEN    = 0x040B;
 const LB16_GETCOUNT      = 0x040C;
-const LB16_SETITEMDATA   = 0x041A;
-const LB16_GETITEMDATA   = 0x0419;
+const LB16_SETITEMDATA   = 0x041B;
+const LB16_GETITEMDATA   = 0x041A;
 const LB16_SELECTSTRING  = 0x040D;
 const LB16_DIR           = 0x040E;
 const LB16_GETTOPINDEX   = 0x040F;
@@ -30,10 +32,10 @@ const LB16_SETTABSTOPS   = 0x0413;
 const LB16_SETHORIZONTALEXTENT = 0x0415;
 const LB16_SETCOLUMNWIDTH = 0x0416;
 const LB16_SETTOPINDEX   = 0x0418;
-const LB16_SELITEMRANGE  = 0x041B;
-const LB16_SETITEMHEIGHT = 0x041F;
-const LB16_GETITEMHEIGHT = 0x0420;
-const LB16_GETITEMRECT   = 0x0422;
+const LB16_SELITEMRANGE  = 0x041C;
+const LB16_SETITEMHEIGHT = 0x0421;
+const LB16_GETITEMHEIGHT = 0x0422;
+const LB16_GETITEMRECT   = 0x0419;
 const LB16_FINDSTRINGEXACT = 0x0423;
 const LB16_ERR = -1;
 
@@ -115,13 +117,13 @@ export function handleComboBoxMessage16(emu: Emulator, wnd: WindowInfo, message:
   if (message === CB16_RESETCONTENT) {
     wnd.cbItems.length = 0;
     wnd.cbItemData!.length = 0;
-    wnd.cbSelectedIndex = undefined;
+    selectComboItem(wnd, undefined);
     return 0;
   }
   if (message === CB16_GETCOUNT) return wnd.cbItems.length;
   if (message === CB16_GETCURSEL) return wnd.cbSelectedIndex ?? CB16_ERR;
   if (message === CB16_SETCURSEL) {
-    wnd.cbSelectedIndex = wParam === 0xFFFF ? undefined : wParam;
+    selectComboItem(wnd, wParam === 0xFFFF ? undefined : wParam);
     return wParam === 0xFFFF ? CB16_ERR : wParam;
   }
   if (message === CB16_GETLBTEXT) {
@@ -176,7 +178,7 @@ export function handleComboBoxMessage16(emu: Emulator, wnd: WindowInfo, message:
     for (let n = 0; n < wnd.cbItems.length; n++) {
       const i = (start + n) % wnd.cbItems.length;
       if (wnd.cbItems[i].toLowerCase().startsWith(search)) {
-        wnd.cbSelectedIndex = i;
+        selectComboItem(wnd, i);
         return i;
       }
     }
@@ -1401,7 +1403,11 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 113: TranslateMessage(lpMsg_ptr) — 4 bytes
   // ───────────────────────────────────────────────────────────────────────────
-  user.register('TranslateMessage', 4, () => 0, 113);
+  user.register('TranslateMessage', 4, () => {
+    const lpMsg = h.readFarPtr(0);
+    const [hwnd, message, wParam] = [0, 2, 4].map(offset => emu.memory.readU16(lpMsg + offset));
+    return translateMessage(emu, hwnd, message, wParam, emu.memory.readU32(lpMsg + 6));
+  }, 113);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 114: DispatchMessage(lpMsg_ptr) — 4 bytes

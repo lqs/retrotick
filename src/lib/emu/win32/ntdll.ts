@@ -3,6 +3,18 @@ import type { Emulator } from '../emulator';
 export function registerNtdll(emu: Emulator): void {
   const ntdll = emu.registerDll('NTDLL.DLL');
 
+  let peakCommitment = 0; // pages
+
+  const FILETIME_PER_MS = 10000;
+  const writeTime = (address: number, ms: number): void => {
+    const time = Math.floor(ms * FILETIME_PER_MS);
+    emu.memory.writeU32(address, time >>> 0);
+    emu.memory.writeU32(address + 4, Math.floor(time / 0x100000000));
+  };
+  const cpuTimes = (): { idle: number; busy: number } =>
+    (emu._v86Runtime as { cpuTimes?: () => { idle: number; busy: number } } | null)?.cpuTimes?.()
+      ?? { idle: performance.now(), busy: 0 };
+
   // VerSetConditionMask(ULONGLONG conditionMask, DWORD typeMask, BYTE condition)
   // ULONGLONG = 8 bytes on stack, so total stackBytes = 8+4+4 = 16 (nArgs=4)
   ntdll.register('VerSetConditionMask', 4, () => {
@@ -42,13 +54,13 @@ export function registerNtdll(emu: Emulator): void {
         for (const p of krt.procs) {
           if (p.state === 'zombie') continue;
           const ex = byPid.get(p.pid);
-          if (ex) { ex.threadCount++; continue; }
+          if (ex) { ex.threadCount++; ex.cpuTime += p.cpuMs; continue; }
           const name = (p.emu?.exeName) || 'process.exe';
-          byPid.set(p.pid, { pid: p.pid, name, threadCount: 1, basePriority: 8, handleCount: p.emu?.handles?.size?.() ?? 0, workingSetSize: 0x100000, cpuTime: 0 });
+          byPid.set(p.pid, { pid: p.pid, name, threadCount: 1, basePriority: 8, handleCount: p.emu?.handles?.size?.() ?? 0, workingSetSize: 0x100000, cpuTime: p.cpuMs });
         }
         procs = [...byPid.values()];
         // Synthesize a System Idle Process so the list looks like a real machine.
-        procs.unshift({ pid: 0, name: 'System Idle Process', threadCount: 1, basePriority: 0, handleCount: 0, workingSetSize: 0x1000, cpuTime: 0 });
+        procs.unshift({ pid: 0, name: 'System Idle Process', threadCount: 1, basePriority: 0, handleCount: 0, workingSetSize: 0x1000, cpuTime: cpuTimes().idle });
       } else {
         procs = emu.processRegistry
           ? emu.processRegistry.getProcessList()
@@ -118,19 +130,10 @@ export function registerNtdll(emu: Emulator): void {
       if (retLenPtr) emu.memory.writeU32(retLenPtr, 48);
       if (bufLen >= 48) {
         for (let i = 0; i < 48; i += 4) emu.memory.writeU32(bufPtr + i, 0);
-        // Provide incrementing times to prevent division by zero
-        // Each call should return larger values so the delta is non-zero
-        emu._perfCounter = (emu._perfCounter || 0) + 1000000;
-        const t = emu._perfCounter;
-        // IdleTime (8 bytes) — ~50% idle
-        emu.memory.writeU32(bufPtr + 0, (t * 5) >>> 0);
-        emu.memory.writeU32(bufPtr + 4, 0);
-        // KernelTime (8 bytes)
-        emu.memory.writeU32(bufPtr + 8, (t * 3) >>> 0);
-        emu.memory.writeU32(bufPtr + 12, 0);
-        // UserTime (8 bytes)
-        emu.memory.writeU32(bufPtr + 16, (t * 2) >>> 0);
-        emu.memory.writeU32(bufPtr + 20, 0);
+        const { idle, busy } = cpuTimes();
+        writeTime(bufPtr + 0, idle);  // IdleTime
+        writeTime(bufPtr + 8, idle);  // KernelTime, which includes the idle time
+        writeTime(bufPtr + 16, busy); // UserTime
       }
       return 0;
     }
@@ -164,13 +167,14 @@ export function registerNtdll(emu: Emulator): void {
           pagedPoolPages = Math.floor(committedPages / 8) || 1024;
           nonPagedPoolPages = Math.floor(pagedPoolPages / 2) || 512;
         }
+        peakCommitment = Math.max(peakCommitment, committedPages);
         // Offsets from SYSTEM_PERFORMANCE_INFORMATION:
         emu.memory.writeU32(bufPtr + 0x2C, availablePages);    // AvailablePages
         emu.memory.writeU32(bufPtr + 0x30, committedPages);    // CommittedPages
         emu.memory.writeU32(bufPtr + 0x34, commitLimit);       // CommitLimit
-        emu.memory.writeU32(bufPtr + 0x48, totalPhysPages);    // TotalSystemCodePages
-        emu.memory.writeU32(bufPtr + 0x60, pagedPoolPages);    // PagedPoolPages
-        emu.memory.writeU32(bufPtr + 0x64, nonPagedPoolPages); // NonPagedPoolPages
+        emu.memory.writeU32(bufPtr + 0x38, peakCommitment);    // PeakCommitment
+        emu.memory.writeU32(bufPtr + 0x70, pagedPoolPages);    // PagedPoolPages
+        emu.memory.writeU32(bufPtr + 0x74, nonPagedPoolPages); // NonPagedPoolPages
       }
       return 0;
     }

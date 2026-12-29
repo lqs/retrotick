@@ -5,7 +5,6 @@ const L = n => fs.readFileSync(new URL('../examples/'+n, import.meta.url));
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
 const logs=[]; page.on('console',m=>logs.push(m.text())); page.on('pageerror',e=>logs.push('PAGEERR '+e.message));
-await page.addInitScript(() => localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true })));
 await page.goto(APP_URL, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });
 const b64 = (b)=>b.toString('base64');
@@ -24,7 +23,7 @@ for (const [x,y] of [[60,180],[140,180],[60,260],[220,180],[300,180]]) await cli
 await page.waitForTimeout(800);
 await page.screenshot({ path: '/tmp/e2e/freecell-after.png' });
 const exh = logs.filter(l=>/exhausted/.test(l)).length;
-const av = logs.filter(l=>/kernel-AV/.test(l)).length;
+const av = logs.filter(l=>/kernel-(AV|exc)/.test(l)).length;
 const mbox = logs.filter(l=>/MessageBox/.test(l)).length;
 const alive = await page.evaluate(()=>{const e=window.__emu; return !!e && !e.halted && (e.mainWindow>>>0)!==0;});
 console.log(`[freecell] msgboxes=${mbox} exhausted=${exh} av=${av} alive=${alive}`);

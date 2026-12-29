@@ -834,4 +834,15 @@ export function registerAdvapi32(emu: Emulator): void {
   advapi32.register('RegSaveKeyW', 3, () => ERROR_SUCCESS);
   advapi32.register('RegReplaceKeyW', 4, () => ERROR_SUCCESS);
   advapi32.register('RegRestoreKeyW', 3, () => ERROR_SUCCESS);
+
+  // Succeeds, but the change is never reported
+  advapi32.register('RegNotifyChangeKeyValue', 5, () => ERROR_SUCCESS);
+
+  // Event log: accepted and dropped
+  const eventLog = () => emu.handles.alloc('eventlog', {});
+  for (const suffix of ['A', 'W']) {
+    advapi32.register(`RegisterEventSource${suffix}`, 2, eventLog);
+    advapi32.register(`ReportEvent${suffix}`, 9, () => 1);
+  }
+  advapi32.register('DeregisterEventSource', 1, () => 1);
 }

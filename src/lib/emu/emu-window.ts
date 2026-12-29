@@ -1,12 +1,14 @@
 import type { Emulator } from './emulator';
 import type { DCInfo, BitmapInfo, BrushInfo, PenInfo } from './win32/gdi32/index';
 import type { WindowInfo } from './win32/user32/index';
-import { OPAQUE, SYS_COLORS, COLOR_BTNFACE } from './win32/types';
+import { OPAQUE, SYS_COLORS, COLOR_BTNFACE, WS_CHILD } from './win32/types';
 import { decodeDib } from '../pe/decode-dib';
 import { rvaToFileOffset } from '../pe/read';
 import { renderChildControls } from './emu-render';
 import { getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
 import { emuFindResourceEntryForModule } from './emu-load';
+import { resetWindowDC } from './win32/gdi32/dc-state';
+import { isSecondaryWindow, topLevelOf } from './win32/user32/top-level';
 
 // Track DCs that have canvas state saved (child window translate)
 const childDCSet = new Set<number>();
@@ -14,7 +16,6 @@ const childDCSet = new Set<number>();
 const clipChildrenDCSet = new Set<number>();
 
 // A special thunk for SEH handler dispatch return
-const SEH_DISPATCH_RETURN_THUNK = 0x00FE0004;
 
 export function getDC(emu: Emulator, hdc: number): DCInfo | null {
   return emu.handles.get<DCInfo>(hdc);
@@ -61,6 +62,8 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
 
 export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   if (!emu.canvas) return;
+  // Whatever size a full-screen window has, the screen is what can be seen of it
+  if (emu.handles.get<WindowInfo>(emu.mainWindow)?.fullscreen) { cw = emu.screenWidth; ch = emu.screenHeight; }
   // Preserve existing content across resize (canvas.width= clears it)
   const oldW = emu.canvas.width;
   const oldH = emu.canvas.height;
@@ -123,17 +126,54 @@ function getWindowOrigin(emu: Emulator, hwnd: number): { x: number; y: number } 
   return { x, y };
 }
 
+/** The secondary window whose surface holds hwnd (a descendant of it), if any */
+function popupHost(emu: Emulator, hwnd: number): WindowInfo | null {
+  const cur = topLevelOf(emu, hwnd);
+  return cur && cur.hwnd !== hwnd && cur.hwnd !== emu.mainWindow && cur.domCanvas ? cur : null;
+}
+
+/** True if hwnd belongs to a top-level window that must not show on the main canvas */
+function isOffMainCanvas(emu: Emulator, hwnd: number): boolean {
+  const top = topLevelOf(emu, hwnd);
+  if (!top || top.hwnd === emu.mainWindow) return false;
+  return isSecondaryWindow(emu, top.hwnd, top) || (top.hwnd !== hwnd && !top.visible);
+}
+
+/** Client-area position of a window inside the client area of its top-level ancestor */
+function originInHost(emu: Emulator, hwnd: number, host: WindowInfo): { x: number; y: number } {
+  let x = 0, y = 0;
+  let cur = emu.handles.get<WindowInfo>(hwnd);
+  while (cur && cur !== host) {
+    x += cur.x || 0;
+    y += cur.y || 0;
+    cur = emu.handles.get<WindowInfo>(cur.parent);
+  }
+  return { x, y };
+}
+
 export function getWindowDC(emu: Emulator, hwnd: number): number {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
-  const isDescendant = wnd && hwnd !== emu.mainWindow && isDescendantOfMain(emu, hwnd);
-  // Visible popup windows (not main, not descendant) also draw on the main canvas
-  const isPopup = wnd && hwnd !== emu.mainWindow && !isDescendant && wnd.visible && emu.canvas && emu.canvasCtx;
-  // If the child has a per-control DOM canvas (companion canvas), draw directly to it (no translate)
   const hasDomCanvas = wnd?.domCanvas != null;
-  const needsTranslate = !hasDomCanvas && (isDescendant || isPopup);
+  const host = hasDomCanvas ? null : popupHost(emu, hwnd);
+  const offMain = isOffMainCanvas(emu, hwnd);
+  const isDescendant = wnd && !offMain && hwnd !== emu.mainWindow && isDescendantOfMain(emu, hwnd);
+  // A secondary window gets a surface of its own from the UI; until then it and
+  // its children draw off screen. Other popups draw on the main canvas.
+  const isPopup = wnd && !offMain && hwnd !== emu.mainWindow && !isDescendant && wnd.visible && emu.canvas && emu.canvasCtx;
+  // A window with its own DOM canvas is drawn on directly (no translate)
+  const needsTranslate = !hasDomCanvas && (host || isDescendant || isPopup);
 
   const existing = emu.windowDCs.get(hwnd);
-  if (existing && !needsTranslate && !hasDomCanvas) return existing;
+  if (existing && !needsTranslate && !hasDomCanvas) {
+    // The window may have been on the main canvas before it was hidden or demoted
+    const dc = getDC(emu, existing);
+    if (dc && wnd && hwnd !== emu.mainWindow && dc.canvas === emu.canvas) {
+      dc.canvas = new OffscreenCanvas(Math.max(1, wnd.width | 0), Math.max(1, wnd.height | 0));
+      dc.ctx = dc.canvas.getContext('2d')!;
+      dc.ctx.imageSmoothingEnabled = false;
+    }
+    return existing;
+  }
 
   // For child windows sharing the main canvas, reuse existing DC (preserving
   // app-set attributes like textColor, selectedBrush) but refresh the canvas
@@ -144,7 +184,10 @@ export function getWindowDC(emu: Emulator, hwnd: number): number {
     }
     const dc = getDC(emu, existing);
     if (dc) {
-      const origin = isPopup ? { x: wnd.x || 0, y: wnd.y || 0 } : getWindowOrigin(emu, hwnd);
+      dc.canvas = host ? host.domCanvas! : emu.canvas!;
+      dc.ctx = host ? host.domCanvas!.getContext('2d')! : emu.canvasCtx!;
+      const origin = host ? originInHost(emu, hwnd, host)
+        : isPopup ? { x: wnd.x || 0, y: wnd.y || 0 } : getWindowOrigin(emu, hwnd);
       let ccsYOffset = 0;
       const internalH = (wnd as any)._ccsInternalHeight;
       if (internalH && internalH > wnd.height) {
@@ -162,6 +205,9 @@ export function getWindowDC(emu: Emulator, hwnd: number): number {
 
   // Free old DC for domCanvas windows
   if (existing && hasDomCanvas) {
+    // A top-level window keeps its DC (and the attributes set on it) between calls
+    const dc = getDC(emu, existing);
+    if (dc && dc.canvas === wnd!.domCanvas && !(wnd!.style & WS_CHILD)) return existing;
     if (childDCSet.has(existing)) {
       releaseChildDC(emu, existing);
     }
@@ -184,8 +230,8 @@ export function getWindowDC(emu: Emulator, hwnd: number): number {
     ctx = wnd!.domCanvas!.getContext('2d')!;
     ctx.imageSmoothingEnabled = false;
   } else if (needsTranslate) {
-    canvas = emu.canvas!;
-    ctx = emu.canvasCtx!;
+    canvas = host ? host.domCanvas! : emu.canvas!;
+    ctx = host ? host.domCanvas!.getContext('2d')! : emu.canvasCtx!;
   } else {
     const w = wnd ? Math.max(1, wnd.width | 0) : 1;
     const h = wnd ? Math.max(1, wnd.height | 0) : 1;
@@ -208,7 +254,8 @@ export function getWindowDC(emu: Emulator, hwnd: number): number {
   emu.windowDCs.set(hwnd, hdc);
   // For windows sharing the main canvas, apply coordinate offset and clip
   if (needsTranslate && wnd) {
-    const origin = isPopup ? { x: wnd.x || 0, y: wnd.y || 0 } : getWindowOrigin(emu, hwnd);
+    const origin = host ? originInHost(emu, hwnd, host)
+        : isPopup ? { x: wnd.x || 0, y: wnd.y || 0 } : getWindowOrigin(emu, hwnd);
     let ccsYOffset = 0;
     const internalH = (wnd as any)._ccsInternalHeight;
     if (internalH && internalH > wnd.height) {
@@ -333,6 +380,8 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
 }
 
 export function releaseChildDC(emu: Emulator, hdc: number): void {
+  const released = emu.isNE ? null : getDC(emu, hdc);
+  if (released?.hwnd) resetWindowDC(released);
   if (childDCSet.has(hdc)) {
     const dc = getDC(emu, hdc);
     if (dc) {
@@ -468,9 +517,7 @@ export function dispatchToSehHandler(emu: Emulator, frameAddr: number): void {
   emu.cpu.push32(state.ctxAddr);       // arg2: ContextRecord
   emu.cpu.push32(frameAddr);           // arg1: EstablisherFrame
   emu.cpu.push32(state.excRecAddr);    // arg0: ExceptionRecord
-  // Return address: own-backend uses the magic thunk; the ring3 kernel overrides
-  // it with a trappable `int 0x2E` shim VA (handler RETs here → handleSehDispatchReturn).
-  emu.cpu.push32(emu._sehReturnVA || SEH_DISPATCH_RETURN_THUNK);
+  emu.cpu.push32(emu._sehReturnVA); // the handler returns to handleSehDispatchReturn
   emu.cpu.eip = handler;
 }
 

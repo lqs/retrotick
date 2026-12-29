@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { isLeadByte, leadByteRanges } from '../../memory';
 import { loadSettings, getLocalePreset } from '../../../regional-settings';
 
 export function registerLocale(emu: Emulator): void {
@@ -8,16 +9,21 @@ export function registerLocale(emu: Emulator): void {
     return getLocalePreset(emu.configuredLcid).ansiCodePage;
   });
 
+  const CP_ACP = 0, CP_THREAD_ACP = 3;
+  /** Code page number, or undefined for the ANSI code page */
+  const codePageArg = (index: number): number | undefined => {
+    const codePage = emu.readArg(index);
+    return codePage === CP_ACP || codePage === CP_THREAD_ACP ? undefined : codePage;
+  };
+
   // CPINFO: MaxCharSize(4) + DefaultChar[2](2) + LeadByte[12](12) = 18 bytes
   kernel32.register('GetCPInfo', 2, () => {
-    const _cp = emu.readArg(0);
     const ptr = emu.readArg(1);
-    // Zero-fill entire struct first
-    for (let i = 0; i < 18; i++) emu.memory.writeU8(ptr + i, 0);
-    emu.memory.writeU32(ptr, 1); // MaxCharSize = 1 (single-byte)
-    // DefaultChar[2] at offset 4 = {0x3F, 0} ('?')
-    emu.memory.writeU8(ptr + 4, 0x3F);
-    // LeadByte[12] at offset 6 = all zeros (no lead bytes for single-byte CP)
+    const ranges = leadByteRanges(codePageArg(0));
+    emu.memory.fill(ptr, 18, 0);
+    emu.memory.writeU32(ptr, ranges.length ? 2 : 1); // MaxCharSize
+    emu.memory.writeU8(ptr + 4, 0x3F); // DefaultChar = '?'
+    ranges.flat().forEach((byte, i) => emu.memory.writeU8(ptr + 6 + i, byte));
     return 1;
   });
 
@@ -393,8 +399,8 @@ export function registerLocale(emu: Emulator): void {
   });
   kernel32.register('GetSystemDefaultLCID', 0, () => emu.configuredLcid);
   kernel32.register('GetThreadLocale', 0, () => emu.configuredLcid);
-  kernel32.register('IsDBCSLeadByte', 1, () => 0);
-  kernel32.register('IsDBCSLeadByteEx', 2, () => 0);
+  kernel32.register('IsDBCSLeadByte', 1, () => isLeadByte(emu.readArg(0) & 0xFF) ? 1 : 0);
+  kernel32.register('IsDBCSLeadByteEx', 2, () => isLeadByte(emu.readArg(1) & 0xFF, codePageArg(0)) ? 1 : 0);
   kernel32.register('GetUserDefaultLangID', 0, () => emu.configuredLcid & 0xFFFF);
 
   // --- Date/Time formatting helpers ---

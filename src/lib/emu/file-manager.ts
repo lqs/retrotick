@@ -5,14 +5,18 @@
  *   C:\ = system DLLs (additionalFiles on Emulator, read-only from FileManager's perspective)
  *   D:\ = desktop files (IndexedDB-backed via callbacks)
  *   Z:\ = browser file picker (external files)
+ *   C:\TEMP, C:\WINDOWS\TEMP = temporary files, in memory only (kept with the external files)
  */
+
+import { fetchSystemFile, findSystemFile } from './system-files';
+import { FILE_ATTRIBUTE_DIRECTORY } from './win32/types';
 
 // ---- Public types ----
 
 export interface FileInfo {
   name: string;
   size: number;
-  source: 'virtual' | 'additional' | 'external';
+  source: 'virtual' | 'additional' | 'external' | 'system';
 }
 
 export interface DirEntry {
@@ -73,6 +77,8 @@ export interface FileManager {
   getVirtualDirListing(pattern: string, additionalFiles: Map<string, ArrayBuffer>): DirEntry[];
 
   // ---- File system mutations ----
+  /** Create a file without contents; false where nothing can be written. */
+  createEmptyFile(resolved: string): boolean;
   deleteFile(resolved: string): boolean;
   createDirectory(resolved: string): boolean;
   removeDirectory(resolved: string): boolean;
@@ -91,7 +97,6 @@ export interface FileManager {
 // ---- Constants ----
 
 const FILE_ATTRIBUTE_ARCHIVE = 0x20;
-const FILE_ATTRIBUTE_DIRECTORY = 0x10;
 const INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
 
 const KNOWN_DIRS = new Set([
@@ -109,6 +114,7 @@ const KNOWN_FILES = new Map<string, { name: string; size: number }[]>([
     { name: 'COMMAND.COM', size: 54619 },
     { name: 'IO.SYS', size: 40566 },
     { name: 'MSDOS.SYS', size: 9 },
+    { name: 'CWSDPMI.EXE', size: 21325 },
   ]],
   ['C:\\WINDOWS', [
     { name: 'WIN.INI', size: 3456 },
@@ -125,6 +131,13 @@ const KNOWN_FILES = new Map<string, { name: string; size: number }[]>([
     { name: 'COMMDLG.DLL', size: 49152 },
   ]],
 ]);
+
+const TEMP_DIRS = ['C:\\TEMP\\', 'C:\\WINDOWS\\TEMP\\'];
+
+/** Whether files at this path (uppercase) are kept in `externalFiles` */
+export function isMemoryPath(upper: string): boolean {
+  return upper.startsWith('Z:\\') || TEMP_DIRS.some(dir => upper.startsWith(dir));
+}
 
 // ---- Default implementation ----
 
@@ -160,13 +173,14 @@ export class DefaultFileManager implements FileManager {
       if (this.onFileSave) this.onFileSave(name, ab);
     }
 
-    // If file was modified and on Z:\, update externalFiles and trigger browser download
-    if (file.modified && file.data && file.path.startsWith('Z:\\')) {
+    // If file was modified and is kept in memory, update externalFiles; Z:\ also triggers a browser download
+    if (file.modified && file.data && isMemoryPath(file.path)) {
       const ext = this.externalFiles.get(file.path);
-      const name = ext ? ext.name : file.path.substring(3);
-      this.externalFiles.set(file.path, { data: file.data, name });
-      if (this.onFileSaveExternal) {
-        this.onFileSaveExternal(name, file.data.buffer.slice(file.data.byteOffset, file.data.byteOffset + file.data.byteLength) as ArrayBuffer);
+      const name = ext ? ext.name : file.path.substring(file.path.lastIndexOf('\\') + 1);
+      const data = file.data.slice(0, Math.min(file.size, file.data.byteLength));
+      this.externalFiles.set(file.path, { data, name });
+      if (this.onFileSaveExternal && file.path.startsWith('Z:\\')) {
+        this.onFileSaveExternal(name, data.slice().buffer);
       }
     }
   }
@@ -228,7 +242,7 @@ export class DefaultFileManager implements FileManager {
 
   findFile(resolved: string, additionalFiles: Map<string, ArrayBuffer>): FileInfo | null {
     const upper = resolved.toUpperCase();
-    if (upper.startsWith('Z:\\')) {
+    if (isMemoryPath(upper)) {
       const ext = this.externalFiles.get(upper);
       if (ext) return { name: ext.name, size: ext.data.length, source: 'external' };
     }
@@ -261,6 +275,8 @@ export class DefaultFileManager implements FileManager {
         }
       }
     }
+    const system = findSystemFile(upper);
+    if (system) return { name: system.path, size: system.size, source: 'system' };
     for (const prefix of ['C:\\WINDOWS\\SYSTEM32\\', 'C:\\WINDOWS\\']) {
       if (upper.startsWith(prefix)) {
         const subPath = upper.substring(prefix.length);
@@ -286,6 +302,7 @@ export class DefaultFileManager implements FileManager {
       const ext = this.externalFiles.get(resolvedPath.toUpperCase());
       if (ext) return Promise.resolve(ext.data.buffer.slice(ext.data.byteOffset, ext.data.byteOffset + ext.data.byteLength) as ArrayBuffer);
     }
+    if (file.source === 'system') return fetchSystemFile(file.name);
     // Check in-memory cache first
     const cached = this.virtualFileCache.get(file.name.toUpperCase());
     if (cached) return Promise.resolve(cached);
@@ -315,7 +332,7 @@ export class DefaultFileManager implements FileManager {
         return FILE_ATTRIBUTE_ARCHIVE;
       }
     }
-    if (resolved.startsWith('Z:\\')) {
+    if (isMemoryPath(resolved)) {
       if (this.externalFiles.has(resolved)) return FILE_ATTRIBUTE_ARCHIVE;
     }
     if (resolved.startsWith('D:\\')) {
@@ -379,8 +396,8 @@ export class DefaultFileManager implements FileManager {
 
     const results: DirEntry[] = [];
 
-    // Z:\ — external files from browser file picker
-    if (dirPart.startsWith('Z:\\')) {
+    // Files from the browser file picker, and temporary files
+    if (isMemoryPath(dirPart)) {
       for (const [key, ext] of this.externalFiles) {
         const keyDir = key.substring(0, key.lastIndexOf('\\') + 1);
         if (keyDir !== dirPart) continue;
@@ -513,8 +530,20 @@ export class DefaultFileManager implements FileManager {
 
   // ---- File system mutations ----
 
+  createEmptyFile(resolved: string): boolean {
+    const upper = resolved.toUpperCase();
+    if (isMemoryPath(upper)) {
+      this.externalFiles.set(upper, { data: new Uint8Array(0), name: resolved.substring(resolved.lastIndexOf('\\') + 1) });
+      return true;
+    }
+    if (!upper.startsWith('D:\\')) return false;
+    this.saveVirtualFile(resolved.substring(3).replace(/\\/g, '/'), new Uint8Array(0));
+    return true;
+  }
+
   deleteFile(resolved: string): boolean {
     const upper = resolved.toUpperCase();
+    if (isMemoryPath(upper)) return this.externalFiles.delete(upper);
     if (!upper.startsWith('D:\\')) return false;
     const relPath = upper.substring(3);
     if (!relPath) return false;

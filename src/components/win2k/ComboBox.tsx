@@ -19,6 +19,8 @@ interface ComboBoxProps {
   selectedIndex?: number;
   onSelect?: (index: number) => void;
   onOpen?: () => void;
+  /** Makes the text part editable (CBS_DROPDOWN); text then holds its content */
+  onTextChange?: (text: string) => void;
   font?: string;
   disabled?: boolean;
   /** Custom renderer for dropdown list items. Receives (index, text). */
@@ -31,9 +33,9 @@ interface ComboBoxProps {
   fontColor?: string | null;
 }
 
-export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, font, disabled, text, fontCSS, fontColor, renderItem, renderSelected }: ComboBoxProps) {
+export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextChange, font, disabled, text, fontCSS, fontColor, renderItem, renderSelected }: ComboBoxProps) {
   // Display-only mode: no items, just show text
-  if (!items || items.length === 0) {
+  if (!items || (items.length === 0 && !onTextChange)) {
     const displayFont = font || fontCSS || '11px/1 "Tahoma", "MS Sans Serif", sans-serif';
     return (
       <div style={{ display: 'flex', width: '100%', height: '100%' }}>
@@ -156,7 +158,18 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, font, di
           overflow: 'hidden', whiteSpace: 'nowrap',
           display: 'flex', alignItems: 'center',
         }}>
-          {renderSelected && selectedIndex >= 0 ? renderSelected(selectedIndex, selectedText) : selectedText}
+          {onTextChange ? (
+            <input
+              value={text ?? ''}
+              disabled={disabled}
+              onClick={(e) => e.stopPropagation()}
+              onInput={(e) => onTextChange((e.target as HTMLInputElement).value)}
+              style={{
+                width: '100%', minWidth: 0, padding: 0, border: 'none', outline: 'none',
+                background: 'transparent', font: 'inherit', color: 'inherit',
+              }}
+            />
+          ) : renderSelected && selectedIndex >= 0 ? renderSelected(selectedIndex, selectedText) : selectedText}
         </div>
         {/* Dropdown button — raised 3D, inside the sunken container */}
         <div style={{

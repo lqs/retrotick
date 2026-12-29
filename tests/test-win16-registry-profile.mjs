@@ -26,8 +26,8 @@ function assertEq(actual, expected, msg) {
 // Far pointers with seg=0 ⇒ resolveFarPtr returns the offset directly.
 
 const emu = new Emulator();
-emu.cpu.use32 = false;     // NE 16-bit mode
-emu.cpu.ss = 0;
+// Only registers and memory are used: the handlers are called directly
+emu.cpu = { reg: new Int32Array(8), ss: 0, segBase: () => 0 };
 
 const regStore = new RegistryStore();
 emu.registryStore = regStore;

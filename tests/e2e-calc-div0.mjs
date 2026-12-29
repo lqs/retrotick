@@ -5,7 +5,6 @@ const calc = fs.readFileSync(new URL('../examples/calc.exe', import.meta.url));
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 700, height: 500 } });
 const logs=[]; page.on('console',m=>logs.push(m.text())); page.on('pageerror',e=>logs.push('PAGEERR '+e.message));
-await page.addInitScript(() => localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true })));
 await page.goto(APP_URL, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });
 const b64 = calc.toString('base64');
@@ -18,7 +17,7 @@ await click(125); await click(90); await click(124); await click(112); // 1 / 0 
 await page.waitForTimeout(800);
 const d = await disp();
 await page.screenshot({ path: '/tmp/e2e/calc-div0.png' });
-const av = logs.filter(l=>/kernel-AV/.test(l)).length;
+const av = logs.filter(l=>/kernel-(AV|exc)/.test(l)).length;
 const exh = logs.filter(l=>/exhausted/.test(l)).length;
 const term = logs.filter(l=>/terminating/.test(l)).length;
 const alive = await page.evaluate(() => { const e=window.__emu; return !!e && !e.halted && (e.mainWindow>>>0)!==0; });

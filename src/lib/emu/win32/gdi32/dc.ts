@@ -45,20 +45,6 @@ export function registerDC(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('SaveDC', 1, () => {
-    const hdc = emu.readArg(0);
-    const dc = emu.getDC(hdc);
-    if (dc) dc.ctx.save();
-    return 1;
-  });
-
-  gdi32.register('RestoreDC', 2, () => {
-    const hdc = emu.readArg(0);
-    const dc = emu.getDC(hdc);
-    if (dc) dc.ctx.restore();
-    return 1;
-  });
-
   // CreateIC — information context (like CreateDC but read-only)
   gdi32.register('CreateICW', 4, () => {
     const canvas = new OffscreenCanvas(1, 1);
@@ -96,7 +82,7 @@ export function registerDC(emu: Emulator): void {
     if (index === 6) return 240;  // VERTSIZE (mm)
     if (index === 8) return emu.screenWidth;  // HORZRES
     if (index === 10) return emu.screenHeight; // VERTRES
-    if (index === 12) return 32;  // BITSPIXEL
+    if (index === 12) return emu.screenBpp;  // BITSPIXEL
     if (index === 14) return 1;   // PLANES
     if (index === 24) return -1;  // NUMCOLORS (true color)
     if (index === 38) return 0x7E99; // RASTERCAPS (RC_BITBLT|RC_STRETCHBLT|RC_DI_BITMAP|etc)
@@ -123,30 +109,7 @@ export function registerDC(emu: Emulator): void {
   });
   gdi32.register('GetLayout', 1, () => 0); // LTR layout
   gdi32.register('SetLayout', 2, () => 0);
-  gdi32.register('SetViewportOrgEx', 4, () => 1);
-  gdi32.register('SetWindowOrgEx', 4, () => 1);
-  gdi32.register('OffsetViewportOrgEx', 4, () => 1);
-  gdi32.register('OffsetWindowOrgEx', 4, () => 1);
-
-  gdi32.register('GetWindowOrgEx', 2, () => {
-    const ptr = emu.readArg(1);
-    if (ptr) { emu.memory.writeU32(ptr, 0); emu.memory.writeU32(ptr + 4, 0); }
-    return 1;
-  });
-
   gdi32.register('GetDCOrgEx', 2, () => {
-    const ptr = emu.readArg(1);
-    if (ptr) { emu.memory.writeU32(ptr, 0); emu.memory.writeU32(ptr + 4, 0); }
-    return 1;
-  });
-
-  gdi32.register('GetCurrentPositionEx', 2, () => {
-    const ptr = emu.readArg(1);
-    if (ptr) { emu.memory.writeU32(ptr, 0); emu.memory.writeU32(ptr + 4, 0); }
-    return 1;
-  });
-
-  gdi32.register('GetViewportOrgEx', 2, () => {
     const ptr = emu.readArg(1);
     if (ptr) { emu.memory.writeU32(ptr, 0); emu.memory.writeU32(ptr + 4, 0); }
     return 1;

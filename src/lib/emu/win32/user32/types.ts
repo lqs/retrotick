@@ -15,6 +15,8 @@ export interface WndClassInfo {
 }
 
 export interface WindowInfo {
+  /** Set once EndDialog was called for this dialog */
+  endedDialog?: { result: number };
   hwnd: number;
   classInfo: WndClassInfo;
   wndProc: number;
@@ -37,6 +39,7 @@ export interface WindowInfo {
    *  paints its own frame/titlebar (skinned apps like Winamp). We drop the
    *  standard non-client area: client = whole window, no chrome caption/border. */
   shaped?: boolean;
+  fullscreen?: boolean; // covers the screen of a DirectDraw display mode
   extraBytes: Uint8Array;
   userData: number;
   children?: Map<number, number>;

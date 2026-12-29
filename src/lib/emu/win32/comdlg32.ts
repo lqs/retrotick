@@ -1,6 +1,5 @@
 import type { Emulator } from '../emulator';
 import type { WindowInfo } from './user32/types';
-import { emuCompleteThunk } from '../emu-exec';
 
 export function registerComdlg32(emu: Emulator): void {
   const comdlg32 = emu.registerDll('COMDLG32.DLL');
@@ -60,8 +59,7 @@ export function registerComdlg32(emu: Emulator): void {
 
     if (!emu.onShowCommonDialog) return 0;
 
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.waitingForMessage = true;
+    const complete = emu.suspendCall();
     emu.onShowCommonDialog({
       type: 'file-open',
       filter: filter || undefined,
@@ -86,9 +84,7 @@ export function registerComdlg32(emu: Emulator): void {
           setOfnOffsets(lpOfn, result.path);
           retVal = 1;
         }
-        emu.waitingForMessage = false;
-        emuCompleteThunk(emu, retVal, stackBytes);
-        if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
+        complete(() => retVal);
       },
     });
     return undefined;
@@ -113,8 +109,7 @@ export function registerComdlg32(emu: Emulator): void {
 
     if (!emu.onShowCommonDialog) return 0;
 
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.waitingForMessage = true;
+    const complete = emu.suspendCall();
     emu.onShowCommonDialog({
       type: 'file-save',
       filter: filter || undefined,
@@ -134,9 +129,7 @@ export function registerComdlg32(emu: Emulator): void {
           setOfnOffsets(lpOfn, result.path);
           retVal = 1;
         }
-        emu.waitingForMessage = false;
-        emuCompleteThunk(emu, retVal, stackBytes);
-        if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
+        complete(() => retVal);
       },
     });
     return undefined;

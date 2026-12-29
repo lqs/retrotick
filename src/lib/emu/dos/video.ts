@@ -1,4 +1,5 @@
-import type { CPU } from '../x86/cpu';
+import type { DosMemory } from '../machine/dos-machine';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 import { VGA_MODES } from './vga';
 import { VGA_FONT_8X8_ROM, ROM_FONT_8X8_SEG, ROM_FONT_8X8_OFF, ROM_FONT_8X8_ADDR, ROM_FONT_CGA_OFF } from './vga-font-data';
@@ -254,7 +255,7 @@ function setVideoMode(cpu: CPU, emu: Emulator, modeNum: number): void {
   emu.vga.resetPalette();
 
   // Enable/disable planar memory hook for A0000-AFFFF
-  cpu.mem.setVgaPlanar(vgaMode.planar ? emu.vga : null);
+  (cpu.mem as DosMemory).setVgaPlanar(vgaMode.planar ? emu.vga : null);
 
   if (vgaMode.isText) {
     if (!noClear) {

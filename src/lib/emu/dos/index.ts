@@ -1,122 +1,27 @@
-import type { CPU } from '../x86/cpu';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
-import { handleInt09, handleInt16 } from './keyboard';
+import { handleInt16 } from './keyboard';
 import { handleInt10, teletypeOutput } from './video';
 import { handleInt21 } from './int21';
-import { handleInt15, handleInt1A, handleInt20, handleInt2F, handleInt79, handleInt7F, handleUcdosInt3 } from './misc';
+import { handleInt15, handleInt1A, handleInt2F, handleInt79, handleInt7F, handleUcdosInt3 } from './misc';
 import { handleInt33 } from './mouse';
-import { handleXms, XMS_INT } from './xms';
 import { handleInt67 } from './ems';
-import { handleDpmiEntry, handleInt31, handleDpmiSwitch, handleDpmiCallback, DPMI_INT, DPMI_SWITCH_INT, DPMI_REFLECTOR_INT } from './dpmi';
-import { handleVcpiPM, VCPI_PM_INT } from './ems';
 import { handleInt4B } from './vds';
+import { stayResident, terminateProgram } from './process';
 
 export { handleInt21 } from './int21';
 export { syncVideoMemory } from './video';
 
-const EAX = 0;
-
-function isFromSyntheticBiosStub(cpu: CPU, biosDefault: number): boolean {
-  const seg = (biosDefault >>> 16) & 0xFFFF;
-  const off = biosDefault & 0xFFFF;
-  if (cpu.cs !== seg) return false;
-  const ip16 = (cpu.eip - cpu.segBase(cpu.cs)) & 0xFFFF;
-  // INT imm8 handler runs with IP already advanced past opcode+imm (2 bytes).
-  return ip16 === ((off + 2) & 0xFFFF) || ip16 === ((off + 3) & 0xFFFF);
-}
+const EAX = 0, EDX = 2;
 
 /** Handle DOS/BIOS interrupts. Returns true if handled, false if not. */
 export function handleDosInt(cpu: CPU, intNum: number, emu: Emulator): boolean {
   if (emu.traceApi && intNum !== 0x08) {
     console.log(`[DOS] INT ${intNum.toString(16).padStart(2, '0')}h AH=${((cpu.getReg16(EAX) >>> 8) & 0xFF).toString(16).padStart(2, '0')}`);
   }
-  // When UCDOS is active and no custom INT 3 handler installed,
-  // handle INT 3 in JS as UCDOS runtime API.
-  if (intNum === 3 && emu._dosUcdosStubSeg) {
-    const ivtSeg3 = cpu.mem.readU16(3 * 4 + 2);
-    const ivtOff3 = cpu.mem.readU16(3 * 4);
-    const bd3 = emu._dosBiosDefaultVectors.get(3) ?? ((0xF000 << 16) | (3 * 5));
-    const ivt3 = (ivtSeg3 << 16) | ivtOff3;
-    // If IVT still points to BIOS default, handle in JS
-    if (ivt3 === bd3 || ivtSeg3 === 0xF000) {
-      return handleUcdosInt3(cpu, emu);
-    }
-    // Otherwise let IVT dispatch run the program's own handler
-  }
-  if (cpu.realMode) {
-    // VCPI calls (INT 67h AH=DE) must always reach our JS handler for V86→PM switching,
-    // even if DOS4GW installed its own INT 67h hook. Other EMS functions go through the chain.
-    const alwaysJS = intNum === 0x67 && ((cpu.reg[0] >>> 8) & 0xFF) === 0xDE;
-    const biosDefault = emu._dosBiosDefaultVectors.get(intNum) ?? ((0xF000 << 16) | (intNum * 5));
-    const fromSyntheticStub = isFromSyntheticBiosStub(cpu, biosDefault);
-    const ivtOff = cpu.mem.readU16(intNum * 4);
-    const ivtSeg = cpu.mem.readU16(intNum * 4 + 2);
-    const ivtVec = (ivtSeg << 16) | ivtOff;
-    let vec: number;
-    if (ivtVec !== biosDefault && ivtSeg !== 0xF000) {
-      vec = ivtVec;
-    } else {
-      vec = emu._dosIntVectors.get(intNum) ?? biosDefault;
-    }
-    // Don't chain to IVT entries that were modified by PM code with PM selectors.
-    // In VCPI mode, PM code modifies the IVT with selector values that are invalid
-    // as RM segments. Detect this by comparing against the saved V86 IVT.
-    let pmModified = false;
-    if (emu._vcpiSavedIVT && ivtSeg !== 0xF000) {
-      const origSeg = emu._vcpiSavedIVT[intNum];
-      if (origSeg !== undefined && ivtSeg !== origSeg) pmModified = true;
-    }
-    if (vec !== biosDefault && !fromSyntheticStub && !alwaysJS && !pmModified) {
-      const seg = (vec >>> 16) & 0xFFFF;
-      const off = vec & 0xFFFF;
-      const returnIP = (cpu.eip - cpu.segBase(cpu.cs)) & 0xFFFF;
-      cpu.push16(cpu.getFlags() & 0xFFFF);
-      cpu.push16(cpu.cs);
-      cpu.push16(returnIP);
-      cpu.setFlags(cpu.getFlags() & ~0x0300); // clear IF+TF on interrupt entry
-      cpu.cs = seg;
-      cpu.eip = cpu.segBase(seg) + off;
-      return true;
-    }
-  }
-
   switch (intNum) {
-    case 0x03: // INT 3 — NOP if no UCDOS (UCDOS case handled above)
-      return true;
-    case 0x08: { // Timer tick (IRQ0) — update BIOS tick counter at 0x46C
-      emu.memory.writeU32(0x46C, (emu.memory.readU32(0x46C) + 1) >>> 0);
-      // Chain to INT 1Ch (user timer tick hook) like real BIOS.
-      // Programs like QBasic install INT 1Ch handlers for time-based processing.
-      // Only chain in real mode: the IVT vector is a real-mode seg:off pair,
-      // and the raw `cpu.cs = seg` below would load an invalid GDT selector
-      // in PM. PM clients hook INT 1Ch via INT 31h AX=0205 instead, reached
-      // through dispatchException before we ever get here.
-      if (!cpu.realMode) return true;
-      const bios1C = emu._dosBiosDefaultVectors.get(0x1C) ?? ((0xF000 << 16) | (0x1C * 5));
-      // Check IVT memory first — programs may write INT 1Ch directly
-      const ivt1COff = cpu.mem.readU16(0x1C * 4);
-      const ivt1CSeg = cpu.mem.readU16(0x1C * 4 + 2);
-      const ivt1CVec = (ivt1CSeg << 16) | ivt1COff;
-      const vec1C = (ivt1CVec !== bios1C && ivt1CSeg !== 0xF000)
-        ? ivt1CVec
-        : (emu._dosIntVectors.get(0x1C) ?? bios1C);
-      if (vec1C && vec1C !== bios1C) {
-        const seg = (vec1C >>> 16) & 0xFFFF;
-        const off = vec1C & 0xFFFF;
-        const returnIP = (cpu.eip - cpu.segBase(cpu.cs)) & 0xFFFF;
-        // Real BIOS INT 08h handler does STI before chaining to INT 1Ch,
-        // so FLAGS pushed for INT 1Ch have IF=1. This allows INT 1Ch handlers
-        // to IRET back to an IF=1 context, enabling nested interrupts.
-        cpu.push16((cpu.getFlags() | 0x0200) & 0xFFFF);
-        cpu.push16(cpu.cs);
-        cpu.push16(returnIP);
-        cpu.setFlags(cpu.getFlags() & ~0x0300);
-        cpu.cs = seg;
-        cpu.eip = cpu.segBase(seg) + off;
-      }
-      return true;
-    }
-    case 0x09: return handleInt09(cpu, emu);
+    case 0x03: // Breakpoint — UCDOS uses it as its runtime API
+      return emu._dosUcdosStubSeg ? handleUcdosInt3(cpu, emu) : true;
     case 0x11: {
       // BIOS equipment list — AX = equipment word.
       // bit 1 = math coprocessor (Pentium has integrated FPU)
@@ -139,8 +44,13 @@ export function handleDosInt(cpu: CPU, intNum: number, emu: Emulator): boolean {
       }
       return true;
     case 0x10: return handleInt10(cpu, emu);
-    case 0x16: return handleInt16(cpu, emu, cpu.cs === 0xF000);
-    case 0x20: return handleInt20(cpu, emu);
+    case 0x16: return handleInt16(cpu, emu);
+    case 0x20:
+      terminateProgram(cpu, emu, 0);
+      return true;
+    case 0x27: // Terminate and stay resident — DX = bytes to keep
+      stayResident(cpu, emu, 0, Math.ceil(cpu.getReg16(EDX) / 16));
+      return true;
     case 0x21: return handleInt21(cpu, emu);
     case 0x15: return handleInt15(cpu, emu);
     case 0x33: return handleInt33(cpu, emu);
@@ -202,21 +112,9 @@ export function handleDosInt(cpu: CPU, intNum: number, emu: Emulator): boolean {
       cpu.setReg16(EAX, 0x0002);
       return true;
     }
-    case 0x31: return handleInt31(cpu, emu);  // DPMI services
     case 0x67: return handleInt67(cpu, emu); // EMS (Expanded Memory)
     case 0x79: return handleInt79(cpu, emu);
     case 0x7F: return handleInt7F(cpu, emu);
-    case XMS_INT: return handleXms(cpu, emu);
-    case DPMI_INT: return handleDpmiEntry(cpu, emu); // DPMI mode switch
-    case DPMI_SWITCH_INT: return handleDpmiSwitch(cpu, emu); // Raw mode switch
-    case 0xFB: return handleDpmiCallback(cpu, emu); // RM callback trap
-    case VCPI_PM_INT: return handleVcpiPM(cpu, emu); // VCPI PM services
-    case DPMI_REFLECTOR_INT: {
-      // PM reflector: the stub set AL = original INT number before trapping here.
-      // Forward to the JS/BIOS handler for that interrupt.
-      const origInt = cpu.getReg8(EAX); // AL = interrupt number
-      return handleDosInt(cpu, origInt, emu);
-    }
     default:
       if (cpu.realMode) {
         // No custom handler — just IRET

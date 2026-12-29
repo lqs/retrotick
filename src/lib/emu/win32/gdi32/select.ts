@@ -7,6 +7,7 @@ import {
   PS_SOLID, PS_NULL,
 } from '../types';
 import { STOCK_BASE } from './_helpers';
+import { reapplyOffset } from './dc-state';
 
 export function registerSelect(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -60,6 +61,7 @@ export function registerSelect(emu: Emulator): void {
         dc.ctx = (dc.canvas as OffscreenCanvas).getContext('2d')!;
         dc.ctx.imageSmoothingEnabled = false;
         dc.ctx.drawImage(bmp.canvas, 0, 0);
+        reapplyOffset(dc);
         return old;
       }
     }

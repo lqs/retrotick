@@ -7,7 +7,9 @@
 // page-translation cache (invalidated on CR3 switch / TLB flush) recovers most
 // of the lost identity fast-path performance.
 
-import type { IMemory, ICpu } from '../backend';
+import type { IMemory, X86Cpu } from '../backend';
+import type { Memory } from '../memory';
+import { RegisterFile } from '../machine/register-file';
 import { encodeMBCS, decodeMBCS } from '../memory';
 import type { V86Instance, V86Cpu as V86CpuRaw } from './types';
 import type { AddressSpace } from './addrspace';
@@ -23,6 +25,7 @@ export interface KernelMemHost {
     emu: V86Instance;
     cpu: V86CpuRaw;
     readonly currentAS: AddressSpace;
+    readonly memory: KernelMemory;
 }
 
 export class KernelMemory implements IMemory {
@@ -159,6 +162,9 @@ export class KernelMemory implements IMemory {
     copyFrom(addr: number, data: Uint8Array): void {
         this.walk(addr >>> 0, data.length, (pa, n, off) => this.mem8.set(data.subarray(off, off + n), pa));
     }
+    fill(addr: number, len: number, val: number): void {
+        this.copyFrom(addr, new Uint8Array(len).fill(val));
+    }
     copyBlock(dst: number, src: number, len: number): void {
         // Stage through a buffer to stay correct even when src/dst overlap or
         // map to discontiguous physical pages.
@@ -172,9 +178,9 @@ export class KernelMemory implements IMemory {
     }
 }
 
-export class KernelCpu implements ICpu {
-    readonly reg: Int32Array;
-    constructor(private host: KernelMemHost) { this.reg = host.cpu.reg32; }
+export class KernelCpu extends RegisterFile implements X86Cpu {
+    constructor(private host: KernelMemHost) { super(); }
+    get reg(): Int32Array { return this.host.cpu.reg32; }
 
     get eip(): number { return this.host.cpu.instruction_pointer[0] >>> 0; }
     set eip(v: number) { this.host.cpu.instruction_pointer[0] = v | 0; }
@@ -184,23 +190,30 @@ export class KernelCpu implements ICpu {
     halted = false;
     haltReason = '';
 
-    // Best-effort stubs (v86 owns real FPU/flag state internally).
-    readonly fpuStack = new Float64Array(8);
-    readonly fpuTop = 0;
-    readonly xmmF64 = new Float64Array(16);
-    readonly xmmI32 = new Int32Array(32);
-    readonly lazyOp = 0; readonly lazyResult = 0; readonly lazyA = 0; readonly lazyB = 0;
-    readonly flagsCache = 0; readonly flagsValid = true;
-    readonly fpuCW = 0x37F; readonly fpuSW = 0; readonly fpuTW = 0xFFFF;
-    readonly use32 = true; readonly thunkHit = false; readonly _addrSize16 = false; readonly realMode = false;
+    readonly use32 = true;
+    readonly realMode = false;
+    readonly segBases = new Map<number, number>();
+    get mem(): Memory { return this.host.memory as unknown as Memory; }
 
     get cs(): number { return this.host.cpu.sreg[1]; }
+    set cs(sel: number) { this.host.cpu.sreg[1] = sel; }
     get ds(): number { return this.host.cpu.sreg[3]; }
+    set ds(sel: number) { this.host.cpu.sreg[3] = sel; }
     get es(): number { return this.host.cpu.sreg[0]; }
+    set es(sel: number) { this.host.cpu.sreg[0] = sel; }
     get ss(): number { return this.host.cpu.sreg[2]; }
+    set ss(sel: number) { this.host.cpu.sreg[2] = sel; }
+    get fs(): number { return this.host.cpu.sreg[4]; }
+    set fs(sel: number) { this.host.cpu.sreg[4] = sel; }
     get gs(): number { return this.host.cpu.sreg[5]; }
+    set gs(sel: number) { this.host.cpu.sreg[5] = sel; }
 
-    getFlags(): number { return this.host.cpu.flags[0] >>> 0; }
+    getFlags(): number { return this.host.cpu.get_eflags() >>> 0; }
+    setFlags(val: number): void {
+        const cpu = this.host.cpu;
+        cpu.flags[0] = val | 2;
+        cpu.flags_changed[0] = 0;
+    }
 
     // Real x87 stack access (v86 owns the hardware FPU). _ftol / _CIxxx use
     // these so the FPU TOP pointer stays balanced across CRT thunk calls.

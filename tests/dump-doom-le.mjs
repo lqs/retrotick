@@ -43,7 +43,7 @@ globalThis.document = { createElement: () => mockCanvas, title: '' };
 globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h; } getContext() { return { ...mockCtx, canvas: this }; } };
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 globalThis.Image = class { set src(_) {} };
-globalThis.URL = { createObjectURL: () => 'blob:mock', revokeObjectURL: noop };
+Object.assign(URL, { createObjectURL: () => 'blob:mock', revokeObjectURL: noop });
 globalThis.Blob = class { constructor() {} };
 
 function readToArrayBuffer(path) {

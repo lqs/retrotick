@@ -11,7 +11,6 @@ page.on('console', m => {
   if (/SwapBuffers|wglSwapBuffers/.test(t)) swaps++;
   if (/process terminated|ExitProcess|exited/.test(t)) exited = true;
 });
-await page.addInitScript(() => localStorage.setItem('retrotick-general', JSON.stringify({ v86Backend: true })));
 await page.goto('http://localhost:5173/', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });
 await page.evaluate((b64) => { const bin=atob(b64); const u=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i); window.__runExe(u.buffer,'ssmaze.scr',undefined,'/s'); }, scr.toString('base64'));

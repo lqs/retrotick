@@ -35,7 +35,15 @@ export interface DCInfo {
   /** Number of unmatched SaveDC calls on this DC (like Wine's save_level).
    *  Used by releaseChildDC to pop all remaining saves when the DC is released. */
   saveLevel?: number;
+  /** States pushed by Win32 SaveDC, oldest first */
+  saved?: SavedDC[];
 }
+
+/** The attributes SaveDC keeps and RestoreDC brings back */
+export type SavedDC = Pick<DCInfo,
+  'selectedPen' | 'selectedBrush' | 'selectedFont' | 'textColor' | 'bkColor' | 'bkMode'
+  | 'penPosX' | 'penPosY' | 'rop2' | 'textAlign' | 'mapMode' | 'windowOrgX' | 'windowOrgY'
+  | 'viewportOrgX' | 'viewportOrgY' | 'stretchBltMode' | 'polyFillMode'>;
 
 export interface BitmapInfo {
   width: number;

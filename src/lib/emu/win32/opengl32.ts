@@ -1,6 +1,5 @@
 import type { Emulator } from '../emulator';
 import { GL1Context } from './gl-context';
-import { emuCompleteThunk } from '../emu-exec';
 
 // Helper: read a float from stack arg (passed as 32-bit IEEE 754)
 function readFloat(emu: Emulator, argIdx: number): number {
@@ -822,16 +821,13 @@ export function registerOpengl32(emu: Emulator): void {
       return 0;
     }
 
-    const stackBytes = emu._currentThunkStackBytes;
+    const complete = emu.suspendCall();
     emu.glSyncYieldedThisFrame = true;
     emu.glSyncAwaitingSwap = true;
-    emu.waitingForMessage = true;
     requestAnimationFrame(() => {
       getGL(emu)?.finish();
       blitGL();
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, 0, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
+      complete(() => 0);
     });
     return undefined;
   });

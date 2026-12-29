@@ -1,4 +1,8 @@
 import { Memory } from './memory';
+import {
+  FIRST_PROGRAM_SELECTOR, HW_SELECTOR_BASE, SELECTOR_SHIFT, SELECTOR_STEP, THUNK_LINEAR_BASE, THUNK_SELECTOR, TILE_SIZE,
+  hwSelector,
+} from './ne-selectors';
 
 export interface NESegmentInfo {
   index: number;          // 1-based segment index
@@ -7,11 +11,12 @@ export interface NESegmentInfo {
   flags: number;          // bit 0: DATA, bit 4: has relocations
   minAlloc: number;       // minimum allocation size (0 → 0x10000)
   linearBase: number;     // mapped linear address
-  selector: number;       // selector value (= segment index)
+  selector: number;       // selector value (linearBase / 64KB)
 }
 
 export interface NEResourceEntry {
   typeID: number;     // resource type (e.g. 2=RT_BITMAP, 6=RT_STRING, 4=RT_MENU)
+  typeName?: string;  // resource type name (for string-named types)
   id: number;         // resource ID (integer, or 0 for string-named)
   name?: string;      // resource name (for string-named resources)
   fileOffset: number; // absolute file offset
@@ -41,12 +46,58 @@ export interface LoadedNE {
   flags: number;               // NE header flags
 }
 
-// Thunk segment selector
-const THUNK_SELECTOR = 0xFE;
-const THUNK_LINEAR_BASE = 0x000F0000;
+/** Segment table flag: the segment holds data */
+const NE_SEGMENT_DATA = 0x0001;
+
+/** Value returned by GetWinFlags and exported as __WINFLAGS */
+export const WIN_FLAGS = 0x0413; // WF_PMODE | WF_CPU286 | WF_STANDARD | WF_80x87
+
+/**
+ * KERNEL exports that are absolute values rather than functions, by ordinal.
+ */
+export const KERNEL_CONSTANTS = new Map<number, number>([
+  [113, SELECTOR_SHIFT], // __AHSHIFT
+  [114, SELECTOR_STEP], // __AHINCR
+  [173, hwSelector(0x1F)], // __ROMBIOS
+  [174, hwSelector(0x1A)], // __A000H
+  [178, WIN_FLAGS], // __WINFLAGS
+  [179, hwSelector(0x1D)], // __D000H
+  [181, hwSelector(0x1B)], // __B000H
+  [182, hwSelector(0x2B)], // __B800H
+  [183, hwSelector(0x10)], // __0000H
+  [190, hwSelector(0x1E)], // __E000H
+  [193, hwSelector(0x14)], // __0040H
+  [194, hwSelector(0x1F)], // __F000H
+  [195, hwSelector(0x1C)], // __C000H
+]);
+
+/**
+ * Older resource compilers number string-named resources and record the original names
+ * in a name table resource. Copy those names back onto the entries they describe.
+ * Record: cbEntry(2), typeID(2), resID(2), type name (NUL-terminated), resource name (same)
+ */
+function applyNameTable(data: Uint8Array, resources: NEResourceEntry[]): void {
+  const RT_NAMETABLE = 15;
+  const u16 = (p: number) => data[p] | (data[p + 1] << 8);
+  for (const table of resources.filter(r => r.typeID === RT_NAMETABLE)) {
+    const end = Math.min(table.fileOffset + table.length, data.length);
+    for (let pos = table.fileOffset, next = 0; pos + 8 <= end; pos = next) {
+      const size = u16(pos);
+      if (size < 8 || pos + size > end) break;
+      next = pos + size;
+      const typeID = u16(pos + 2) & 0x7FFF, id = u16(pos + 4) & 0x7FFF;
+      const strings = String.fromCharCode(...data.subarray(pos + 6, next)).split('\0');
+      for (const r of resources) {
+        if (r.typeID !== typeID || r.id !== id) continue;
+        if (strings[0]) r.typeName ??= strings[0];
+        if (strings[1]) r.name ??= strings[1];
+      }
+    }
+  }
+}
 
 export interface LoadNEOptions {
-  selectorBase?: number;       // first selector to use (default 1)
+  selectorBase?: number;       // first selector to use (default FIRST_PROGRAM_SELECTOR)
   thunkStartAddr?: number;     // start address for thunks (default THUNK_LINEAR_BASE + 1)
   selectorToBase?: Map<number, number>; // shared selector map (default new Map)
 }
@@ -93,11 +144,10 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
   // console.log(`[NE] autoDataSeg=${autoDataSeg}, heap=${heapSize}, stack=${stackSize}`);
 
   // Parse segment table
-  const selectorBase = opts?.selectorBase ?? 1;
+  const selectorBase = opts?.selectorBase ?? FIRST_PROGRAM_SELECTOR;
   const segments: NESegmentInfo[] = [];
   const selectorToBase = opts?.selectorToBase ?? new Map<number, number>();
   const segTableBase = neOffset + segTableOffset;
-  // Track selector assignment — skip 0x0F (thunk page at 0xF0000) and 0xFE (thunk selector)
   let nextSel = selectorBase;
 
   for (let i = 0; i < segTableCount; i++) {
@@ -107,11 +157,9 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
     const segFlags = dv.getUint16(off + 4, true);
     const minAllocRaw = dv.getUint16(off + 6, true);
 
-    // Skip selectors whose linear base would conflict with thunk region
-    while (nextSel === 0x0F || nextSel === THUNK_SELECTOR) nextSel++;
     const selector = nextSel;
-    nextSel++;
-    const linearBase = selector * 0x10000; // each segment at 64KB-aligned address
+    nextSel += SELECTOR_STEP;
+    const linearBase = selector * TILE_SIZE;
     const fileOffset = sectorOffset === 0 ? 0 : sectorOffset << alignShift;
     const fileSize = fileLength === 0 ? 0x10000 : fileLength;
     const minAlloc = minAllocRaw === 0 ? 0x10000 : minAllocRaw;
@@ -167,7 +215,15 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
       // Skip 4 bytes reserved
       resOff += 8; // past typeID(2) + count(2) + reserved(4)
 
-      const typeID = (rtTypeID & 0x8000) ? (rtTypeID & 0x7FFF) : rtTypeID;
+      const readName = (rel: number): string => {
+        const strPos = resTableBase + rel;
+        let name = '';
+        for (let j = 0; j < data[strPos]; j++) name += String.fromCharCode(data[strPos + 1 + j]);
+        return name;
+      };
+      // Without the high bit, rtTypeID is the offset of the type's name
+      const typeID = (rtTypeID & 0x8000) ? (rtTypeID & 0x7FFF) : 0;
+      const typeName = (rtTypeID & 0x8000) ? undefined : readName(rtTypeID);
 
       for (let i = 0; i < rtCount; i++) {
         if (resOff + 12 > arrayBuffer.byteLength) break;
@@ -180,21 +236,18 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
 
         const fileOffset = rnOffset << rscAlignShift;
         const length = rnLength << rscAlignShift;
-        const entry: NEResourceEntry = { typeID, id: 0, fileOffset, length };
+        const entry: NEResourceEntry = { typeID, typeName, id: 0, fileOffset, length };
         if (rnID & 0x8000) {
           entry.id = rnID & 0x7FFF;
         } else {
           // String-named resource: rnID is offset from resource table start
-          const strPos = resTableBase + rnID;
-          const strLen = data[strPos];
-          let name = '';
-          for (let j = 0; j < strLen; j++) name += String.fromCharCode(data[strPos + 1 + j]);
-          entry.name = name;
+          entry.name = readName(rnID);
         }
 
         resources.push(entry);
       }
     }
+    applyNameTable(data, resources);
     // console.log(`[NE] Resources: ${resources.length} entries (types: ${[...new Set(resources.map(r => r.typeID))].join(', ')})`);
   }
 
@@ -388,6 +441,15 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
         const moduleIndex = dv.getUint16(recOff + 4, true); // 1-based
         const ordinal = dv.getUint16(recOff + 6, true);
         const dll = moduleNames[moduleIndex - 1] || `MODULE${moduleIndex}`;
+
+        // Constant exports are patched in as values, not as callable addresses
+        const constant = dll === 'KERNEL' ? KERNEL_CONSTANTS.get(ordinal) : undefined;
+        if (constant !== undefined) {
+          if (constant >= HW_SELECTOR_BASE) selectorToBase.set(constant, constant * TILE_SIZE);
+          applyFixup(memory, seg, srcType, srcOffset, additive, constant, constant, constant);
+          continue;
+        }
+
         const thunkLinear = getOrCreateThunk(dll, ordinal);
         const thunkOffset = thunkLinear - THUNK_LINEAR_BASE;
 
@@ -474,6 +536,14 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
     flags,
   };
 }
+
+/** Descriptor limit: DGROUP grows to a full segment, others keep their file or allocation size */
+export function segmentLimit(module: LoadedNE, seg: NESegmentInfo): number {
+  if (seg.selector === module.dataSegSelector || seg.selector === module.stackSegSelector) return TILE_SIZE - 1;
+  return Math.max(seg.minAlloc, seg.fileSize) - 1;
+}
+
+export const isCodeSegment = (seg: NESegmentInfo): boolean => (seg.flags & NE_SEGMENT_DATA) === 0;
 
 function applyFixup(
   memory: Memory,

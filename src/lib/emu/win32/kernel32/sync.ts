@@ -4,15 +4,6 @@ import { emuCompleteThunk } from '../../emu-exec';
 export function registerSync(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
-  // Critical sections (no-op for single-threaded)
-  kernel32.register('InitializeCriticalSection', 1, () => 0);
-  kernel32.register('InitializeCriticalSectionAndSpinCount', 2, () => 1);
-  kernel32.register('InitializeCriticalSectionEx', 3, () => 1);
-  kernel32.register('EnterCriticalSection', 1, () => 0);
-  kernel32.register('LeaveCriticalSection', 1, () => 0);
-  kernel32.register('DeleteCriticalSection', 1, () => 0);
-  kernel32.register('TryEnterCriticalSection', 1, () => 1);
-
   // Interlocked operations
   kernel32.register('InterlockedIncrement', 1, () => {
     const ptr = emu.readArg(0);
@@ -45,117 +36,6 @@ export function registerSync(emu: Emulator): void {
     return old;
   });
 
-  // Events
-  interface EventInfo {
-    signaled: boolean;
-    manualReset?: boolean;
-    waiters?: Array<() => void>;
-  }
-  const createEvent = () => {
-    const manualReset = !!emu.readArg(1);
-    const initialState = !!emu.readArg(2);
-    return emu.handles.alloc('event', { signaled: initialState, manualReset } as EventInfo);
-  };
-  kernel32.register('CreateEventA', 4, createEvent);
-  kernel32.register('CreateEventW', 4, createEvent);
-  kernel32.register('ResetEvent', 1, () => {
-    const h = emu.readArg(0);
-    const ev = emu.handles.get<EventInfo>(h);
-    if (ev) ev.signaled = false;
-    return 1;
-  });
-  kernel32.register('SetEvent', 1, () => {
-    const h = emu.readArg(0);
-    const ev = emu.handles.get<EventInfo>(h);
-    if (ev) {
-      ev.signaled = true;
-      // Wake waiters asynchronously — we are executing inside a thunk handler
-      // on the signaling thread; the waiter's resume must not run (and switch
-      // threads) until this handler has completed.
-      if (ev.waiters && ev.waiters.length > 0) {
-        const toWake = ev.manualReset ? ev.waiters.splice(0) : ev.waiters.splice(0, 1);
-        for (const w of toWake) setTimeout(w, 0);
-      }
-    }
-    return 1;
-  });
-  const STD_INPUT_HANDLE = 0xFFFFFFF6;
-  const WAIT_OBJECT_0 = 0;
-  const WAIT_TIMEOUT = 0x102;
-  const INFINITE = 0xFFFFFFFF;
-  kernel32.register('WaitForSingleObject', 2, () => {
-    const hHandle = emu.readArg(0);
-    const timeout = emu.readArg(1) >>> 0;
-    // If waiting on stdin and no input available, wait
-    if (hHandle === (STD_INPUT_HANDLE >>> 0) && emu.consoleInputBuffer.length === 0) {
-      const stackBytes = emu._currentThunkStackBytes;
-      emu.waitingForMessage = true;
-      emu._consoleInputResume = { stackBytes, completer: emuCompleteThunk };
-      return undefined;
-    }
-    // Check handle state
-    const obj = emu.handles.get<EventInfo & { childEmu?: unknown; childExited?: boolean }>(hHandle);
-    // Child process handle — block until child exits
-    if (obj && obj.childEmu !== undefined) {
-      if (obj.childExited) return WAIT_OBJECT_0;
-      // Block: save resume info and wait for child to exit
-      const stackBytes = emu._currentThunkStackBytes;
-      emu._childProcessWaiting = true;
-      emu._childProcessResume = { stackBytes, retVal: WAIT_OBJECT_0, completer: emuCompleteThunk };
-      emu.waitingForMessage = true;
-      return undefined;
-    }
-    // Event: block until signaled or timeout (real Windows semantics)
-    if (obj && obj.signaled !== undefined) {
-      if (obj.signaled) {
-        if (!obj.manualReset) obj.signaled = false;
-        return WAIT_OBJECT_0;
-      }
-      if (timeout === 0) return WAIT_TIMEOUT;
-
-      const stackBytes = emu._currentThunkStackBytes;
-      emu.waitingForMessage = true;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const complete = (result: number) => {
-        emu.waitingForMessage = false;
-        emuCompleteThunk(emu, result, stackBytes);
-        if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
-      };
-      const onSignal = emu.captureThreadResume(() => {
-        if (timer !== null) clearTimeout(timer);
-        if (!obj.manualReset) obj.signaled = false;
-        complete(WAIT_OBJECT_0);
-      });
-      if (!obj.waiters) obj.waiters = [];
-      obj.waiters.push(onSignal);
-      if (timeout !== INFINITE) {
-        timer = setTimeout(emu.captureThreadResume(() => {
-          const i = obj.waiters!.indexOf(onSignal);
-          if (i >= 0) obj.waiters!.splice(i, 1);
-          complete(WAIT_TIMEOUT);
-        }), timeout);
-      }
-      return undefined;
-    }
-    return WAIT_OBJECT_0;
-  });
-
-  // WaitForMultipleObjects(nCount, lpHandles, bWaitAll, dwMilliseconds)
-  kernel32.register('WaitForMultipleObjects', 4, () => {
-    const nCount = emu.readArg(0);
-    const lpHandles = emu.readArg(1);
-    // Check each handle — return index of first signaled event
-    for (let i = 0; i < nCount; i++) {
-      const h = emu.memory.readU32(lpHandles + i * 4);
-      const ev = emu.handles.get<{ signaled?: boolean }>(h);
-      if (ev && ev.signaled) {
-        ev.signaled = false;
-        return i; // WAIT_OBJECT_0 + i
-      }
-    }
-    return WAIT_TIMEOUT;
-  });
-
   kernel32.register('Sleep', 1, () => {
     const dwMilliseconds = emu.readArg(0);
     if (dwMilliseconds === 0) return 0; // yield — return immediately
@@ -170,42 +50,6 @@ export function registerSync(emu: Emulator): void {
     }), dwMilliseconds);
     return undefined;
   });
-
-  // Mutex stubs
-  kernel32.register('CreateMutexA', 3, () => emu.handles.alloc('mutex', {}));
-  kernel32.register('CreateMutexW', 3, () => emu.handles.alloc('mutex', {}));
-  kernel32.register('OpenMutexA', 3, () => emu.handles.alloc('mutex', {}));
-  kernel32.register('ReleaseMutex', 1, () => 1);
-  kernel32.register('CreateSemaphoreA', 4, () => emu.handles.alloc('semaphore', {}));
-
-  kernel32.register('CreateSemaphoreW', 4, () => {
-    return emu.handles.alloc('semaphore', {});
-  });
-
-  kernel32.register('ReleaseSemaphore', 3, () => {
-    return 1;
-  });
-
-  // WaitForMultipleObjectsEx(nCount, lpHandles, bWaitAll, dwMilliseconds, bAlertable) → DWORD
-  kernel32.register('WaitForMultipleObjectsEx', 5, () => {
-    const nCount = emu.readArg(0);
-    const lpHandles = emu.readArg(1);
-    for (let i = 0; i < nCount; i++) {
-      const h = emu.memory.readU32(lpHandles + i * 4);
-      const ev = emu.handles.get<{ signaled?: boolean }>(h);
-      if (ev && ev.signaled) {
-        ev.signaled = false;
-        return i; // WAIT_OBJECT_0 + i
-      }
-    }
-    return WAIT_TIMEOUT;
-  });
-
-  // OpenMutexW: return 0 (not found) — sakura checks single instance
-  kernel32.register('OpenMutexW', 3, () => 0);
-
-  // OpenEventA(dwDesiredAccess, bInheritHandle, lpName) — return a new event handle
-  kernel32.register('OpenEventA', 3, () => emu.handles.alloc('event', { signaled: false }));
 
   // FlushInstructionCache(hProcess, lpBaseAddress, dwSize) — no-op for emulator
   kernel32.register('FlushInstructionCache', 3, () => 1);

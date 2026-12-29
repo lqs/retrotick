@@ -78,7 +78,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const className = emu.memory.readCString(classNamePtr);
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
-      hInstance, hIcon, hCursor, hbrBackground,
+      hInstance, hIcon, hIconSm: emu.memory.readU32(ptr + 44), hCursor, hbrBackground,
       menuName: menuNamePtr, className,
     };
     return registerClass(cls, ptr);
@@ -125,7 +125,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const className = emu.memory.readUTF16String(classNamePtr);
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
-      hInstance, hIcon, hCursor, hbrBackground,
+      hInstance, hIcon, hIconSm: emu.memory.readU32(ptr + 44), hCursor, hbrBackground,
       menuName: menuNamePtr, className,
     };
     return registerClass(cls, ptr);

@@ -67,41 +67,57 @@ export function registerKernelFile(kernel: Win16Module, emu: Emulator, state: Ke
     return createFileByPath(path);
   }, 83);
 
-  // --- Ordinal 82: _lread(hFile, lpBuffer_segptr, wBytes) — 8 bytes (word+segptr+word) ---
-  kernel.register('_lread', 8, () => {
-    const [hFile, lpBuffer, wBytes] = emu.readPascalArgs16([2, 4, 2]);
+  function readFile(hFile: number, lpBuffer: number, count: number): number {
     const file = emu.handles.get<OpenFile>(hFile);
-    console.log(`[FILE16] _lread(0x${hFile.toString(16)}, wBytes=${wBytes}) file=${file ? `pos=${file.pos} size=${file.size} data=${file.data ? file.data.length : 'null'}` : 'null'}`);
-    if (!file || !file.data) return 0;
-    const buf = emu.resolveFarPtr(lpBuffer);
-    const avail = Math.min(wBytes, file.size - file.pos);
-    for (let i = 0; i < avail; i++) {
-      emu.memory.writeU8(buf + i, file.data[file.pos + i]);
-    }
-    file.pos += avail;
-    return avail;
-  }, 82);
+    if (!file) return HFILE_ERROR;
+    if (!file.data) return 0;
+    const n = Math.max(0, Math.min(count, file.size - file.pos));
+    emu.memory.copyFrom(emu.resolveFarPtr(lpBuffer), file.data.subarray(file.pos, file.pos + n));
+    file.pos += n;
+    return n;
+  }
 
-  // --- Ordinal 86: _lwrite(hFile, lpBuffer_ptr, wBytes) — 8 bytes (word+ptr+word) ---
-  kernel.register('_lwrite', 8, () => {
-    const [hFile, lpBuffer, wBytes] = emu.readPascalArgs16([2, 4, 2]);
+  function writeFile(hFile: number, lpBuffer: number, count: number): number {
     const file = emu.handles.get<OpenFile>(hFile);
-    if (!file) return 0;
-    const buf = emu.resolveFarPtr(lpBuffer);
-    const endPos = file.pos + wBytes;
+    if (!file) return HFILE_ERROR;
+    // Writing zero bytes truncates (or extends) the file to the current position
+    const endPos = file.pos + count;
     if (!file.data || endPos > file.data.length) {
       const newBuf = new Uint8Array(Math.max(endPos, (file.data?.length || 0) * 2));
       if (file.data) newBuf.set(file.data);
       file.data = newBuf;
     }
-    for (let i = 0; i < wBytes; i++) {
-      file.data[file.pos + i] = emu.memory.readU8(buf + i);
-    }
+    const buf = emu.resolveFarPtr(lpBuffer);
+    for (let i = 0; i < count; i++) file.data[file.pos + i] = emu.memory.readU8(buf + i);
+    if (count === 0 || endPos > file.size) file.size = endPos;
     file.pos = endPos;
-    if (endPos > file.size) file.size = endPos;
     file.modified = true;
-    return wBytes;
+    return count;
+  }
+
+  // --- Ordinal 82: _lread(hFile, lpBuffer, wBytes) — 8 bytes (word+segptr+word) ---
+  kernel.register('_lread', 8, () => {
+    const [hFile, lpBuffer, wBytes] = emu.readPascalArgs16([2, 4, 2]);
+    return readFile(hFile, lpBuffer, wBytes);
+  }, 82);
+
+  // --- Ordinal 86: _lwrite(hFile, lpBuffer, wBytes) — 8 bytes (word+ptr+word) ---
+  kernel.register('_lwrite', 8, () => {
+    const [hFile, lpBuffer, wBytes] = emu.readPascalArgs16([2, 4, 2]);
+    return writeFile(hFile, lpBuffer, wBytes);
   }, 86);
+
+  // --- Ordinal 349: _hread(hFile, hpBuffer, lBytes) — 10 bytes (word+segptr+long) ---
+  kernel.register('_hread', 10, () => {
+    const [hFile, lpBuffer, lBytes] = emu.readPascalArgs16([2, 4, 4]);
+    return readFile(hFile, lpBuffer, lBytes);
+  }, 349);
+
+  // --- Ordinal 350: _hwrite(hFile, hpBuffer, lBytes) — 10 bytes (word+ptr+long) ---
+  kernel.register('_hwrite', 10, () => {
+    const [hFile, lpBuffer, lBytes] = emu.readPascalArgs16([2, 4, 4]);
+    return writeFile(hFile, lpBuffer, lBytes);
+  }, 350);
 
   // --- Ordinal 81: _lclose(hFile) — 2 bytes (word) ---
   kernel.register('_lclose', 2, () => {

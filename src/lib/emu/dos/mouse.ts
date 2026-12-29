@@ -1,7 +1,7 @@
-import type { CPU } from '../x86/cpu';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 
-const EAX = 0, ECX = 1, EDX = 2, EBX = 3, ESI = 6, EDI = 7;
+const EAX = 0, ECX = 1, EDX = 2, EBX = 3, EBP = 5, ESI = 6, EDI = 7;
 
 // INT 33h mouse event condition mask bits
 const MOUSE_EVENT_MOVE     = 0x01;
@@ -169,10 +169,7 @@ function applyButtonsAndCallback(emu: Emulator, m: DosMouseState, eventMask: num
   // Queue callback if mask matches
   if (eventMask && m.callbackMask && (eventMask & m.callbackMask)) {
     m.pendingCallbackMask |= (eventMask & m.callbackMask);
-    // Wake CPU if halted/waiting
-    if ((emu.waitingForMessage || emu._dosHalted) && emu.running && !emu.halted) {
-      requestAnimationFrame(emu.tick);
-    }
+    emu.onDosMouseEvent();
   }
 }
 
@@ -522,82 +519,39 @@ export function drawGfxMouseCursor(ctx: CanvasRenderingContext2D, emu: Emulator)
   ctx.putImageData(region, x0, y0);
 }
 
+const CALLBACK_SAVED_REGS = [EAX, EBX, ECX, EDX, EBP, ESI, EDI];
+
 /**
- * Dispatch pending mouse callback (called from tick loop in emu-exec.ts).
- * Returns true if a callback was dispatched (caller should continue tick loop).
- *
- * The real DOS mouse driver saves all registers before calling the user callback
- * and restores them after RETF. We emulate this by pushing all regs + DS/ES
- * onto the stack, then a small trampoline that pops them after RETF.
- * Since we can't inject code, we save registers in JS and restore on RETF detect.
+ * Enter the program's event handler (INT 33h AX=0Ch) on top of the current stack; it
+ * returns to `returnSeg:returnOff`. Returns false when there is nothing to report.
  */
-// Mouse callback return trampoline location (written in emu-load.ts)
-const MOUSE_TRAMP_SEG = 0xF000;
-const MOUSE_TRAMP_OFF = 0x0500;
-
-export function dispatchMouseCallback(emu: Emulator): boolean {
-  const m = emu.dosMouse;
-  if (!m.pendingCallbackMask || !m.callbackMask || !m.callbackSeg) return false;
-  // The callback seg:off stored via INT 33h AX=0Ch is a real-mode pair.
-  // In protected mode the raw `cpu.cs = seg; cpu.eip = segBase(seg)+off`
-  // below would load a value that is not a valid GDT selector and derail
-  // the DPMI client. DPMI-aware programs should use INT 31h AX=0303 to
-  // bridge RM events into PM; we can't reflect a plain INT 33h callback
-  // from PM without a full mode-switch trampoline.
-  if (!emu.cpu.realMode) return false;
-  // Don't dispatch if a hardware interrupt handler or another callback is active
-  if (emu._hwIntSavedSP >= 0) return false;
-  if (emu._mouseCallbackSavedSP >= 0) return false;
-
-  const mask = m.pendingCallbackMask;
+export function beginMouseCallback(emu: Emulator, returnSeg: number, returnOff: number): boolean {
+  const { cpu, dosMouse: m } = emu;
+  const mask = m.pendingCallbackMask & m.callbackMask;
   m.pendingCallbackMask = 0;
+  if (!mask || !m.callbackSeg) return false;
 
-  const seg = m.callbackSeg;
-  const off = m.callbackOff;
-  const returnCS = emu.cpu.cs;
-  const returnIP = (emu.cpu.eip - emu.cpu.segBase(emu.cpu.cs)) & 0xFFFF;
+  for (const reg of CALLBACK_SAVED_REGS) cpu.push32(cpu.reg[reg]);
+  cpu.push16(cpu.ds);
+  cpu.push16(cpu.es);
+  cpu.push16(returnSeg);
+  cpu.push16(returnOff);
 
-  // Save SP to prevent nested dispatches (cleared when SP returns)
-  emu._mouseCallbackSavedSP = emu.cpu.reg[4] & 0xFFFF;
-
-  // Build a complete stack frame so the x86 trampoline at F000:0500
-  // restores ALL registers and returns to the interrupted code via IRET.
-  // Push order must match the trampoline's POP order (IRET first, then regs).
-
-  // 1) Interrupted context for IRET (trampoline pops last)
-  emu.cpu.push16(emu.cpu.getFlags() & 0xFFFF);
-  emu.cpu.push16(returnCS);
-  emu.cpu.push16(returnIP);
-
-  // 2) All GP registers + segment regs (trampoline POPs in this order:
-  //    AX, BX, CX, DX, BP, SI, DI, DS, ES — so push in reverse)
-  emu.cpu.push16(emu.cpu.getReg16(EAX));
-  emu.cpu.push16(emu.cpu.getReg16(EBX));
-  emu.cpu.push16(emu.cpu.getReg16(ECX));
-  emu.cpu.push16(emu.cpu.getReg16(EDX));
-  emu.cpu.push16(emu.cpu.reg[5] & 0xFFFF); // BP
-  emu.cpu.push16(emu.cpu.getReg16(ESI));
-  emu.cpu.push16(emu.cpu.getReg16(EDI));
-  emu.cpu.push16(emu.cpu.ds);
-  emu.cpu.push16(emu.cpu.es);
-
-  // 3) Trampoline return address for callback's RETF
-  emu.cpu.push16(MOUSE_TRAMP_SEG);
-  emu.cpu.push16(MOUSE_TRAMP_OFF);
-
-  // Set callback parameters per INT 33h convention:
-  //   AX = event condition mask, BX = button state,
-  //   CX = cursor X, DX = cursor Y, SI = mickeysX, DI = mickeysY
-  emu.cpu.setReg16(EAX, mask);
-  emu.cpu.setReg16(EBX, m.buttons);
-  emu.cpu.setReg16(ECX, m.x);
-  emu.cpu.setReg16(EDX, m.y);
-  emu.cpu.setReg16(ESI, m.mickeysX & 0xFFFF);
-  emu.cpu.setReg16(EDI, m.mickeysY & 0xFFFF);
-
-  // Jump to callback
-  emu.cpu.cs = seg;
-  emu.cpu.eip = emu.cpu.segBase(seg) + off;
-
+  cpu.setReg16(EAX, mask);
+  cpu.setReg16(EBX, m.buttons);
+  cpu.setReg16(ECX, m.x);
+  cpu.setReg16(EDX, m.y);
+  cpu.setReg16(ESI, m.mickeysX & 0xFFFF);
+  cpu.setReg16(EDI, m.mickeysY & 0xFFFF);
+  cpu.cs = m.callbackSeg;
+  cpu.eip = cpu.segBase(m.callbackSeg) + m.callbackOff;
   return true;
+}
+
+/** Undo what beginMouseCallback pushed, after the handler's RETF */
+export function endMouseCallback(emu: Emulator): void {
+  const { cpu } = emu;
+  cpu.es = cpu.pop16();
+  cpu.ds = cpu.pop16();
+  for (const reg of [...CALLBACK_SAVED_REGS].reverse()) cpu.reg[reg] = cpu.pop32();
 }

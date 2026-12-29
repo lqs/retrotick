@@ -1,31 +1,18 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import type { KernelState } from './index';
+import { allocGlobal, freeGlobal, reallocGlobal } from './global-heap';
 
 export function registerKernelMemory(kernel: Win16Module, emu: Emulator, state: KernelState): void {
   // ---- Global Memory ----
 
-  const GMEM_FIXED = 0x0000;
-  const GMEM_MOVEABLE = 0x0002;
   const GMEM_ZEROINIT = 0x0040;
   const GMEM_MODIFY = 0x0080;
-  const GMEM_DISCARDABLE = 0x0F00;
 
   // --- Ordinal 15: GlobalAlloc(flags, size_long) — 6 bytes (word+dword) ---
   kernel.register('GlobalAlloc', 6, () => {
     const [flags, size] = emu.readPascalArgs16([2, 4]);
-    const allocSize = size || 1;
-    const addr = emu.allocHeap64K(allocSize);
-    const selector = state.nextGlobalSelector++;
-    emu.cpu.segBases.set(selector, addr);
-    emu.cpu.segLimits.set(selector, allocSize - 1);
-    state.globalHandleToAddr.set(selector, addr);
-    state.globalHandleToSize.set(selector, allocSize);
-    state.globalHandleFlags.set(selector, flags & 0xFFFF);
-    state.globalLockCount.set(selector, 0);
-    if (flags & GMEM_ZEROINIT) {
-      for (let i = 0; i < allocSize; i++) emu.memory.writeU8(addr + i, 0);
-    }
-    console.log(`[KERNEL16] GlobalAlloc(flags=0x${flags.toString(16)}, size=${allocSize}) → sel=0x${selector.toString(16)} addr=0x${addr.toString(16)}`);
+    const selector = allocGlobal(emu, state, size, flags);
+    console.log(`[KERNEL16] GlobalAlloc(flags=0x${flags.toString(16)}, size=${size}) → sel=0x${selector.toString(16)}`);
     return selector;
   }, 15);
 
@@ -40,46 +27,20 @@ export function registerKernelMemory(kernel: Win16Module, emu: Emulator, state: 
       return handle;
     }
 
-    let oldAddr = state.globalHandleToAddr.get(handle);
-    let oldSize = state.globalHandleToSize.get(handle) || 0;
-    if (oldAddr === undefined) {
-      oldAddr = emu.cpu.segBases.get(handle);
-      if (oldAddr !== undefined) oldSize = 0x10000;
+    const newHandle = reallocGlobal(emu, state, handle, size);
+    console.log(`[KERNEL16] GlobalReAlloc(handle=0x${handle.toString(16)}, size=${size}, flags=0x${flags.toString(16)}) → 0x${newHandle.toString(16)}`);
+    // A grown DGROUP gives its local heap more room
+    if (newHandle === handle && emu.ne && handle === emu.ne.dataSegSelector) {
+      emu.localHeapEnd = (emu.cpu.segBases.get(handle) ?? 0) + size;
     }
-    const allocSize = Math.max(size, oldSize);
-    const newAddr = emu.allocHeap(allocSize || 1);
-    if (oldAddr !== undefined && oldSize > 0) {
-      const copyLen = Math.min(oldSize, allocSize);
-      for (let i = 0; i < copyLen; i++) {
-        emu.memory.writeU8(newAddr + i, emu.memory.readU8(oldAddr + i));
-      }
-    }
-    if ((flags & GMEM_ZEROINIT) && size > oldSize) {
-      for (let i = oldSize; i < size; i++) emu.memory.writeU8(newAddr + i, 0);
-    }
-    emu.cpu.segBases.set(handle, newAddr);
-    emu.cpu.segLimits.set(handle, (size || 1) - 1);
-    state.globalHandleToAddr.set(handle, newAddr);
-    state.globalHandleToSize.set(handle, size);
-    console.log(`[KERNEL16] GlobalReAlloc(handle=0x${handle.toString(16)}, size=${size}, flags=0x${flags.toString(16)}) old=0x${(oldAddr ?? 0).toString(16)} → new=0x${newAddr.toString(16)}`);
-    // Update DGROUP if needed
-    if (oldAddr !== undefined && emu.ne && handle === emu.ne.dataSegSelector) {
-      const delta = newAddr - oldAddr;
-      emu.localHeapBase += delta;
-      emu.localHeapPtr += delta;
-      emu.localHeapEnd = newAddr + size;
-    }
-    return handle;
+    return newHandle;
   }, 16);
 
   // --- Ordinal 17: GlobalFree(handle) — 2 bytes (word) ---
   kernel.register('GlobalFree', 2, () => {
     const handle = emu.readArg16(0);
     console.log(`[KERNEL16] GlobalFree(handle=0x${handle.toString(16)})`);
-    state.globalHandleToAddr.delete(handle);
-    state.globalHandleToSize.delete(handle);
-    state.globalHandleFlags.delete(handle);
-    state.globalLockCount.delete(handle);
+    freeGlobal(emu, state, handle);
     return 0;
   }, 17);
 
@@ -205,90 +166,6 @@ export function registerKernelMemory(kernel: Win16Module, emu: Emulator, state: 
 
   // --- Ordinal 198: GlobalUnfix(word) — 2 bytes ---
   kernel.register('GlobalUnfix', 2, () => 0, 198);
-
-  // --- Ordinal 206: AllocSelectorArray(word) — 2 bytes ---
-  kernel.register('AllocSelectorArray', 2, () => {
-    const count = emu.readArg16(0);
-    const firstSel = state.nextGlobalSelector;
-    for (let i = 0; i < count; i++) {
-      emu.cpu.segBases.set(state.nextGlobalSelector++, 0);
-    }
-    return firstSel;
-  }, 206);
-
-  // ---- Selector management ----
-
-  // --- Ordinal 170: AllocCStoDSAlias(selector) — 2 bytes (word) ---
-  // Creates a writable data selector aliasing the given code selector
-  kernel.register('AllocCStoDSAlias', 2, () => {
-    const srcSel = emu.readArg16(0);
-    const base = emu.cpu.segBases.get(srcSel);
-    const newSel = state.nextGlobalSelector++;
-    emu.cpu.segBases.set(newSel, base ?? 0);
-    console.log(`[KERNEL16] AllocCStoDSAlias(0x${srcSel.toString(16)}) → 0x${newSel.toString(16)} base=0x${(base??0).toString(16)}`);
-    return newSel;
-  }, 170);
-
-  // --- Ordinal 171: AllocDStoCSAlias(word) — 2 bytes ---
-  // Creates an executable code selector aliasing the given data selector
-  kernel.register('AllocDStoCSAlias', 2, () => {
-    const srcSel = emu.readArg16(0);
-    const base = emu.cpu.segBases.get(srcSel);
-    const newSel = state.nextGlobalSelector++;
-    emu.cpu.segBases.set(newSel, base ?? 0);
-    return newSel;
-  }, 171);
-
-  // --- Ordinal 172: AllocAlias(word) — 2 bytes ---
-  kernel.register('AllocAlias', 2, () => {
-    const srcSel = emu.readArg16(0);
-    const base = emu.cpu.segBases.get(srcSel);
-    const newSel = state.nextGlobalSelector++;
-    emu.cpu.segBases.set(newSel, base ?? 0);
-    return newSel;
-  }, 172);
-
-  // --- Ordinal 175: AllocSelector(word) — 2 bytes ---
-  kernel.register('AllocSelector', 2, () => {
-    const sel = state.nextGlobalSelector++;
-    emu.cpu.segBases.set(sel, 0);
-    return sel;
-  }, 175);
-
-  // --- Ordinal 176: FreeSelector(selector) — 2 bytes (word) ---
-  kernel.register('FreeSelector', 2, () => 0, 176);
-
-  // --- Ordinal 177: PrestoChangoSelector(word word) — 4 bytes ---
-  // Copies descriptor from srcSel to dstSel, toggling code/data attribute
-  kernel.register('PrestoChangoSelector', 4, () => {
-    const [srcSel, dstSel] = emu.readPascalArgs16([2, 2]);
-    const base = emu.cpu.segBases.get(srcSel);
-    if (base !== undefined) emu.cpu.segBases.set(dstSel, base);
-    console.log(`[KERNEL16] PrestoChangoSelector(src=0x${srcSel.toString(16)}, dst=0x${dstSel.toString(16)}) base=0x${(base??0).toString(16)}`);
-    return dstSel;
-  }, 177);
-
-  // --- Ordinal 186: GetSelectorBase(word) — 2 bytes ---
-  kernel.register('GetSelectorBase', 2, () => {
-    const sel = emu.readArg16(0);
-    return emu.cpu.segBases.get(sel) || 0;
-  }, 186);
-
-  // --- Ordinal 187: SetSelectorBase(word long) — 6 bytes ---
-  kernel.register('SetSelectorBase', 6, () => {
-    const [sel, base] = emu.readPascalArgs16([2, 4]);
-    emu.cpu.segBases.set(sel, base);
-    return 1;
-  }, 187);
-
-  // --- Ordinal 188: GetSelectorLimit(word) — 2 bytes ---
-  kernel.register('GetSelectorLimit', 2, () => 0xFFFF, 188);
-
-  // --- Ordinal 189: SetSelectorLimit(word long) — 6 bytes ---
-  kernel.register('SetSelectorLimit', 6, () => 1, 189);
-
-  // --- Ordinal 196: SelectorAccessRights(word word word) — 6 bytes ---
-  kernel.register('SelectorAccessRights', 6, () => 0, 196);
 
   // ---- Local Memory ----
 

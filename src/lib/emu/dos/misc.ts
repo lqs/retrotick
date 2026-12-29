@@ -1,7 +1,6 @@
-import type { CPU } from '../x86/cpu';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
-import { XMS_STUB_SEG, XMS_STUB_OFF, xmsFreeAllForPsp } from './xms';
-import { DPMI_ENTRY_SEG, DPMI_ENTRY_OFF } from './dpmi';
+import { XMS_STUB_SEG, XMS_STUB_OFF } from './xms';
 
 const EAX = 0, ECX = 1, EDX = 2, EBX = 3, ESI = 6, EDI = 7;
 const CF = 0x001;
@@ -20,9 +19,8 @@ export function handleInt15(cpu: CPU, emu: Emulator): boolean {
       break;
     }
     case 0x4F: { // Keyboard intercept (called by BIOS INT 09h on AT-class machines)
-      // Default BIOS behavior with no installed filter: continue (CF=0).
-      // Custom INT 15h handlers are dispatched by vector chaining in handleDosInt.
-      cpu.setFlag(CF, false);
+      // No filter installed: CF=1 lets the BIOS process the scan code in AL
+      cpu.setFlag(CF, true);
       break;
     }
     case 0x87: { // Block Move (extended memory copy via 286+ protected mode)
@@ -125,98 +123,6 @@ export function handleInt1A(cpu: CPU, emu: Emulator): boolean {
   }
 }
 
-// --- INT 20h: Terminate ---
-export function handleInt20(cpu: CPU, emu: Emulator): boolean {
-  if (emu._dosExecStack.length > 0) {
-    dosExecReturnFromInt20(cpu, emu);
-    return true;
-  }
-  // Check PSP terminate address (used by custom loaders like Second Reality's runexe)
-  const pspLin = (emu._dosPSP || 0x100) * 16;
-  const termIP = cpu.mem.readU16(pspLin + 0x0A);
-  const termCS = cpu.mem.readU16(pspLin + 0x0C);
-  const parentPSP = cpu.mem.readU16(pspLin + 0x16);
-  console.warn(`[INT 20h] PSP=0x${(emu._dosPSP||0x100).toString(16)} termAddr=${termCS.toString(16)}:${termIP.toString(16)} parent=0x${parentPSP.toString(16)} ESP=0x${(cpu.reg[4]>>>0).toString(16)}`);
-  if (termCS !== 0xF000 && termCS !== 0 && parentPSP !== (emu._dosPSP || 0x100)) {
-    console.log(`[INT 20h] child PSP=${(emu._dosPSP||0x100).toString(16)} returning to ${termCS.toString(16)}:${termIP.toString(16)} parent=${parentPSP.toString(16)}`);
-    const childPsp = emu._dosPSP || 0x100;
-    xmsFreeAllForPsp(emu, childPsp);
-    const savedDrive = emu._dosPspDriveState.get(childPsp);
-    if (savedDrive) {
-      emu.currentDrive = savedDrive.drive;
-      emu.currentDirs = savedDrive.dirs;
-      emu._dosPspDriveState.delete(childPsp);
-    }
-    // Clean stale IVT entries pointing into the child's freed memory
-    const childMcbLin2 = (childPsp - 1) * 16;
-    const childMcbSize2 = cpu.mem.readU16(childMcbLin2 + 3);
-    const childEndSeg2 = childPsp + childMcbSize2;
-    for (let vi = 0; vi < 256; vi++) {
-      const vecSeg = cpu.mem.readU16(vi * 4 + 2);
-      if (vecSeg >= childPsp && vecSeg < childEndSeg2) {
-        const bios = emu._dosBiosDefaultVectors.get(vi) ?? ((0xF000 << 16) | (vi * 5));
-        cpu.mem.writeU16(vi * 4, bios & 0xFFFF);
-        cpu.mem.writeU16(vi * 4 + 2, (bios >>> 16) & 0xFFFF);
-      }
-    }
-    emu._dosPspSavedIVT.delete(childPsp);
-    emu._dosPSP = parentPSP;
-    // PSP termination vector is always a real-mode seg:off — reset to real mode
-    if (!cpu.realMode && cpu.emu) {
-      cpu.emu._cr0 = 0x12;
-      cpu.realMode = true;
-      cpu.segBases.clear();
-    }
-    if (cpu.emu) {
-      cpu.emu._idtBase = 0;
-      cpu.emu._idtLimit = 0;
-      cpu.emu._gdtBase = 0;
-      cpu.emu._gdtLimit = 0;
-      cpu.emu._hwIntPMActive = false;
-      cpu.emu._picMasterBase = 0x08;
-      cpu.emu._picSlaveBase = 0x70;
-    }
-    cpu.cs = termCS;
-    cpu.eip = cpu.segBase(termCS) + termIP;
-    return true;
-  }
-  emu.exitedNormally = true;
-  emu.halted = true;
-  cpu.halted = true;
-  return true;
-}
-
-/** Restore parent state after child INT 20h terminate. */
-function dosExecReturnFromInt20(cpu: CPU, emu: Emulator): void {
-  // Free child's XMS handles
-  xmsFreeAllForPsp(emu, emu._dosPSP ?? 0x100);
-
-  // Free child's MCB
-  const childPsp = emu._dosPSP;
-  const childMcbLin = (childPsp - 1) * 16;
-  const mcbType = cpu.mem.readU8(childMcbLin);
-  if (mcbType === 0x4D || mcbType === 0x5A) {
-    cpu.mem.writeU16(childMcbLin + 1, 0x0000); // mark free
-  }
-
-  const parent = emu._dosExecStack.pop()!;
-  emu._dosPSP = parent.psp;
-  emu._dosDTA = parent.dta;
-  emu.currentDrive = parent.currentDrive;
-  emu.currentDirs = parent.currentDirs;
-  emu._dosExitCode = 0; // INT 20h has no return code
-  cpu.reg.set(parent.regs);
-  cpu.cs = parent.cs;
-  cpu.ds = parent.ds;
-  cpu.es = parent.es;
-  cpu.ss = parent.ss;
-  cpu.eip = parent.eip;
-  cpu.setFlags(parent.flags);
-  // EXEC returns with CF=0 on success
-  cpu.setFlag(0x001, false); // CF
-  console.log(`[INT 20h] Child terminated, returning to parent PSP=${parent.psp.toString(16)}`);
-}
-
 // --- INT 2Fh: Multiplex ---
 export function handleInt2F(cpu: CPU, emu: Emulator): boolean {
   const ax = cpu.getReg16(EAX);
@@ -279,18 +185,7 @@ export function handleInt2F(cpu: CPU, emu: Emulator): boolean {
   }
 
   if (ax === 0x1687) {
-    if (!emu.dosEnableDpmi) {
-      cpu.setReg16(EAX, 0x0001); // DPMI not present (disabled in settings)
-      return true;
-    }
-    // DPMI host detection — present
-    cpu.setReg16(EAX, 0x0000); // AX=0 means DPMI present
-    cpu.setReg16(EBX, 0x0001); // BX=1: 32-bit programs supported
-    cpu.setReg8(ECX, 0x03);    // CL=3: processor type (386)
-    cpu.setReg16(EDX, 0x005A); // DX=version 0.90
-    cpu.setReg16(ESI, 0x0000); // SI=0: no private data needed
-    cpu.es = DPMI_ENTRY_SEG;   // ES:DI = DPMI entry point
-    cpu.setReg16(EDI, DPMI_ENTRY_OFF);
+    cpu.setReg16(EAX, 0x0001); // no DPMI host; extenders bring their own
     return true;
   }
 

@@ -1,5 +1,5 @@
 import type { Emulator } from '../emulator';
-import { emuCompleteThunk16 } from '../emu-exec';
+import { emuCompleteThunk16 } from '../emu-exec16';
 import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS } from '../win32/types';
 
 // Win16 SHELL module — API stubs by ordinal
@@ -174,9 +174,23 @@ export function registerWin16Shell(emu: Emulator): void {
   // ExtractIcon(hInst, lpszExeFileName, nIconIndex)
   shell.register('ExtractIcon', 8, () => 0, 34);
 
-  // DoEnvironmentSubst(lpSrc, cchSrc) — 8 bytes (ptr+word) — returns DWORD
-  shell.register('DoEnvironmentSubst', 8, () => 0, 37);
+  // ExtractAssociatedIcon(hInst, lpIconPath, lpiIcon) — 10 bytes
+  shell.register('ExtractAssociatedIcon', 10, () => 0, 36);
 
-  // FindEnvironmentString(lpszEnvVar, lpResult, cbResult) — 12 bytes (ptr+ptr+word)
-  shell.register('FindEnvironmentString', 12, () => 0, 38);
+  // DoEnvironmentSubst(lpSrc, cchSrc) — 6 bytes (ptr+word)
+  // Returns the length in the low word and TRUE in the high word on success
+  shell.register('DoEnvironmentSubst', 6, () => {
+    const [lpSrc, cchSrc] = emu.readPascalArgs16([4, 2]);
+    const text = lpSrc ? emu.memory.readCString(emu.resolveFarPtr(lpSrc)) : '';
+    return text.includes('%') ? cchSrc : (1 << 16) | (text.length & 0xFFFF);
+  }, 37);
+
+  // FindEnvironmentString(lpszEnvVar) — 4 bytes; returns a far pointer or NULL
+  shell.register('FindEnvironmentString', 4, () => 0, 38);
+
+  // InternalExtractIcon(hInst, lpszExeFileName, nIconIndex, nIcons) — 10 bytes
+  shell.register('InternalExtractIcon', 10, () => 0, 39);
+
+  // RegisterShellHook(hWnd, fInstall) — 4 bytes
+  shell.register('RegisterShellHook', 4, () => 0, 102);
 }

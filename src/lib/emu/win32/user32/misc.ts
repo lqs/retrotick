@@ -1,7 +1,6 @@
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
-import { getClientSize, clampToMinTrackSize } from './_helpers';
-import { emuCompleteThunk } from '../../emu-exec';
+import { getClientSize, clampToMinTrackSize, clientOrigin } from './_helpers';
 import { launchHelpFile } from '../../help-launcher';
 import {
   SM_CXSCREEN, SM_CYSCREEN, SM_CYMENU, SM_CYCAPTION, SM_CXBORDER, SM_CYBORDER,
@@ -19,6 +18,9 @@ export function registerMisc(emu: Emulator): void {
 
   // GetDoubleClickTime() — returns milliseconds
   user32.register('GetDoubleClickTime', 0, () => 500);
+
+  // GetCaretBlinkTime() — returns milliseconds
+  user32.register('GetCaretBlinkTime', 0, () => 530);
 
   // DragObject(hwndParent, hwndFrom, wFmt, dwData, hcur) — 5 args
   user32.register('DragObject', 5, () => 0);
@@ -69,14 +71,9 @@ export function registerMisc(emu: Emulator): void {
     const caption = captionPtr ? emu.memory.readCString(captionPtr) : '';
     console.log(`[MessageBoxA] "${caption}": ${text} (type=0x${type.toString(16)})`);
 
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.waitingForMessage = true;
+    const complete = emu.suspendCall();
     emu.showMessageBox(caption, text, type, result => {
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, result, stackBytes);
-      if (emu.running && !emu.halted) {
-        requestAnimationFrame(emu.tick);
-      }
+      complete(() => result);
     });
     return undefined;
   });
@@ -92,35 +89,14 @@ export function registerMisc(emu: Emulator): void {
     const caption = captionPtr ? emu.memory.readUTF16String(captionPtr) : '';
     console.log(`[MessageBoxW] "${caption}": ${text} (type=0x${type.toString(16)})`);
 
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.waitingForMessage = true;
+    const complete = emu.suspendCall();
     emu.showMessageBox(caption, text, type, result => {
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, result, stackBytes);
-      if (emu.running && !emu.halted) {
-        requestAnimationFrame(emu.tick);
-      }
+      complete(() => result);
     });
     return undefined;
   });
 
   user32.register('MessageBeep', 1, () => 1);
-
-  // Client origin in screen coords — walks parent chain
-  const WS_CHILD = 0x40000000;
-  const clientOrigin = (wnd: WindowInfo | null): { x: number; y: number } => {
-    if (!wnd) return { x: 0, y: 0 }; // desktop/screen
-    if (wnd.style & WS_CHILD) {
-      const parentWnd = wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null;
-      const parentOrigin = clientOrigin(parentWnd);
-      return { x: parentOrigin.x + wnd.x, y: parentOrigin.y + wnd.y };
-    }
-    // Top-level window: account for border and caption
-    const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-    const bw = (wnd.width - cw) / 2;
-    const topH = wnd.height - ch - bw;
-    return { x: wnd.x + bw, y: wnd.y + topH };
-  };
 
   user32.register('MapWindowPoints', 4, () => {
     const hwndFrom = emu.readArg(0);
@@ -129,8 +105,8 @@ export function registerMisc(emu: Emulator): void {
     const cPoints = emu.readArg(3);
     const fromWnd = hwndFrom ? emu.handles.get<WindowInfo>(hwndFrom) : null;
     const toWnd = hwndTo ? emu.handles.get<WindowInfo>(hwndTo) : null;
-    const from = clientOrigin(fromWnd);
-    const to = clientOrigin(toWnd);
+    const from = clientOrigin(emu, fromWnd);
+    const to = clientOrigin(emu, toWnd);
     const dx = from.x - to.x;
     const dy = from.y - to.y;
     for (let i = 0; i < cPoints; i++) {
@@ -144,7 +120,7 @@ export function registerMisc(emu: Emulator): void {
     const hwnd = emu.readArg(0);
     const pPoint = emu.readArg(1);
     const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
-    const origin = clientOrigin(wnd);
+    const origin = clientOrigin(emu, wnd);
     emu.memory.writeU32(pPoint, (emu.memory.readI32(pPoint) - origin.x) | 0);
     emu.memory.writeU32(pPoint + 4, (emu.memory.readI32(pPoint + 4) - origin.y) | 0);
     return 1;
@@ -153,29 +129,11 @@ export function registerMisc(emu: Emulator): void {
     const hwnd = emu.readArg(0);
     const pPoint = emu.readArg(1);
     const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
-    const origin = clientOrigin(wnd);
+    const origin = clientOrigin(emu, wnd);
     emu.memory.writeU32(pPoint, (emu.memory.readI32(pPoint) + origin.x) | 0);
     emu.memory.writeU32(pPoint + 4, (emu.memory.readI32(pPoint + 4) + origin.y) | 0);
     return 1;
   });
-  const systemParametersInfo = () => {
-    const uiAction = emu.readArg(0);
-    const _uiParam = emu.readArg(1);
-    const pvParam = emu.readArg(2);
-    const SPI_GETWORKAREA = 0x30;
-    const SPI_GETNONCLIENTMETRICS = 0x29;
-    if (uiAction === SPI_GETWORKAREA && pvParam) {
-      // RECT { left, top, right, bottom }
-      emu.memory.writeU32(pvParam, 0);      // left
-      emu.memory.writeU32(pvParam + 4, 0);  // top
-      emu.memory.writeU32(pvParam + 8, emu.screenWidth);   // right
-      emu.memory.writeU32(pvParam + 12, emu.screenHeight); // bottom
-      return 1;
-    }
-    return 0;
-  };
-  user32.register('SystemParametersInfoA', 4, systemParametersInfo);
-  user32.register('SystemParametersInfoW', 4, systemParametersInfo);
   user32.register('FlashWindow', 2, () => 0);
   // WINDOWPLACEMENT: length(4) flags(4) showCmd(4) ptMinPosition(8) ptMaxPosition(8) rcNormalPosition(16) = 44 bytes
   user32.register('GetWindowPlacement', 2, () => {
@@ -235,7 +193,23 @@ export function registerMisc(emu: Emulator): void {
     return 1;
   });
   user32.register('GetWindowRgn', 2, () => 0); // ERROR
-  user32.register('SetWindowRgn', 3, () => 1);
+  user32.register('SetWindowRgn', 3, () => {
+    // A non-null region means the app defines its own window shape and paints
+    // its own frame (skinned apps like Winamp). Mark the window so the chrome
+    // renders borderless and the client area spans the whole window.
+    const hwnd = emu.readArg(0);
+    const hRgn = emu.readArg(1);
+    const wnd = emu.handles.get<WindowInfo>(hwnd);
+    if (wnd) {
+      const was = wnd.shaped;
+      wnd.shaped = hRgn !== 0;
+      // The shape may arrive after the window was shown (Winamp sets it during
+      // init). Re-promote the main window so the canvas drops the non-client
+      // area and the chrome re-renders borderless.
+      if (wnd.shaped !== was && hwnd === emu.mainWindow) emu.promoteToMainWindow(hwnd, wnd);
+    }
+    return 1;
+  });
 
   // SetMessageQueue(cMessagesMax) → BOOL — obsolete Win16 holdover, just succeed
   user32.register('SetMessageQueue', 1, () => 1);
@@ -287,7 +261,7 @@ export function registerMisc(emu: Emulator): void {
     const hWinPosInfo = emu.readArg(0);
     const dwp = emu.handles.get<DeferWindowPosInfo>(hWinPosInfo);
     if (dwp && dwp.entries) {
-      const SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2;
+      const SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
       for (const e of dwp.entries) {
         const wnd = emu.handles.get<WindowInfo>(e.hWnd);
         if (!wnd) continue;
@@ -305,9 +279,12 @@ export function registerMisc(emu: Emulator): void {
           const lParam = ((ch & 0xFFFF) << 16) | (cw & 0xFFFF);
           emu.callWndProc(wnd.wndProc, e.hWnd, 0x0005, 0, lParam); // WM_SIZE
         }
+        if (e.uFlags & SWP_SHOWWINDOW) wnd.visible = true;
+        if (e.uFlags & SWP_HIDEWINDOW) wnd.visible = false;
         wnd.needsPaint = true;
         wnd.needsErase = true;
       }
+      emu.notifyControlOverlays();
       // Fix up MFC dock bars that have 0 size but visible children.
       // MFC's CDockBar::OnSizeParent may fail to claim space if its internal
       // m_arrBars is not properly populated, leaving dock bars with 0 height/width
@@ -431,8 +408,6 @@ export function registerMisc(emu: Emulator): void {
     return 0;
   });
 
-  user32.register('FindWindowA', 2, () => 0); // not found
-  user32.register('FindWindowExA', 4, () => 0); // not found
   // Common resolutions reported at 16bpp and 32bpp, 60Hz. Windows reports
   // many modes; the demo's config dialog filters to >8bpp and picks 640x480.
   const COMMON_MODES: [number, number][] = [
@@ -521,12 +496,8 @@ export function registerMisc(emu: Emulator): void {
   });
 
   user32.register('LockWindowUpdate', 1, () => 1);
-  user32.register('SetCursorPos', 2, () => 1);
-  user32.register('ClipCursor', 1, () => 1);
-  user32.register('WindowFromDC', 1, () => 0);
   user32.register('CountClipboardFormats', 0, () => 0);
   user32.register('SetWindowContextHelpId', 2, () => 1);
-  user32.register('EnumChildWindows', 3, () => 1);
 
   user32.register('SendMessageTimeoutA', 6, () => {
     // Simplified: just call SendMessageA logic — return 1 (success)
@@ -591,7 +562,7 @@ export function registerMisc(emu: Emulator): void {
     const lParam    = emu.readArg(2);
     const ownHwnd = emu.mainWindow;
     if (ownHwnd) {
-      emu.callWndProc(callback, ownHwnd, lParam, 0, 0);
+      emu.callCallback(callback, [ownHwnd, lParam]);
     }
     return 1;
   });
@@ -736,9 +707,6 @@ export function registerMisc(emu: Emulator): void {
 
   // ExitWindowsEx(uFlags, dwReserved) → BOOL
   user32.register('ExitWindowsEx', 2, () => 1);
-
-  // ToAscii(uVirtKey, uScanCode, lpKeyState, lpChar, uFlags) → int
-  user32.register('ToAscii', 5, () => 0);
 
   // DDEML stubs
   user32.register('DdeInitializeA', 3, () => {

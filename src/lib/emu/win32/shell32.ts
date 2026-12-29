@@ -1,5 +1,4 @@
 import type { Emulator } from '../emulator';
-import { emuCompleteThunk } from '../emu-exec';
 
 function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
   const _hwnd = emu.readArg(0);
@@ -23,17 +22,14 @@ function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
     extraInfo = title.substring(hashIdx + 1);
   }
 
-  const stackBytes = emu._currentThunkStackBytes;
-  emu.waitingForMessage = true;
+  const complete = emu.suspendCall();
   emu.onShowCommonDialog?.({
     type: 'about',
     caption,
     extraInfo,
     otherText,
     onDismiss: () => {
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, 1, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
+      complete(() => 1);
     },
   });
   return undefined;
@@ -153,7 +149,6 @@ export function registerShell32(emu: Emulator): void {
     }
     return 1;
   });
-  shell32.register('PathFileExistsA', 1, () => 0); // file doesn't exist in emulator
   shell32.register('PathRemoveBlanksA', 1, () => 0); // no-op
   // ShellMessageBoxA is WINAPIV (cdecl, caller cleans stack) so stackBytes=0 is correct
   shell32.register('ShellMessageBoxA', 0, () => 1); // return IDOK

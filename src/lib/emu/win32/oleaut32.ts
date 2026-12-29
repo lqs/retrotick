@@ -68,6 +68,10 @@ export function registerOleaut32(emu: Emulator): void {
     const byteLen = emu.memory.readU32(bstr - 4);
     return byteLen >>> 1; // bytes to chars
   });
+  oleaut32.register('SysStringByteLen', 1, () => {
+    const bstr = emu.readArg(0);
+    return bstr ? emu.memory.readU32(bstr - 4) : 0;
+  });
 
   oleaut32.register('VariantChangeTypeEx', 5, () => 0);
   oleaut32.register('VariantCopyInd', 2, () => 0);
@@ -391,8 +395,43 @@ export function registerOleaut32(emu: Emulator): void {
     return ptr + 4;
   }
 
+  const trimZeros = (s: string) => s.includes('.') ? s.replace(/\.?0+$/, '') : s;
+
+  /** As printf's %G does: `digits` significant ones, an exponent only when needed */
+  function formatNumber(value: number, digits: number): string {
+    if (value === 0 || !isFinite(value)) return String(value);
+    const [mantissa, exponent] = value.toExponential(digits - 1).split('e');
+    const exp = Number(exponent);
+    if (exp >= -4 && exp < digits) return trimZeros(value.toFixed(digits - 1 - exp));
+    return `${trimZeros(mantissa)}E${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`;
+  }
+
+  // VarBstrFromXxx(value, lcid, dwFlags, pbstrOut) for the plain numbers; a double takes two arguments
+  const registerNumberToBstr = (type: string, valueArgs: number, read: () => string) => {
+    oleaut32.register(`VarBstrFrom${type}`, valueArgs + 3, () => {
+      const pbstrOut = emu.readArg(valueArgs + 2);
+      if (!pbstrOut) return DISP_E_TYPEMISMATCH;
+      const bstr = allocBstrFromStr(read());
+      if (!bstr) return 0x8007000E; // E_OUTOFMEMORY
+      emu.memory.writeU32(pbstrOut, bstr);
+      return S_OK;
+    });
+  };
+  registerNumberToBstr('UI1', 1, () => String(emu.readArg(0) & 0xFF));
+  registerNumberToBstr('I2', 1, () => String((emu.readArg(0) << 16) >> 16));
+  registerNumberToBstr('I4', 1, () => String(emu.readArg(0) | 0));
+  registerNumberToBstr('R4', 1, () => {
+    _f32u[0] = emu.readArg(0);
+    return formatNumber(_f32[0], 7);
+  });
+  registerNumberToBstr('R8', 2, () => {
+    _u32[0] = emu.readArg(0);
+    _u32[1] = emu.readArg(1);
+    return formatNumber(_f64[0], 15);
+  });
+
   // VarBstrFromCy(cyIn, lcid, dwFlags, pbstrOut) — cyIn is 8 bytes passed by value
-  oleaut32.register('VarBstrFromCy', 4, () => {
+  oleaut32.register('VarBstrFromCy', 5, () => {
     const lo = emu.readArg(0);
     const hi = emu.readArg(1) | 0;
     // arg2=lcid, arg3=dwFlags — shifted because cyIn takes 2 stack slots
@@ -407,7 +446,7 @@ export function registerOleaut32(emu: Emulator): void {
   });
 
   // VarBstrFromDate(dateIn, lcid, dwFlags, pbstrOut) — dateIn is 8 bytes (double)
-  oleaut32.register('VarBstrFromDate', 4, () => {
+  oleaut32.register('VarBstrFromDate', 5, () => {
     _u32[0] = emu.readArg(0);
     _u32[1] = emu.readArg(1);
     // arg2=lcid, arg3=dwFlags — shifted because dateIn takes 2 stack slots

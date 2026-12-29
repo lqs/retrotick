@@ -1,17 +1,22 @@
-import type { Emulator } from '../../emulator';
+import { drawOwnerButton, isOwnerDrawButton } from '../../emu-render';
+import type { Emulator, WinMsg } from '../../emulator';
 import type { WindowInfo, TreeViewItem, ListViewColumn, ListViewItem } from './types';
-import { writeMsgStruct, getClientSize } from './_helpers';
+import { builtinDialogCode } from './dialog-code';
+import { writeMsgStruct, getClientSize, selectComboItem } from './_helpers';
 import { encodeMBCS } from '../../memory';
 import { emuCompleteThunk } from '../../emu-exec';
 import { getNextCascadePos } from '../../emulator';
 import {
   WM_QUIT, WM_PAINT, WM_ERASEBKGND,
   WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
-  WM_CREATE, WM_NCCREATE, WM_NCCALCSIZE,
-  WM_TIMER, PM_REMOVE, CW_USEDEFAULT, HCBT_CREATEWND,
+  WM_CREATE, WM_NCCREATE,
+  WM_TIMER, PM_REMOVE, CW_USEDEFAULT,
   TBM_GETPOS, TBM_GETRANGEMIN, TBM_GETRANGEMAX,
   TBM_SETPOS, TBM_SETRANGE, TBM_SETRANGEMIN, TBM_SETRANGEMAX,
-} from '../types';
+  WM_GETDLGCODE } from '../types';
+import { runMessageHooks } from './hooks';
+import { translateMessage } from './translate-message';
+import { prepareCreateStruct, sendNcCalcSize } from './create-messages';
 
 export function registerMessage(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -36,6 +41,12 @@ export function registerMessage(emu: Emulator): void {
         // Clear needsPaint here to prevent infinite WM_PAINT if WndProc doesn't call BeginPaint
         wnd.needsPaint = false;
         return { hwnd: handle, message: WM_PAINT, wParam: 0, lParam: 0 };
+      }
+      if (isOwnerDrawButton(wnd)) {
+        wnd.needsErase = false;
+        wnd.needsPaint = false;
+        if (wnd.visible) drawOwnerButton(emu, wnd);
+        continue;
       }
       // Built-in windows (no wndProc) with a class brush: erase background directly
       if (wnd.needsErase && wnd.classInfo.hbrBackground) {
@@ -65,11 +76,17 @@ export function registerMessage(emu: Emulator): void {
     const _msgFilterMin = emu.readArg(2);
     const _msgFilterMax = emu.readArg(3);
 
-    if (emu.messageQueue.length > 0) {
-      const msg = emu.messageQueue.shift()!;
-      writeMsgStruct(emu, pMsg, msg);
-      return msg.message === WM_QUIT ? 0 : 1;
-    }
+    /** Take the next message that no hook keeps for itself; undefined when there is none */
+    const retrieve = (): number | undefined => {
+      while (emu.messageQueue.length > 0) {
+        const msg = emu.messageQueue.shift()!;
+        writeMsgStruct(emu, pMsg, msg);
+        if (runMessageHooks(emu, pMsg, msg, true)) return msg.message === WM_QUIT ? 0 : 1;
+      }
+      return undefined;
+    };
+    const result = retrieve();
+    if (result !== undefined) return result;
 
     // Synthesize WM_PAINT if any window needs repainting
     const paintMsg = synthesizePaint();
@@ -80,6 +97,16 @@ export function registerMessage(emu: Emulator): void {
 
     // Queue is empty — set up callback and wait
     const stackBytes = emu._currentThunkStackBytes;
+    if (emu.hooks.length) {
+      // Hook procedures can only be called once this thread runs again
+      const wait = (): undefined | number => {
+        const resume = emu.parkThen(() => { emu._onMessageAvailable = null; return retrieve() ?? wait(); }, stackBytes);
+        if (!resume) return 0;
+        emu._onMessageAvailable = resume;
+        return undefined;
+      };
+      return wait();
+    }
     emu.waitingForMessage = true;
     emu._onMessageAvailable = () => {
       const msg = emu.messageQueue.shift()!;
@@ -114,7 +141,7 @@ export function registerMessage(emu: Emulator): void {
     if (idx >= 0) {
       const msg = (removeFlag & PM_REMOVE) ? emu.messageQueue.splice(idx, 1)[0] : emu.messageQueue[idx];
       writeMsgStruct(emu, pMsg, msg);
-      return 1;
+      if (runMessageHooks(emu, pMsg, msg, (removeFlag & PM_REMOVE) !== 0)) return 1;
     }
 
     // No matching message found — try synthesizing WM_PAINT.
@@ -130,9 +157,18 @@ export function registerMessage(emu: Emulator): void {
       }
     }
 
-    // PeekMessage is non-blocking: return 0 (no message).
-    // Yield to the browser to deliver events and render frames.
-    if (emu.wndProcDepth <= 1) {
+    // PeekMessage is non-blocking. Only the TOP-LEVEL spin loop (wndProcDepth 0)
+    // parks-and-yields so the browser can deliver events / render a frame,
+    // resuming with 0. Inside a WndProc/callback (depth > 0) PeekMessage must
+    // return synchronously — Windows does, and the v86 kernel can't park in a
+    // nested callback (it substitutes IDOK=1, which a backlog check like
+    // ssstars' `PeekMessage(WM_TIMER, PM_REMOVE)` misreads as "another timer
+    // pending" and ramps its interval up forever).
+    if (emu.frameYielded) {
+      emu.frameYielded = false;
+      return 0;
+    }
+    if (emu.wndProcDepth === 0) {
       const stackBytes = emu._currentThunkStackBytes;
       emu.waitingForMessage = true;
       const waitThread = emu.currentThread;
@@ -259,67 +295,59 @@ export function registerMessage(emu: Emulator): void {
   user32.register('GetMessageExtraInfo', 0, () => 0);
 
   user32.register('TranslateMessage', 1, () => {
-    // No-op (keyboard translation not emulated)
-    return 0;
+    const pMsg = emu.readArg(0);
+    const [hwnd, message, wParam, lParam] = [0, 4, 8, 12].map(offset => emu.memory.readU32(pMsg + offset));
+    return translateMessage(emu, hwnd, message, wParam, lParam);
   });
 
-  user32.register('DispatchMessageA', 1, () => {
-    const pMsg = emu.readArg(0);
-    const hwnd = emu.memory.readU32(pMsg);
-    const message = emu.memory.readU32(pMsg + 4);
-    const wParam = emu.memory.readU32(pMsg + 8);
-    const lParam = emu.memory.readU32(pMsg + 12);
+  const dispatchMessage = (msg: WinMsg, after: (ret: number) => number | undefined = ret => ret): number | undefined => {
+    const { hwnd, message, wParam, lParam } = msg;
     const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (!wnd) return 0;
+    if (!wnd) return after(0);
 
     // WM_TIMER with non-zero lParam: call the timer callback directly
     // lpTimerFunc signature: void CALLBACK TimerProc(HWND, UINT, UINT_PTR, DWORD)
     if (message === WM_TIMER && lParam !== 0) {
-      const r = emu.callWndProc(lParam, hwnd, message, wParam, Date.now() & 0xFFFFFFFF);
-      // WS_CLIPCHILDREN: repaint visible child windows that may have been drawn over
-      const WS_CLIPCHILDREN = 0x02000000;
-      if (hwnd === emu.mainWindow && (wnd.style & WS_CLIPCHILDREN) && wnd.childList) {
-        for (const childHwnd of wnd.childList) {
-          const child = emu.handles.get<WindowInfo>(childHwnd);
-          if (child && child.visible && child.wndProc && child.width > 0 && child.height > 0) {
-            child.needsPaint = true;
-            child.needsErase = true;
-            emu.callWndProc(child.wndProc, childHwnd, WM_PAINT, 0, 0);
+      return emu.tailCallWndProc(lParam, hwnd, message, wParam, Date.now() & 0xFFFFFFFF, ret => {
+        // WS_CLIPCHILDREN: repaint visible child windows that may have been drawn over
+        const WS_CLIPCHILDREN = 0x02000000;
+        if (hwnd === emu.mainWindow && (wnd.style & WS_CLIPCHILDREN) && wnd.childList) {
+          for (const childHwnd of wnd.childList) {
+            const child = emu.handles.get<WindowInfo>(childHwnd);
+            if (child && child.visible && child.wndProc && child.width > 0 && child.height > 0) {
+              child.needsPaint = true;
+              child.needsErase = true;
+              emu.callWndProc(child.wndProc, childHwnd, WM_PAINT, 0, 0);
+            }
           }
         }
-      }
-      return r;
+        return after(ret);
+      });
     }
 
     // Track whether endPaint was called during WM_PAINT
     const trackPaint = message === WM_PAINT && hwnd === emu.mainWindow;
-    if (trackPaint) { emu._dispatchPaintUsedBeginPaint = false; }
+    if (trackPaint) emu._dispatchPaintUsedBeginPaint = false;
 
     // For built-in controls (wndProc=0), handle the message internally
-    if (!wnd.wndProc) {
-      const builtin = handleBuiltinMessage(hwnd, message, wParam, lParam);
-      return builtin ?? 0;
-    }
+    if (!wnd.wndProc) return after(handleBuiltinMessage(hwnd, message, wParam, lParam) ?? 0);
 
-    // Call WndProc via stack frame replacement
-    const ret = emu.callWndProc(wnd.wndProc, hwnd, message, wParam, lParam);
-    if (ret === undefined) return undefined; // deferred — post-processing skipped
+    return emu.tailCallWndProc(wnd.wndProc, hwnd, message, wParam, lParam, ret => {
+      // After WM_TIMER: populate Applications tab ListView from processRegistry
+      if (message === WM_TIMER && emu.processRegistry) updateTaskListView(emu, hwnd);
 
-    // WM_GETMINMAXINFO caching is now handled by clampToMinTrackSize() in _helpers.ts
+      // After WM_PAINT dispatch, notify overlays if BeginPaint/EndPaint wasn't called
+      // (e.g. Delphi apps). Apps that do call BeginPaint already get overlays via endPaint.
+      if (trackPaint && !emu._dispatchPaintUsedBeginPaint) emu.notifyControlOverlays();
+      return after(ret);
+    });
+  };
+  emu._dispatchMessage = dispatchMessage;
 
-    // After WM_TIMER: populate Applications tab ListView from processRegistry
-    // (taskmgr's worker thread can't run in our single-threaded emulator)
-    if (message === WM_TIMER && emu.processRegistry) {
-      updateTaskListView(emu, hwnd);
-    }
-
-    // After WM_PAINT dispatch, notify overlays if BeginPaint/EndPaint wasn't called
-    // (e.g. Delphi apps). Apps that do call BeginPaint already get overlays via endPaint.
-    if (trackPaint && !emu._dispatchPaintUsedBeginPaint) {
-      emu.notifyControlOverlays();
-    }
-
-    return ret;
+  user32.register('DispatchMessageA', 1, () => {
+    const pMsg = emu.readArg(0);
+    const field = (index: number) => emu.memory.readU32(pMsg + index * 4);
+    return dispatchMessage({ hwnd: field(0), message: field(1), wParam: field(2), lParam: field(3) });
   });
 
   user32.register('PostMessageA', 4, () => {
@@ -344,8 +372,15 @@ export function registerMessage(emu: Emulator): void {
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return null;
 
+    const readText = (ptr: number): string =>
+      !ptr ? '' : wide ? emu.memory.readUTF16String(ptr) : emu.memory.readCString(ptr);
+    const writeText = (ptr: number, text: string): void => {
+      if (wide) emu.memory.writeUTF16String(ptr, text); else emu.memory.writeCString(ptr, text);
+    };
+
     // MDIClient message handling
     const cls = (wnd.classInfo?.baseClassName || wnd.classInfo?.className || '').toUpperCase();
+    if (message === WM_GETDLGCODE) return builtinDialogCode(cls, wnd.style);
     if (cls === 'MDICLIENT') {
       if (message === WM_MDICREATE && lParam) {
         // MDICREATESTRUCT: szClass(4), szTitle(4), hOwner(4), x(4), y(4), cx(4), cy(4), style(4), lParam(4)
@@ -416,33 +451,11 @@ export function registerMessage(emu: Emulator): void {
 
         console.log(`[MDI] WM_MDICREATE class="${className}" title="${title}" hwnd=0x${childHwnd.toString(16)} size=${cx}x${cy}`);
 
-        // Build CREATESTRUCT and send WM_NCCREATE / WM_CREATE
-        const createStructAddr = emu.allocHeap(48);
-        emu.memory.writeU32(createStructAddr, lParam); // lpCreateParams = pointer to MDICREATESTRUCT
-        emu.memory.writeU32(createStructAddr + 4, hOwner);
-        emu.memory.writeU32(createStructAddr + 8, 0); // hMenu
-        emu.memory.writeU32(createStructAddr + 12, hwnd); // hwndParent = MDIClient
-        emu.memory.writeU32(createStructAddr + 16, cy);
-        emu.memory.writeU32(createStructAddr + 20, cx);
-        emu.memory.writeU32(createStructAddr + 24, y);
-        emu.memory.writeU32(createStructAddr + 28, x);
-        emu.memory.writeU32(createStructAddr + 32, childStyle);
-        emu.memory.writeU32(createStructAddr + 36, szTitlePtr);
-        emu.memory.writeU32(createStructAddr + 40, szClassPtr);
-        emu.memory.writeU32(createStructAddr + 44, 0); // exStyle
-
-        // Fire CBT hooks (CBTProc is a 3-arg stdcall)
-        if (emu.cbtHooks.length > 0) {
-          const cbtStruct = emu.allocHeap(8);
-          emu.memory.writeU32(cbtStruct, createStructAddr);
-          emu.memory.writeU32(cbtStruct + 4, 0);
-          for (const hook of emu.cbtHooks) {
-            emu.callCallback(hook.lpfn, [HCBT_CREATEWND, childHwnd, cbtStruct]);
-          }
-        }
-
+        const createStructAddr = prepareCreateStruct(emu, childHwnd, childWnd, {
+          param: lParam, instance: hOwner, title: szTitlePtr, className: szClassPtr, // lpCreateParams is the MDICREATESTRUCT
+        });
         emu.callWndProc(childWnd.wndProc, childHwnd, WM_NCCREATE, 0, createStructAddr);
-        emu.callWndProc(childWnd.wndProc, childHwnd, WM_NCCALCSIZE, 0, 0);
+        sendNcCalcSize(emu, childHwnd, childWnd);
         const createResult = emu.callWndProc(childWnd.wndProc, childHwnd, WM_CREATE, 0, createStructAddr);
         console.log(`[MDI] WM_CREATE result=${createResult} for hwnd=0x${childHwnd.toString(16)} class="${className}"`);
 
@@ -498,6 +511,7 @@ export function registerMessage(emu: Emulator): void {
       if (newTitle !== wnd.title) {
         wnd.title = newTitle;
         if (wnd.domInput) wnd.domInput.value = newTitle;
+        if (hwnd === emu.mainWindow) emu.onWindowChange?.(wnd);
         if (wnd.parent && wnd.parent === emu.mainWindow) {
           const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
           if (parentWnd) { parentWnd.needsPaint = true; }
@@ -924,7 +938,7 @@ export function registerMessage(emu: Emulator): void {
           wnd.lbItems!.push('');
           wnd.lbItemData!.push(lParam);
         } else {
-          const text = lParam ? emu.memory.readCString(lParam) : '';
+          const text = readText(lParam);
           wnd.lbItems!.push(text);
           wnd.lbItemData!.push(0);
         }
@@ -936,7 +950,7 @@ export function registerMessage(emu: Emulator): void {
           wnd.lbItems!.splice(idx, 0, '');
           wnd.lbItemData!.splice(idx, 0, lParam);
         } else {
-          const text = lParam ? emu.memory.readCString(lParam) : '';
+          const text = readText(lParam);
           wnd.lbItems!.splice(idx, 0, text);
           wnd.lbItemData!.splice(idx, 0, 0);
         }
@@ -965,7 +979,7 @@ export function registerMessage(emu: Emulator): void {
           return 4;
         }
         const text = wnd.lbItems![wParam];
-        if (lParam) emu.memory.writeCString(lParam, text);
+        if (lParam) writeText(lParam, text);
         return text.length;
       }
       if (message === LB_GETTEXTLEN) {
@@ -1084,14 +1098,6 @@ export function registerMessage(emu: Emulator): void {
       }
       if (message === LB_INITSTORAGE) return 0; // hint, no-op
 
-      // W (Unicode) variants — same message IDs work since we store strings natively
-      // LB_ADDSTRINGW = 0x01A2 is actually LB_FINDSTRINGEXACT, the real W variants
-      // share the same message IDs (0x0180-0x01A8) with A versions in the listbox case.
-      // The system routes A vs W based on which SendMessage variant was called.
-      // Our handler reads A strings by default; for W calls the caller should use
-      // SendMessageW which arrives through the W dispatch path. Handle them here:
-      const LB_ADDSTRINGW     = 0x01A3; // not standard — some apps use 0x0180 for both
-      const LB_GETITEXT       = 0x01A9; // not standard
       const LB_GETCARETINDEX  = 0x019F;
       const LB_SETCARETINDEX  = 0x019E;
       const LB_GETANCHORINDEX = 0x019D;
@@ -1135,14 +1141,14 @@ export function registerMessage(emu: Emulator): void {
       if (!wnd.cbItems) { wnd.cbItems = []; wnd.cbItemData = []; wnd.cbSelectedIndex = -1; }
 
       if (message === CB_ADDSTRING) {
-        const text = lParam ? emu.memory.readCString(lParam) : '';
+        const text = readText(lParam);
         wnd.cbItems!.push(text);
         wnd.cbItemData!.push(0);
         return wnd.cbItems!.length - 1;
       }
       if (message === CB_INSERTSTRING) {
         const idx = wParam === -1 || wParam >= wnd.cbItems!.length ? wnd.cbItems!.length : wParam;
-        const text = lParam ? emu.memory.readCString(lParam) : '';
+        const text = readText(lParam);
         wnd.cbItems!.splice(idx, 0, text);
         wnd.cbItemData!.splice(idx, 0, 0);
         return idx;
@@ -1151,29 +1157,30 @@ export function registerMessage(emu: Emulator): void {
         if (wParam >= 0 && wParam < wnd.cbItems!.length) {
           wnd.cbItems!.splice(wParam, 1);
           wnd.cbItemData!.splice(wParam, 1);
-          if (wnd.cbSelectedIndex === wParam) wnd.cbSelectedIndex = -1;
+          if (wnd.cbSelectedIndex === wParam) selectComboItem(wnd, -1);
           else if (wnd.cbSelectedIndex! > wParam) wnd.cbSelectedIndex!--;
           return wnd.cbItems!.length;
         }
         return CB_ERR;
       }
       if (message === CB_RESETCONTENT) {
-        wnd.cbItems = []; wnd.cbItemData = []; wnd.cbSelectedIndex = -1;
+        wnd.cbItems = []; wnd.cbItemData = [];
+        selectComboItem(wnd, -1);
         return 0;
       }
       if (message === CB_GETCOUNT) return wnd.cbItems!.length;
       if (message === CB_GETCURSEL) return wnd.cbSelectedIndex!;
       if (message === CB_SETCURSEL) {
         const idx = wParam | 0;
-        if (idx === -1) { wnd.cbSelectedIndex = -1; }
-        else if (idx >= 0 && idx < wnd.cbItems!.length) { wnd.cbSelectedIndex = idx; }
-        else return CB_ERR;
-        return wnd.cbSelectedIndex!;
+        const valid = idx >= 0 && idx < wnd.cbItems!.length;
+        selectComboItem(wnd, valid ? idx : -1);
+        emu.notifyControlOverlays();
+        return valid ? idx : CB_ERR;
       }
       if (message === CB_GETLBTEXT) {
         if (wParam >= 0 && wParam < wnd.cbItems!.length) {
           const text = wnd.cbItems![wParam];
-          if (lParam) emu.memory.writeCString(lParam, text);
+          if (lParam) writeText(lParam, text);
           return text.length;
         }
         return CB_ERR;
@@ -1199,7 +1206,8 @@ export function registerMessage(emu: Emulator): void {
         for (let n = 0; n < wnd.cbItems!.length; n++) {
           const i = (start + n) % wnd.cbItems!.length;
           if (wnd.cbItems![i].toLowerCase().startsWith(search)) {
-            wnd.cbSelectedIndex = i;
+            selectComboItem(wnd, i);
+            emu.notifyControlOverlays();
             return i;
           }
         }
@@ -1943,7 +1951,7 @@ export function registerMessage(emu: Emulator): void {
       return builtin;
     }
 
-    return emu.callWndProc(wnd.wndProc, resolvedHwnd, message, wParam, lParam);
+    return emu.tailCallWndProc(wnd.wndProc, resolvedHwnd, message, wParam, lParam);
   });
 
   user32.register('PostQuitMessage', 1, () => {
@@ -1980,6 +1988,7 @@ export function registerMessage(emu: Emulator): void {
       if (newTitle !== wnd.title) {
         wnd.title = newTitle;
         if (wnd.domInput) wnd.domInput.value = newTitle;
+        if (hwnd === emu.mainWindow) emu.onWindowChange?.(wnd);
         if (wnd.parent && wnd.parent === emu.mainWindow) {
           const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
           if (parentWnd) { parentWnd.needsPaint = true; }
@@ -2033,7 +2042,7 @@ export function registerMessage(emu: Emulator): void {
       return builtin;
     }
 
-    return emu.callWndProc(wnd.wndProc, resolvedHwnd, message, wParam, lParam);
+    return emu.tailCallWndProc(wnd.wndProc, resolvedHwnd, message, wParam, lParam);
   });
 
   // W versions are functionally identical to their A counterparts
@@ -2045,7 +2054,6 @@ export function registerMessage(emu: Emulator): void {
   user32.register('PostThreadMessageW', 4, () => 1); // pretend success
 
   user32.register('GetMessageTime', 0, () => (Date.now() & 0xFFFFFFFF) >>> 0);
-  user32.register('GetMessagePos', 0, () => 0); // (0,0)
 
   // DDE message functions
   user32.register('ReuseDDElParam', 5, () => {

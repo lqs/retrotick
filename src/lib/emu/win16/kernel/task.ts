@@ -1,5 +1,8 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import type { KernelState } from './index';
+import { PSP_COMMAND_LINE, getProgramSegmentPrefix } from './psp';
+
+const DEFAULT_STACK_SIZE = 0x1000;
 
 export function registerKernelTask(kernel: Win16Module, emu: Emulator, state: KernelState): void {
   // --- Ordinal 29: Yield() — 0 bytes ---
@@ -30,33 +33,24 @@ export function registerKernelTask(kernel: Win16Module, emu: Emulator, state: Ke
   kernel.register('GetCurrentTask', 0, () => 1, 36);
 
   // --- Ordinal 37: GetCurrentPDB() — 0 bytes ---
-  kernel.register('GetCurrentPDB', 0, () => 0, 37);
+  kernel.register('GetCurrentPDB', 0, () => getProgramSegmentPrefix(emu, state), 37);
 
   // --- Ordinal 38: SetTaskSignalProc(word segptr) — 6 bytes (word+long) ---
   kernel.register('SetTaskSignalProc', 6, () => 0, 38);
 
   // --- Ordinal 91: InitTask() — 0 bytes, register-based ---
   kernel.register('InitTask', 0, () => {
-    const hInstance = 1;
     const SW_SHOWNORMAL = 1;
-    emu.cpu.setReg16(1, 0x1000);  // CX = stack size
-    emu.cpu.setReg16(7, hInstance); // DI = hInstance
+    const SUCCESS = 1;
+    const ds = emu.cpu.ds;
+    emu.cpu.setReg16(1, emu.ne?.stackSize || DEFAULT_STACK_SIZE); // CX = stack size
+    emu.cpu.setReg16(7, ds);      // DI = hInstance
     emu.cpu.setReg16(6, 0);       // SI = hPrevInstance
-    // Write command line at PSP offset 0x80 (Pascal string: length + string + \r)
-    // Win16 C runtime reads lpCmdLine from DS:0x81 (PSP command tail)
-    const cmdStr = emu.commandLine || '';
-    const dsBase = emu.cpu.segBases.get(emu.cpu.ds) ?? 0;
-    const len = Math.min(cmdStr.length, 126);
-    emu.memory.writeU8(dsBase + 0x80, len);
-    for (let i = 0; i < len; i++) {
-      emu.memory.writeU8(dsBase + 0x81 + i, cmdStr.charCodeAt(i) & 0xFF);
-    }
-    emu.memory.writeU8(dsBase + 0x81 + len, 0x00);
-    emu.cpu.es = emu.cpu.ds;
-    emu.cpu.setReg16(3, 0x81);    // BX = offset to command line in PSP
-    // Return DWORD: DX:AX where AX=hInstance, DX=nCmdShow
+    emu.cpu.es = getProgramSegmentPrefix(emu, state);
+    emu.cpu.setReg16(3, PSP_COMMAND_LINE + 1); // ES:BX = command line
+    // Return DWORD: DX:AX where AX=success, DX=nCmdShow
     // emuCompleteThunk16 sets AX=low word, DX=high word
-    return (SW_SHOWNORMAL << 16) | hInstance;
+    return (SW_SHOWNORMAL << 16) | SUCCESS;
   }, 91);
 
   // --- Ordinal 117: OldYield() — 0 bytes ---

@@ -183,27 +183,6 @@ export function preloadStrings(emu: Emulator): void {
   }
 }
 
-export function verifyIAT(emu: Emulator): void {
-  const base = emu.pe.imageBase;
-  const end = base + Math.min(emu.pe.sizeOfImage, 0x2000);
-  let unresolved = 0;
-  for (let addr = base + 0x1000; addr < end; addr += 2) {
-    if (emu.memory.readU8(addr) === 0xFF && emu.memory.readU8(addr + 1) === 0x25) {
-      const iatAddr = emu.memory.readU32(addr + 2);
-      // Skip false positives where iatAddr is outside the image
-      if (iatAddr < base || iatAddr >= base + emu.pe.sizeOfImage) continue;
-      const target = emu.memory.readU32(iatAddr);
-      if (!emu.thunkToApi.has(target)) {
-        console.warn(`[IAT] Unresolved import stub at 0x${addr.toString(16)}: JMP [0x${iatAddr.toString(16)}] → 0x${target.toString(16)} (not a thunk)`);
-        unresolved++;
-      }
-    }
-  }
-  if (unresolved > 0) {
-    console.warn(`[IAT] ${unresolved} unresolved import stubs found!`);
-  }
-}
-
 /**
  * Initialize a TEB (Thread Environment Block) for a thread.
  * Returns the TEB address. For the main thread, also creates PEB and process params.
@@ -241,10 +220,4 @@ export function initThreadTEB(emu: Emulator, stackTop: number, threadId: number,
 
   console.log(`[EMU] TEB at 0x${teb.toString(16)}, TLS at 0x${tlsSlots.toString(16)}, PEB at 0x${peb.toString(16)}, threadId=${threadId}`);
   return teb;
-}
-
-export function initTEB(emu: Emulator): void {
-  const teb = initThreadTEB(emu, emu.pe.stackTop, 1000);
-  emu.cpu.fsBase = teb;
-  console.log(`[EMU] fsBase=0x${teb.toString(16)}`);
 }

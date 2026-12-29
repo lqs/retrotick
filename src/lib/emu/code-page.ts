@@ -1,0 +1,41 @@
+import type { PEInfo } from '../pe/types';
+import { extractStrings } from '../pe/extract-string';
+import { getAnsiEncoding, guessEncodingFromBytes, setAnsiCodePage, setAnsiCodePageFromCP, setAnsiEncoding } from './memory';
+
+const WINDOWS_1252 = 1252, LATIN_ENCODING = 'windows-1252';
+const SCANNED_BYTES = 0x10000;
+
+const languagesOf = (peInfo: PEInfo) => (peInfo.resources ?? []).flatMap(r => r.entries.flatMap(e => e.languages));
+
+/** The code page that text in the string tables needs, or null when any will do */
+function encodingOfText(text: string): string | null {
+  if (/[\u3040-\u30FF]/.test(text)) return 'shift-jis';
+  if (/[\uAC00-\uD7A3]/.test(text)) return 'euc-kr';
+  if (/[\u4E00-\u9FFF]/.test(text)) return 'gbk';
+  return null;
+}
+
+/** Set the ANSI code page a program was written for: from its resources' code pages or languages, else from its data */
+export function detectCodePage(peInfo: PEInfo, arrayBuffer: ArrayBuffer): void {
+  if (!peInfo.resources) return;
+  const languages = languagesOf(peInfo);
+  const explicit = languages.find(l => l.codePage && l.codePage !== WINDOWS_1252);
+  if (explicit) return setAnsiCodePageFromCP(explicit.codePage!);
+  const language = languages.find(l => l.languageId);
+  if (language) return setAnsiCodePage(language.languageId);
+
+  const data = new Uint8Array(arrayBuffer);
+  for (const { pointerToRawData: start, sizeOfRawData: size } of peInfo.sections ?? []) {
+    if (!start || size <= 0) continue;
+    const encoding = guessEncodingFromBytes(data.subarray(start, start + Math.min(size, SCANNED_BYTES)));
+    if (encoding) return setAnsiEncoding(encoding);
+  }
+}
+
+/** Translated programs often keep their texts in a DLL while the program itself is still marked as English */
+export function detectCodePageOfDll(peInfo: PEInfo, arrayBuffer: ArrayBuffer): void {
+  if (getAnsiEncoding() !== LATIN_ENCODING || !peInfo.resources) return;
+  const text = extractStrings(peInfo, arrayBuffer).map(s => s.string).join('');
+  const encoding = encodingOfText(text);
+  if (encoding) setAnsiEncoding(encoding);
+}

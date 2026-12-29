@@ -3,8 +3,12 @@ import type { WindowInfo } from './types';
 import { getClientSize } from './_helpers';
 import {
   WM_PAINT, WM_ERASEBKGND, SIZEOF_PAINTSTRUCT, SYS_COLORS,
-  COLOR_BTNHIGHLIGHT, COLOR_3DLIGHT, COLOR_BTNSHADOW, COLOR_3DDKSHADOW,
 } from '../types';
+import { drawEdge, type Rect } from './draw-edge';
+import { drawFrameControl } from './frame-control';
+
+const BF_ADJUST = 0x2000, DFCS_ADJUSTRECT = 0x2000;
+const EDGE_WIDTH = 2;
 
 export function registerPaint(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -182,99 +186,40 @@ export function registerPaint(emu: Emulator): void {
     return 1;
   });
 
+  const readRect = (address: number): Rect => ({
+    left: emu.memory.readI32(address), top: emu.memory.readI32(address + 4),
+    right: emu.memory.readI32(address + 8), bottom: emu.memory.readI32(address + 12),
+  });
+  const writeRect = (address: number, r: Rect): void =>
+    [r.left, r.top, r.right, r.bottom].forEach((value, i) => emu.memory.writeU32(address + i * 4, value >>> 0));
+
   user32.register('DrawEdge', 4, () => {
     const hdc = emu.readArg(0);
     const rectPtr = emu.readArg(1);
-    const edgeType = emu.readArg(2);
-    const grfFlags = emu.readArg(3);
-
+    const flags = emu.readArg(3);
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
-
-    let left = emu.memory.readI32(rectPtr);
-    let top = emu.memory.readI32(rectPtr + 4);
-    let right = emu.memory.readI32(rectPtr + 8);
-    let bottom = emu.memory.readI32(rectPtr + 12);
-
-    const ctx = dc.ctx;
-
-    // BDR flags
-    const BDR_RAISEDOUTER = 0x0001;
-    const BDR_SUNKENOUTER = 0x0002;
-    const BDR_RAISEDINNER = 0x0004;
-    const BDR_SUNKENINNER = 0x0008;
-    // BF flags
-    const BF_LEFT   = 0x0001;
-    const BF_TOP    = 0x0002;
-    const BF_RIGHT  = 0x0004;
-    const BF_BOTTOM = 0x0008;
-    const BF_ADJUST = 0x2000;
-
-    const sysColor = (idx: number) => {
-      const c = SYS_COLORS[idx] ?? 0;
-      return `rgb(${c & 0xFF},${(c >> 8) & 0xFF},${(c >> 16) & 0xFF})`;
-    };
-
-    // Determine outer and inner colors based on edge type
-    // Outer edge
-    let outerTL: string | null = null; // top-left color
-    let outerBR: string | null = null; // bottom-right color
-    if (edgeType & BDR_RAISEDOUTER) {
-      outerTL = sysColor(COLOR_3DLIGHT);
-      outerBR = sysColor(COLOR_3DDKSHADOW);
-    } else if (edgeType & BDR_SUNKENOUTER) {
-      outerTL = sysColor(COLOR_3DDKSHADOW);
-      outerBR = sysColor(COLOR_3DLIGHT);
-    }
-
-    // Inner edge
-    let innerTL: string | null = null;
-    let innerBR: string | null = null;
-    if (edgeType & BDR_RAISEDINNER) {
-      innerTL = sysColor(COLOR_BTNHIGHLIGHT);
-      innerBR = sysColor(COLOR_BTNSHADOW);
-    } else if (edgeType & BDR_SUNKENINNER) {
-      innerTL = sysColor(COLOR_BTNSHADOW);
-      innerBR = sysColor(COLOR_BTNHIGHLIGHT);
-    }
-
-    // Draw outer edge
-    if (outerTL && outerBR) {
-      if (grfFlags & BF_TOP) { ctx.fillStyle = outerTL; ctx.fillRect(left, top, right - left, 1); }
-      if (grfFlags & BF_LEFT) { ctx.fillStyle = outerTL; ctx.fillRect(left, top, 1, bottom - top); }
-      if (grfFlags & BF_BOTTOM) { ctx.fillStyle = outerBR; ctx.fillRect(left, bottom - 1, right - left, 1); }
-      if (grfFlags & BF_RIGHT) { ctx.fillStyle = outerBR; ctx.fillRect(right - 1, top, 1, bottom - top); }
-      if (grfFlags & BF_TOP) top++;
-      if (grfFlags & BF_LEFT) left++;
-      if (grfFlags & BF_BOTTOM) bottom--;
-      if (grfFlags & BF_RIGHT) right--;
-    }
-
-    // Draw inner edge
-    if (innerTL && innerBR) {
-      if (grfFlags & BF_TOP) { ctx.fillStyle = innerTL; ctx.fillRect(left, top, right - left, 1); }
-      if (grfFlags & BF_LEFT) { ctx.fillStyle = innerTL; ctx.fillRect(left, top, 1, bottom - top); }
-      if (grfFlags & BF_BOTTOM) { ctx.fillStyle = innerBR; ctx.fillRect(left, bottom - 1, right - left, 1); }
-      if (grfFlags & BF_RIGHT) { ctx.fillStyle = innerBR; ctx.fillRect(right - 1, top, 1, bottom - top); }
-      if (grfFlags & BF_TOP) top++;
-      if (grfFlags & BF_LEFT) left++;
-      if (grfFlags & BF_BOTTOM) bottom--;
-      if (grfFlags & BF_RIGHT) right--;
-    }
-
-    // BF_ADJUST: write back the adjusted rect
-    if (grfFlags & BF_ADJUST) {
-      emu.memory.writeU32(rectPtr, left);
-      emu.memory.writeU32(rectPtr + 4, top);
-      emu.memory.writeU32(rectPtr + 8, right);
-      emu.memory.writeU32(rectPtr + 12, bottom);
-    }
-
+    const inner = drawEdge(dc.ctx, readRect(rectPtr), emu.readArg(2), flags);
+    if (flags & BF_ADJUST) writeRect(rectPtr, inner);
     emu.syncDCToCanvas(hdc);
     return 1;
   });
 
-  user32.register('DrawFrameControl', 4, () => 1);
+  user32.register('DrawFrameControl', 4, () => {
+    const hdc = emu.readArg(0);
+    const rectPtr = emu.readArg(1);
+    const state = emu.readArg(3);
+    const dc = emu.getDC(hdc);
+    if (!dc) return 0;
+    const rect = readRect(rectPtr);
+    if (!drawFrameControl(dc.ctx, rect, emu.readArg(2), state)) return 0;
+    if (state & DFCS_ADJUSTRECT) {
+      writeRect(rectPtr, { left: rect.left + EDGE_WIDTH, top: rect.top + EDGE_WIDTH, right: rect.right - EDGE_WIDTH, bottom: rect.bottom - EDGE_WIDTH });
+    }
+    emu.syncDCToCanvas(hdc);
+    return 1;
+  });
+
   user32.register('DrawFocusRect', 2, () => 1);
   user32.register('DrawIcon', 4, () => 1);
 

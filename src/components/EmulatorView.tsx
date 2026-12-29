@@ -1,22 +1,26 @@
-import { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'preact/hooks';
+import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'preact/hooks';
 import type { PEInfo, MenuResult } from '../lib/pe/types';
 import { parsePE, parseCOM, extractMenus, extractIcons } from '../lib/pe';
 import { Emulator } from '../lib/emu/emulator';
-import type { DialogInfo, ControlOverlay, ProcessRegistry, CommonDialogRequest } from '../lib/emu/emulator';
+import type { DialogInfo, ControlOverlay, PopupWindow, ProcessRegistry, CommonDialogRequest } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
-import { WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_INITMENU, WM_INITMENUPOPUP, MK_LBUTTON, MK_RBUTTON, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
+import { WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_INITMENU, WM_INITMENUPOPUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
 import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
 import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth } from './win2k/Window';
 import { getClientSize, getNonClientMetrics } from '../lib/emu/win32/user32/_helpers';
 import { AboutDialog } from './win2k/AboutDialog';
 import { ConsoleView } from './ConsoleView';
+import { keyChar, keyLParam } from './scan-codes';
 import { renderControlOverlay, effectiveClass } from './ControlOverlay';
 import { EmulatorDialog } from './EmulatorDialog';
+import { PopupFrame } from './PopupFrame';
+import { holdPointerAtEdge, keyboardTarget, postPointerMessage } from './surface-input';
 import { EXE_ICON_16 } from './DesktopIcon';
 import { FindDialog, FindReplaceDialog } from './FindDialog';
 import { FileDialog } from './win2k/FileDialog';
 import { listFileMetadata, getFile, addFile, deleteFile, dispatchDesktopFilesChanged, type DesktopFilesChangedDetail } from '../lib/file-store';
+import { createDelayedSaver } from '../lib/delayed-saver';
 import { RegistryStore } from '../lib/registry-store';
 import { loadRegistry, saveRegistry } from '../lib/registry-db';
 import { ProfileStore } from '../lib/profile-store';
@@ -48,12 +52,11 @@ interface EmulatorViewProps {
   minimized?: boolean;
 }
 
-function buildMKFlags(e: PointerEvent): number {
-  let flags = 0;
-  if (e.buttons & 1) flags |= MK_LBUTTON;
-  if (e.buttons & 2) flags |= MK_RBUTTON;
-  return flags;
-}
+// Unique ids for UI-originated message boxes (missing-DLL warnings, etc.).
+// Must not collide with guest box ids (positive, from _nextMessageBoxId) nor
+// the fixed synthetic ids (-1 exit, -99 missing-DLL batch). Decrements so two
+// boxes opened in the same millisecond never share a React key.
+let nextSyntheticMessageBoxId = -1000;
 
 function makeLParam(x: number, y: number): number {
   return ((y & 0xFFFF) << 16) | (x & 0xFFFF);
@@ -384,6 +387,15 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const emuRef = useRef<Emulator | null>(null);
   const [menus, setMenus] = useState<MenuResult[]>([]);
+  // Which menu the main window actually shows in its bar: a resource id, 0 for
+  // "no menu bar" (e.g. fully-skinned apps like Winamp whose only menu resources
+  // are context menus), -1 for "has a menu via hMenu/SetMenu of unknown id", or
+  // -2 = not yet resolved (no main window established) → keep the legacy
+  // show-first-resource behavior so apps that render without a tracked main
+  // window don't lose their menu.
+  const [activeMenuResId, setActiveMenuResId] = useState(-2);
+  // True when the main window is skinned/shaped (SetWindowRgn) → render borderless.
+  const [shapedWindow, setShapedWindow] = useState(false);
   const detectedLang = langToHtmlLang(detectPELanguageId(peInfo.resources)) || undefined;
   const [windowTitle, setWindowTitle] = useState('');
   const [windowStyle, setWindowStyle] = useState(0x00CF0000); // WS_OVERLAPPEDWINDOW
@@ -391,6 +403,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const [iconUrl, setIconUrl] = useState<string | null>(null);
   const [dialogInfo, setDialogInfo] = useState<DialogInfo | null>(null);
   const [controlOverlays, setControlOverlays] = useState<ControlOverlay[]>([]);
+  const [popups, setPopups] = useState<PopupWindow[]>([]);
   const [pressedControl, setPressedControl] = useState<number | null>(null);
   const [minimized, setMinimized] = useState(false);
   const [maximized, setMaximized] = useState(false);
@@ -473,7 +486,10 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
 
     // Reset all UI state on restart
     setMenus([]);
+    setActiveMenuResId(-2);
+    setShapedWindow(false);
     setControlOverlays([]);
+    setPopups([]);
     setDialogInfo(null);
     setWindowTitle('');
     setWindowPos({ x: 40, y: 10 });
@@ -535,8 +551,10 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     window.addEventListener('desktop-files-changed', onDesktopChanged);
 
     // Async init for registry + profiles, then start emulator
-    let regFlushTimer: ReturnType<typeof setTimeout> | null = null;
-    let profFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const registrySaver = createDelayedSaver('registry', saveRegistry);
+    const profileSaver = createDelayedSaver('profiles', saveProfiles);
+    const savePending = () => { registrySaver.flush(); profileSaver.flush(); };
+    window.addEventListener('pagehide', savePending);
     const initAndRun = async () => {
       // Load registry, profiles, and virtual filesystem in parallel (independent IndexedDB reads)
       const [regData, profData] = await Promise.all([
@@ -548,35 +566,18 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       // Set up registry store with IndexedDB persistence
       const regStore = new RegistryStore();
       if (regData) regStore.deserialize(regData);
-      regStore.onChange = () => {
-        if (regFlushTimer !== null) clearTimeout(regFlushTimer);
-        regFlushTimer = setTimeout(() => {
-          saveRegistry(regStore.serialize()).catch(e =>
-            console.warn('[REG] Failed to save registry:', e)
-          );
-        }, 500);
-      };
+      regStore.onChange = () => registrySaver.schedule(() => regStore.serialize());
       emu.registryStore = regStore;
 
       // Set up profile store with IndexedDB persistence
       const profStore = new ProfileStore();
       if (profData) profStore.deserialize(profData);
-      profStore.onChange = () => {
-        if (profFlushTimer !== null) clearTimeout(profFlushTimer);
-        profFlushTimer = setTimeout(() => {
-          saveProfiles(profStore.serialize()).catch(e =>
-            console.warn('[PROF] Failed to save profiles:', e)
-          );
-        }, 500);
-      };
+      profStore.onChange = () => profileSaver.schedule(() => profStore.serialize());
       emu.profileStore = profStore;
 
       // Apply DOS settings BEFORE load() so setupDosEnvironment sees the correct flags
-      // (EMS device header, XMS/DPMI stubs, etc. are set up during load for MZ files).
+      // (EMS device header, XMS stubs, etc. are set up during load for MZ files).
       const dsPre = loadDosSettings();
-      emu.wasmJitEnabled = dsPre.jitEnabled;
-      emu.dosEnableDpmi = dsPre.dpmi;
-      emu.dosEnableV86 = dsPre.v86;
       emu.dosEnableXms = dsPre.xms;
       emu.dosEnableEms = dsPre.ems;
       emu.dosEnableSoundBlaster = dsPre.soundBlaster;
@@ -667,9 +668,21 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         setHasMainWindow(true);
         setWindowTitle(wnd.title);
         onTitleChange?.(wnd.title);
-        setWindowStyle(wnd.style);
+        // A program that has the whole screen still gets a frame on our desktop
+        setWindowStyle(wnd.fullscreen ? wnd.style | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : wnd.style);
         setMinimized(!!wnd.minimized);
         setMaximized(!!wnd.maximized);
+        // Resolve the main window's menu bar from its actual menu source, not from
+        // the mere presence of PE menu resources (which may be context menus).
+        if (emu.mainWindow && wnd.hwnd === emu.mainWindow) {
+          const classMenu = wnd.classInfo?.menuName;
+          let id = 0;
+          if (wnd.menuResId) id = wnd.menuResId;                       // dialog template MENU
+          else if (classMenu && classMenu > 0 && classMenu < 0x10000) id = classMenu; // class MAKEINTRESOURCE menu
+          else if (wnd.hMenu) id = -1;                                 // SetMenu/CreateWindow hMenu, id unknown
+          setActiveMenuResId(id);
+          setShapedWindow(!!wnd.shaped);
+        }
         // Use emulated window position only for initial mainWindow placement (cascade),
         // not for runtime MoveWindow/SetWindowPos or non-main windows
         if (!windowPosInitialized.current && emu.mainWindow && wnd.hwnd === emu.mainWindow) {
@@ -690,6 +703,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       };
       emu.onCloseDialog = () => setDialogInfo(null);
       emu.onControlsChanged = (controls: ControlOverlay[]) => setControlOverlays(controls);
+      emu.onPopupsChanged = setPopups;
       emu.onMenuChanged = () => setMenus(prev => [...prev]);
       emu.onShowCommonDialog = (req) => {
         setCommonDialog(req);
@@ -707,7 +721,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         if (!initialLoadDone) return; // will be listed in the post-run batch
         const s = t();
         setMessageBoxes(prev => [...prev, {
-          id: Date.now(),
+          id: nextSyntheticMessageBoxId--,
           caption: exeBaseName,
           text: `${s.missingDlls.replace('{0}', dllName)}\n\n${s.missingDllsHint}`,
           type: 0x30, /* MB_ICONWARNING */
@@ -716,6 +730,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       emu.onReboot = () => { location.reload(); };
       emu.onExit = () => {
         emu.destroyAudio();
+        emu.onProcessEnd?.(emu.exitCode);
         if (emu.isConsole) {
           // Keep window open so user can see output, show a message box like cmd.exe
           const finishedTitle = `Finished - ${emu.consoleTitle || exeBaseName}`;
@@ -732,35 +747,22 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           onOpenHelp(fileBytes, fileName);
         };
       }
-      emu.onCreateProcess = (childExeName: string, childCmdLine: string) => {
-        if (!onRunExe) return;
-        const lowerName = childExeName.toLowerCase();
-        for (const [name, data] of emu.additionalFiles) {
-          if (name.toLowerCase() === lowerName) {
-            const childPe = lowerName.endsWith('.com') ? parseCOM(data) : parsePE(data);
-            // Pass all additionalFiles to the child too
-            onRunExe(data, childPe, emu.additionalFiles, name, childCmdLine);
-            return;
-          }
-        }
+      emu.onCreateProcess = child => {
+        // A launcher often has no window of its own
+        onReady?.();
+        const childPe = /\.com$/i.test(child.path) ? parseCOM(child.data) : parsePE(child.data);
+        onRunExe?.(child.data, childPe, emu.additionalFiles, child.path, child.args, childEmu => {
+          childEmu.currentDrive = child.currentDrive;
+          childEmu.currentDirs = new Map(child.currentDirs);
+          childEmu.envVars = new Map(child.envVars);
+          childEmu.onProcessEnd = child.exited;
+          child.terminate = () => childEmu.onExit?.();
+        });
       };
 
       // Child console process from console parent: run in-process, share console
-      emu.onCreateChildConsole = async (childExeName: string, childCmdLine: string, hProcess: number) => {
-        const lowerName = childExeName.toLowerCase();
-        let childData: ArrayBuffer | undefined;
-        let childFileName = childExeName;
-        for (const [name, data] of emu.additionalFiles) {
-          if (name.toLowerCase() === lowerName) {
-            childData = data;
-            childFileName = name;
-            break;
-          }
-        }
-        if (!childData) return;
-
-        const childPeInfo = lowerName.endsWith('.com') ? parseCOM(childData) : parsePE(childData);
-        const procData = emu.handles.get<Record<string, unknown>>(hProcess);
+      emu.onCreateChildConsole = async child => {
+        const childPeInfo = /\.com$/i.test(child.path) ? parseCOM(child.data) : parsePE(child.data);
 
         // Create child emulator in-process
         const childEmu = new Emulator();
@@ -768,31 +770,23 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         for (const [name, data] of emu.additionalFiles) {
           childEmu.additionalFiles.set(name, data);
         }
-        if (childCmdLine) childEmu.commandLine = childCmdLine;
+        if (child.args) childEmu.commandLine = child.args;
         if (processRegistry) {
           childEmu.processRegistry = processRegistry;
-          processRegistry.register(childEmu, childFileName);
+          processRegistry.register(childEmu, child.path);
         }
         childEmu.screenWidth = emu.screenWidth;
         childEmu.screenHeight = emu.screenHeight;
 
         // Share file system, inherit current drive/directory
         childEmu.fs = emu.fs;
-        childEmu.currentDrive = emu.currentDrive;
-        childEmu.currentDirs = new Map(emu.currentDirs);
-
-        // Store child emu on the process handle
-        if (procData) {
-          procData.childEmu = childEmu;
-          procData.childExited = false;
-          procData.childExitCode = 0;
-        }
+        childEmu.currentDrive = child.currentDrive;
+        childEmu.currentDirs = child.currentDirs;
+        childEmu.envVars = child.envVars;
 
         // Apply DOS settings BEFORE load() — setupDosEnvironment in load() reads these flags
         {
           const ds = loadDosSettings();
-          childEmu.wasmJitEnabled = ds.jitEnabled;
-          childEmu.dosEnableDpmi = ds.dpmi;
           childEmu.dosEnableXms = ds.xms;
           childEmu.dosEnableEms = ds.ems;
           childEmu.dosEnableSoundBlaster = ds.soundBlaster;
@@ -803,7 +797,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         }
 
         // Load child (this creates its own consoleBuffer via initConsoleBuffer)
-        await childEmu.load(childData, childPeInfo, canvas);
+        await childEmu.load(child.data, childPeInfo, canvas);
         if (childEmu.isDOS) {
           childEmu.vga.refreshHz = loadDosSettings().refreshRate;
         }
@@ -835,29 +829,14 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           emu.onConsoleTitleChange?.();
         };
 
-        // When child exits, signal the parent's process handle and resume parent
+        // When the child exits, give the console back to the parent
         childEmu.onExit = () => {
           emu.consoleCursorX = childEmu.consoleCursorX;
           emu.consoleCursorY = childEmu.consoleCursorY;
           emu.consoleAttr = childEmu.consoleAttr;
           emu.onConsoleOutput?.();
 
-          if (procData) {
-            procData.childExited = true;
-            procData.childExitCode = childEmu.exitCode;
-          }
-
-          // Resume parent if it was waiting on WaitForSingleObject
-          if (emu._childProcessWaiting && emu._childProcessResume) {
-            const { stackBytes, retVal, completer } = emu._childProcessResume;
-            emu._childProcessWaiting = false;
-            emu._childProcessResume = null;
-            emu.waitingForMessage = false;
-            completer(emu, stackBytes, retVal);
-            if (emu.running && !emu.halted) {
-              requestAnimationFrame(emu.tick);
-            }
-          }
+          child.exited(childEmu.exitCode);
         };
 
         // Start the child
@@ -909,26 +888,27 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
 
     return () => {
       window.removeEventListener('desktop-files-changed', onDesktopChanged);
-      if (regFlushTimer !== null) clearTimeout(regFlushTimer);
       if (emuRef.current) {
         if (processRegistry && emuRef.current.pid) {
           processRegistry.unregister(emuRef.current.pid);
         }
         emuRef.current.destroyAudio();
         emuRef.current.stop();
+        emuRef.current.onProcessEnd?.(emuRef.current.exitCode);
         emuRef.current = null;
       }
+      window.removeEventListener('pagehide', savePending);
+      savePending(); // a program often writes its settings while it closes
       if (iconUrl) URL.revokeObjectURL(iconUrl);
     };
   }, [arrayBuffer, peInfo, resetCount]);
 
-  // Live-update DOS settings (speed, JIT) without restarting
+  // Live-update DOS settings (speed) without restarting
   useEffect(() => {
     const onSettingsChanged = () => {
       const emu = emuRef.current;
       if (!emu || !emu.isDOS) return;
       const ds = loadDosSettings();
-      emu.wasmJitEnabled = ds.jitEnabled;
       emu.dosSpeedFactor = ds.speed;
       emu.vga.refreshHz = ds.refreshRate;
       emu.vga.invalidateRetraceCache();
@@ -1188,63 +1168,15 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   }, [canvasSize, applyCanvasToEmu]);
 
   const handlePointerEvent = useCallback((e: PointerEvent, msg: number) => {
-    const emu = emuRef.current;
-    if (!emu || !emu.mainWindow) return;
-    // Block mouse events while a modal dialog/MessageBox is showing
-    if (emu.messageBoxes.length > 0) return;
-    if (emu.dialogState) return;
-    // Resume AudioContext if suspended (user gesture)
-    if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
-
-    const canvas = canvasRef.current!;
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.round((e.clientX - rect.left) * canvas.width / rect.width);
-    const y = Math.round((e.clientY - rect.top) * canvas.height / rect.height);
-    const wParam = buildMKFlags(e);
-    if (emu.capturedWindow) {
-      // Auto-release capture when no buttons pressed and cursor is outside the
-      // captured window (matches Windows behavior for WM_MOUSEMOVE tracking)
-      if (msg === WM_MOUSEMOVE && e.buttons === 0) {
-        const cw = emu.handles.get<WindowInfo>(emu.capturedWindow);
-        if (cw) {
-          let ox = 0, oy = 0;
-          let h = emu.capturedWindow;
-          while (h && h !== emu.mainWindow) {
-            const w = emu.handles.get<WindowInfo>(h);
-            if (!w) break;
-            ox += w.x; oy += w.y;
-            h = w.parent;
-          }
-          const rx = x - ox, ry = y - oy;
-          if (rx < 0 || ry < 0 || rx >= cw.width || ry >= cw.height) {
-            emu.capturedWindow = 0;
-          }
-        }
-      }
-      // SetCapture: convert canvas coords to coords relative to captured window.
-      // Walk up the parent chain to compute absolute canvas position, stopping
-      // at the main window (canvas coords = main window's coordinate space).
-      let ox = 0, oy = 0;
-      let hwnd = emu.capturedWindow;
-      while (hwnd && hwnd !== emu.mainWindow) {
-        const w = emu.handles.get<WindowInfo>(hwnd);
-        if (!w) break;
-        ox += w.x; oy += w.y;
-        hwnd = w.parent;
-      }
-      emu.postMessage(emu.capturedWindow, msg, wParam, makeLParam(x - ox, y - oy));
-    } else {
-      // Hit-test to find the correct child window and convert coordinates
-      const hit = emu.windowFromPoint(x, y);
-      emu.postMessage(hit.hwnd, msg, wParam, makeLParam(hit.x, hit.y));
-    }
+    if (emuRef.current && canvasRef.current) postPointerMessage(emuRef.current, canvasRef.current, e, msg);
   }, []);
 
   // Document-level mouse listeners for SetCapture support (drag over overlays)
   useEffect(() => {
     const onDocMouseMove = (e: PointerEvent) => {
-      if (!mouseIsDown.current || !canvasRef.current) return;
-      handlePointerEvent(e, WM_MOUSEMOVE);
+      if (!canvasRef.current) return;
+      if (mouseIsDown.current) handlePointerEvent(e, WM_MOUSEMOVE);
+      else if (focused && emuRef.current && e.target !== canvasRef.current) holdPointerAtEdge(emuRef.current, canvasRef.current, e);
     };
     const onDocMouseUp = (e: PointerEvent) => {
       if (!mouseIsDown.current || !canvasRef.current) return;
@@ -1263,9 +1195,15 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       document.removeEventListener('pointermove', onDocMouseMove);
       document.removeEventListener('pointerup', onDocMouseUp);
     };
-  }, [handlePointerEvent]);
+  }, [handlePointerEvent, focused]);
 
-  // Keyboard input — post WM_KEYDOWN/WM_KEYUP/WM_CHAR to emulator
+  // Keys are for the active window only, not for the desktop or folder it was started from
+  useEffect(() => {
+    const active = document.activeElement;
+    if (focused && active instanceof HTMLElement && !desktopRef.current?.contains(active)) active.blur();
+  }, [focused]);
+
+  // Keyboard input — post WM_KEYDOWN/WM_KEYUP to emulator
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!focused) return;
@@ -1281,15 +1219,14 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       if (vk === undefined) return;
       e.preventDefault();
       emu.keyStates.add(vk);
-      // lParam: repeat count (1) | scanCode << 16 | extended << 24 | previous state << 30
-      const scanCode = e.keyCode & 0xFF;
-      const lParam = 1 | (scanCode << 16);
-      const target = emu.focusedWindow || emu.mainWindow;
+      if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
+      const lParam = keyLParam(e);
+      const target = keyboardTarget(emu);
+      if (!target) return;
+      // TranslateMessage makes the WM_CHAR
+      const char = keyChar(e);
+      if (char === undefined) emu.keyChars.delete(vk); else emu.keyChars.set(vk, char);
       emu.postMessage(target, WM_KEYDOWN, vk, lParam);
-      // Also send WM_CHAR for printable characters
-      if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
-        emu.postMessage(target, WM_CHAR, e.key.charCodeAt(0), lParam);
-      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (!focused) return;
@@ -1302,9 +1239,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       if (vk === undefined) return;
       e.preventDefault();
       emu.keyStates.delete(vk);
-      const scanCode = e.keyCode & 0xFF;
-      const lParam = 1 | (scanCode << 16) | (3 << 30); // transition + previous state
-      emu.postMessage(emu.focusedWindow || emu.mainWindow, WM_KEYUP, vk, lParam);
+      const target = keyboardTarget(emu);
+      if (target) emu.postMessage(target, WM_KEYUP, vk, keyLParam(e));
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -1313,6 +1249,16 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [focused]);
+
+  // The menu bar shows the window's actual menu (by resource id), or nothing when
+  // the window has no menu — PE menu resources alone don't imply a menu bar.
+  const displayMenus = useMemo<MenuResult[]>(() => {
+    if (menus.length === 0) return [];
+    if (activeMenuResId === 0) return [];                 // main window resolved, no menu
+    if (activeMenuResId === -1 || activeMenuResId === -2) return [menus[0]]; // has-menu / not-yet-resolved → legacy
+    const m = menus.find(x => x.id === activeMenuResId);
+    return m ? [m] : [menus[0]];
+  }, [menus, activeMenuResId]);
 
   const handleMenuCommand = useCallback((id: number) => {
     const emu = emuRef.current;
@@ -1398,7 +1344,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       const hasCaption = wnd ? (wnd.style & WS_CAPTION) === WS_CAPTION : true;
       const captionH = hasCaption ? 21 : 0;
-      const menuH = (menus.length > 0) ? 20 : 0;
+      const menuH = (displayMenus.length > 0) ? 20 : 0;
       const TASKBAR_HEIGHT = 30;
       const dw = window.innerWidth;
       const dh = window.innerHeight - captionH - menuH - TASKBAR_HEIGHT;
@@ -1409,7 +1355,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       setMaximized(true);
       setMinimized(false);
     }
-  }, [maximized, windowPos, canvasSize, menus.length, applyCanvasToEmu]);
+  }, [maximized, windowPos, canvasSize, displayMenus.length, applyCanvasToEmu]);
 
   const handleTitleBarDblClick = useCallback(() => {
     if (minimized) {
@@ -1499,7 +1445,9 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     );
   }
 
-  const hasModalDialog = !!(messageBoxes.length > 0 || dialogInfo || commonDialog);
+  const mainWnd = emuRef.current?.handles.get<WindowInfo>(emuRef.current.mainWindow);
+  const mainDisabled = popups.length > 0 && !!((mainWnd?.style ?? 0) & WS_DISABLED);
+  const hasModalDialog = !!(messageBoxes.length > 0 || dialogInfo || commonDialog || mainDisabled);
   const parentFocused = focused && !hasModalDialog;
 
   // Programs like winver.exe / ssmaze.scr /c have no main window — only show the message box / dialog
@@ -1599,7 +1547,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         minimized={false}
         blocked={hasModalDialog}
         onBlockedClick={flashModal}
-        menus={<MenuBar menus={menus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />}
+        borderless={shapedWindow}
+        menus={<MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />}
         onClose={() => {
           const emu = emuRef.current;
           if (emu?.mainWindow) {
@@ -1671,6 +1620,17 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           )}
         </div>
       </Window>
+      {popups.map(p => (
+        <PopupFrame
+          key={p.hwnd}
+          popup={p}
+          emuRef={emuRef}
+          originX={mainWnd?.x ?? 0}
+          originY={mainWnd?.y ?? 0}
+          focused={focused && messageBoxes.length === 0 && !dialogInfo && !commonDialog}
+          lang={detectedLang}
+        />
+      ))}
       {dialogInfo && (
         <EmulatorDialog
           info={dialogInfo}

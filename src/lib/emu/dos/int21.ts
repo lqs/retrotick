@@ -1,9 +1,13 @@
-import type { CPU } from '../x86/cpu';
+import { toFarPointer } from './far-pointer';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 import { dosResolvePath, isDosValidDrive, DOS_LASTDRIVE } from './path';
-import { dumpInstrTrace } from '../x86/dispatch';
+import { hasConsoleKey, readConsoleKey, readConsoleLine, waitForInterrupt } from './console-input';
 import { teletypeOutput } from './video';
-import { xmsFreeAllForPsp } from './xms';
+import { execProgram, stayResident, terminateProgram } from './process';
+import {
+  ERROR_NOT_ENOUGH_MEMORY, OWNER_FREE, allocateMemory, largestFreeBlock, resizeMemory, setMemoryOwner,
+} from './mcb';
 import {
   dosSetDTA, dosGetDTA,
   dosCreateFile, dosOpenFile, dosCloseFile, dosReadFile, dosWriteFile,
@@ -14,57 +18,16 @@ import {
   dosMkdir, dosRmdir,
   dosCreateTempFile, dosCreateNewFile,
   dosLockFile, dosSetHandleCount, dosFlushBuffer, dosExtendedOpen,
-  getSyncFileData,
 } from './file';
 
 const EAX = 0, ECX = 1, EDX = 2, EBX = 3, ESI = 6, EDI = 7;
 const CF = 0x001;
 const ZF = 0x040;
+/** Empty lead byte table, in the DOS area between the interrupt stubs and the first memory block */
+const DBCS_TABLE = 0x05F0;
+/** Longest path TRUENAME returns, with its terminator */
+const MAX_PATH = 128;
 
-
-/** Free all conventional memory MCBs owned by the given PSP. */
-function dosFreeAllMcbsForPsp(cpu: CPU, emu: Emulator, psp: number): void {
-  let mcbSeg = emu._dosMcbFirstSeg || 0x0060;
-  for (let iter = 0; iter < 1000; iter++) {
-    const mcbLin = mcbSeg * 16;
-    const type = cpu.mem.readU8(mcbLin);
-    if (type !== 0x4D && type !== 0x5A) break;
-    if (cpu.mem.readU16(mcbLin + 1) === psp) {
-      cpu.mem.writeU16(mcbLin + 1, 0x0000); // mark free
-    }
-    if (type === 0x5A) break;
-    mcbSeg += cpu.mem.readU16(mcbLin + 3) + 1;
-  }
-}
-
-/** Return from child to parent after EXEC. Returns true if handled (child was running). */
-function dosExecReturn(cpu: CPU, emu: Emulator, exitCode: number): boolean {
-  if (emu._dosExecStack.length === 0) return false;
-
-  // Free child's XMS handles (PMODEW cleanup2 doesn't free in pure XMS mode)
-  xmsFreeAllForPsp(emu, emu._dosPSP ?? 0x100);
-
-  // Free all MCBs owned by the child PSP (not just the main block)
-  dosFreeAllMcbsForPsp(cpu, emu, emu._dosPSP ?? 0x100);
-
-  const parent = emu._dosExecStack.pop()!;
-  emu._dosPSP = parent.psp;
-  emu._dosDTA = parent.dta;
-  emu.currentDrive = parent.currentDrive;
-  emu.currentDirs = parent.currentDirs;
-  emu._dosExitCode = exitCode;
-  cpu.reg.set(parent.regs);
-  cpu.cs = parent.cs;
-  cpu.ds = parent.ds;
-  cpu.es = parent.es;
-  cpu.ss = parent.ss;
-  cpu.eip = parent.eip;
-  cpu.setFlags(parent.flags);
-  // EXEC returns with CF=0 on success
-  cpu.setFlag(CF, false);
-  console.log(`[INT 21h] Child exit code=${exitCode}, returning to parent PSP=${parent.psp.toString(16)}`);
-  return true;
-}
 
 /** Handle INT 21h (DOS services). Exported for use by Win16 DOS3Call. */
 export function handleInt21(cpu: CPU, emu: Emulator): boolean {
@@ -72,29 +35,16 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
   const al = cpu.reg[EAX] & 0xFF;
   switch (ah) {
     case 0x00: // Old-style terminate (same as INT 20h)
-      if (dosExecReturn(cpu, emu, 0)) break;
-      cpu.haltReason = 'terminated with code 0';
-      emu.halted = true;
-      cpu.halted = true;
+      terminateProgram(cpu, emu, 0);
       break;
 
-    case 0x01: { // Read character with echo (blocking)
-      if (emu._dosExtKeyPending !== undefined) {
-        cpu.setReg8(EAX, emu._dosExtKeyPending);
-        emu._dosExtKeyPending = undefined;
-      } else if (emu.dosKeyBuffer.length > 0) {
-        const key = emu.dosKeyBuffer.shift()!;
-        const ascii = key.ascii === 0xE0 ? 0 : key.ascii;
-        cpu.setReg8(EAX, ascii);
-        if (ascii === 0) {
-          emu._dosExtKeyPending = key.scan;
-        } else {
-          teletypeOutput(cpu, emu, ascii);
-        }
-      } else {
-        emu._dosWaitingForKey = 'read';
-        emu.waitingForMessage = true;
-      }
+    case 0x01: // Read character with echo (blocking)
+    case 0x07: // Direct char input without echo (blocking, no Ctrl-C check)
+    case 0x08: { // Char input without echo (blocking, Ctrl-C check)
+      const key = readConsoleKey(emu);
+      if (key === undefined) { waitForInterrupt(cpu, emu); break; }
+      cpu.setReg8(EAX, key);
+      if (ah === 0x01 && key !== 0) teletypeOutput(cpu, emu, key);
       break;
     }
 
@@ -104,75 +54,12 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
     }
 
-    case 0x07: // Direct char input without echo (blocking, no Ctrl-C check)
-    case 0x08: { // Char input without echo (blocking, Ctrl-C check)
-      if (emu._dosExtKeyPending !== undefined) {
-        // Second call after extended key: return the scan code
-        cpu.setReg8(EAX, emu._dosExtKeyPending);
-        emu._dosExtKeyPending = undefined;
-      } else if (emu.dosKeyBuffer.length > 0) {
-        const key = emu.dosKeyBuffer.shift()!;
-        const ascii = key.ascii === 0xE0 ? 0 : key.ascii;
-        cpu.setReg8(EAX, ascii);
-        if (ascii === 0) {
-          emu._dosExtKeyPending = key.scan;
-        }
-      } else {
-        // Also check BDA keyboard buffer (keys from INT 09h / injectHwKey)
-        const BDA = 0x400;
-        const head = cpu.mem.readU16(BDA + 0x1A);
-        const tail = cpu.mem.readU16(BDA + 0x1C);
-        if (head !== tail) {
-          const keyWord = cpu.mem.readU16(BDA + head);
-          let ascii2 = keyWord & 0xFF;
-          const scan2 = (keyWord >> 8) & 0xFF;
-          // Advance BDA head
-          const bufStart = cpu.mem.readU16(BDA + 0x80);
-          const bufEnd = cpu.mem.readU16(BDA + 0x82);
-          let newHead = head + 2;
-          if (newHead >= bufEnd) newHead = bufStart;
-          cpu.mem.writeU16(BDA + 0x1A, newHead);
-          // Convert E0 prefix to 0 for legacy callers
-          if (ascii2 === 0xE0) ascii2 = 0;
-          cpu.setReg8(EAX, ascii2);
-          if (ascii2 === 0) {
-            emu._dosExtKeyPending = scan2;
-          }
-          break;
-        }
-        emu._dosWaitingForKey = 'read';
-        emu.waitingForMessage = true;
-      }
-      break;
-    }
-
     case 0x06: { // Direct console I/O
       const dl = cpu.reg[EDX] & 0xFF;
       if (dl === 0xFF) {
-        // Input: check for keystroke — check dosKeyBuffer first, then BDA
-        if (emu.dosKeyBuffer.length > 0) {
-          const key = emu.dosKeyBuffer.shift()!;
-          cpu.setReg8(EAX, key.ascii);
-          cpu.setFlag(ZF, false);
-        } else {
-          const BDA = 0x400;
-          const head = cpu.mem.readU16(BDA + 0x1A);
-          const tail = cpu.mem.readU16(BDA + 0x1C);
-          if (head !== tail) {
-            const keyWord = cpu.mem.readU16(BDA + head);
-            const ascii2 = keyWord & 0xFF;
-            const bufStart = cpu.mem.readU16(BDA + 0x80);
-            const bufEnd = cpu.mem.readU16(BDA + 0x82);
-            let newHead = head + 2;
-            if (newHead >= bufEnd) newHead = bufStart;
-            cpu.mem.writeU16(BDA + 0x1A, newHead);
-            cpu.setReg8(EAX, ascii2);
-            cpu.setFlag(ZF, false);
-          } else {
-            cpu.setReg8(EAX, 0);
-            cpu.setFlag(ZF, true);
-          }
-        }
+        const key = readConsoleKey(emu);
+        cpu.setReg8(EAX, key ?? 0);
+        cpu.setFlag(ZF, key === undefined);
       } else {
         // Output
         teletypeOutput(cpu, emu, dl);
@@ -193,22 +80,20 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
     }
 
-    case 0x0A: { // Buffered input (DS:DX → buffer)
-      // Block for input — simplified: we'll treat this as blocking
-      emu._dosWaitingForKey = 'read';
-      emu.waitingForMessage = true;
+    case 0x0A: { // Buffered input (DS:DX → max length, actual length, characters, CR)
+      const buffer = cpu.segBase(cpu.ds) + cpu.getReg16(EDX);
+      const capacity = cpu.mem.readU8(buffer);
+      if (capacity === 0) break;
+      const line = readConsoleLine(cpu, emu, capacity - 1);
+      if (!line) { waitForInterrupt(cpu, emu); break; }
+      cpu.mem.writeU8(buffer + 1, line.length);
+      cpu.mem.copyFrom(buffer + 2, Uint8Array.from([...line, 0x0D]));
       break;
     }
 
-    case 0x0B: { // Check stdin status → AL=0xFF if char available, 0x00 if not
-      let hasKey = emu.dosKeyBuffer.length > 0;
-      if (!hasKey) {
-        const BDA = 0x400;
-        hasKey = cpu.mem.readU16(BDA + 0x1A) !== cpu.mem.readU16(BDA + 0x1C);
-      }
-      cpu.setReg8(EAX, hasKey ? 0xFF : 0x00);
+    case 0x0B: // Check stdin status → AL=0xFF if char available, 0x00 if not
+      cpu.setReg8(EAX, hasConsoleKey(emu) ? 0xFF : 0x00);
       break;
-    }
 
     case 0x0E: { // Select default drive (DL=drive number 0=A,1=B,2=C...)
       const dl = cpu.reg[EDX] & 0xFF;
@@ -251,8 +136,7 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       emu._dosIntVectors.set(intNo, handler);
       // Also update the real IVT in memory so programs that read it directly
       // (e.g. CALL FAR through IVT) get the correct vector
-      emu.memory.writeU16(intNo * 4, cpu.getReg16(EDX));     // offset
-      emu.memory.writeU16(intNo * 4 + 2, cpu.ds);            // segment
+      if (!emu.isNE) emu.memory.writeU32(intNo * 4, handler >>> 0);
       cpu.setFlag(CF, false);
       break;
     }
@@ -292,16 +176,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
 
     case 0x35: { // Get interrupt vector (AL=int) → ES:BX
-      let vec = emu._dosIntVectors.get(al) || 0;
-      // Fall back to IVT memory — programs may write vectors directly
-      // to the IVT without using INT 21h AH=25h
-      const biosDefault = emu._dosBiosDefaultVectors.get(al) ?? 0;
-      if (!vec || vec === biosDefault) {
-        const ivtOff = cpu.mem.readU16(al * 4);
-        const ivtSeg = cpu.mem.readU16(al * 4 + 2);
-        const ivtVec = (ivtSeg << 16) | ivtOff;
-        if (ivtVec !== biosDefault && ivtSeg !== 0xF000) vec = ivtVec;
-      }
+      const vec = emu.isNE
+        ? emu._dosIntVectors.get(al) || 0
+        : cpu.mem.readU32(al * 4);
       cpu.setReg16(EBX, vec & 0xFFFF);
       cpu.es = (vec >>> 16) & 0xFFFF;
       cpu.setFlag(CF, false);
@@ -396,8 +273,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
         buildDosLoL(cpu, emu);
       }
       const lolAddr = emu._dosLoLAddr!;
-      cpu.es = (lolAddr >>> 4) & 0xFFFF;
-      cpu.setReg16(EBX, lolAddr & 0x0F);
+      const lol = toFarPointer(emu, lolAddr);
+      cpu.es = lol.segment;
+      cpu.setReg16(EBX, lol.offset);
       break;
     }
 
@@ -418,229 +296,30 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
 
     case 0x48: { // Allocate memory (BX=paragraphs)
-      const paras = cpu.getReg16(EBX);
-      // Walk MCB chain: first merge adjacent free blocks
-      const firstMcb = emu._dosMcbFirstSeg || 0x0060;
-      for (let ms = firstMcb, it2 = 0; it2 < 1000; it2++) {
-        const ml = ms * 16;
-        const mt = cpu.mem.readU8(ml);
-        const mo = cpu.mem.readU16(ml + 1);
-        const msz = cpu.mem.readU16(ml + 3);
-        if (mt === 0x5A) break;
-        if (mo === 0) { // free block — try to merge with next
-          const nextSeg = ms + msz + 1;
-          const nextLin = nextSeg * 16;
-          const nextType = cpu.mem.readU8(nextLin);
-          const nextOwner = cpu.mem.readU16(nextLin + 1);
-          const nextSize = cpu.mem.readU16(nextLin + 3);
-          if (nextOwner === 0) { // next is also free — merge
-            cpu.mem.writeU16(ml + 3, msz + nextSize + 1); // absorb next MCB
-            cpu.mem.writeU8(ml, nextType); // inherit 'M' or 'Z'
-            continue; // retry from same position (may merge more)
-          }
-        }
-        ms += msz + 1;
-      }
-      // Now walk to find a free block large enough
-      let mcbSeg = firstMcb;
-      let allocated = false;
-      let largestFree = 0;
-      for (let iter = 0; iter < 1000; iter++) {
-        const mcbLin = mcbSeg * 16;
-        const type = cpu.mem.readU8(mcbLin);
-        const owner = cpu.mem.readU16(mcbLin + 1);
-        const size = cpu.mem.readU16(mcbLin + 3);
-        if (owner === 0 && size >= paras) {
-          // Found a free block — split it
-          const blockSeg = mcbSeg + 1;
-          const pspSeg = emu._dosPSP || emu._dosLoadSegment || 0x100;
-          cpu.mem.writeU16(mcbLin + 1, pspSeg); // owner = current PSP
-          if (size > paras + 1) {
-            // Split: shrink this MCB and create a new free MCB after
-            cpu.mem.writeU16(mcbLin + 3, paras);
-            cpu.mem.writeU8(mcbLin, 0x4D); // 'M'
-            const newMcbSeg = blockSeg + paras;
-            const newMcbLin = newMcbSeg * 16;
-            cpu.mem.writeU8(newMcbLin, type); // inherit 'M' or 'Z'
-            cpu.mem.writeU16(newMcbLin + 1, 0x0000); // free
-            cpu.mem.writeU16(newMcbLin + 3, size - paras - 1);
-          }
-          cpu.setReg16(EAX, blockSeg);
-          cpu.setFlag(CF, false);
-          allocated = true;
-          if (emu.cpuSteps > 3000000) console.warn(`[AH=48] Alloc ${paras.toString(16)} → seg ${blockSeg.toString(16)}`);
-          break;
-        }
-        if (owner === 0 && size > largestFree) largestFree = size;
-        if (type === 0x5A) break; // last block
-        mcbSeg += size + 1;
-      }
-      if (!allocated) {
-        console.warn(`[AH=48] FAIL: requested ${paras.toString(16)}h paras, largest free=${largestFree.toString(16)}h`);
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 8); // insufficient memory
-        cpu.setReg16(EBX, largestFree);
-      }
+      const segment = allocateMemory(emu, cpu.getReg16(EBX), emu._dosPSP || emu._dosLoadSegment);
+      cpu.setFlag(CF, segment === 0);
+      cpu.setReg16(EAX, segment || ERROR_NOT_ENOUGH_MEMORY);
+      if (!segment) cpu.setReg16(EBX, largestFreeBlock(emu).size);
       break;
     }
 
-    case 0x49: { // Free memory (ES=segment of block)
-      const blockSeg = cpu.es;
-      // (debug log removed)
-      const mcbLin = (blockSeg - 1) * 16;
-      const type = cpu.mem.readU8(mcbLin);
-      if (type === 0x4D || type === 0x5A) {
-        cpu.mem.writeU16(mcbLin + 1, 0x0000); // mark as free
-      }
+    case 0x49: // Free memory (ES=segment of block)
+      setMemoryOwner(emu, cpu.es, OWNER_FREE);
       cpu.setFlag(CF, false);
       break;
-    }
 
     case 0x4A: { // Resize memory block (ES=segment, BX=new size in paragraphs)
-      const blockSeg = cpu.es;
-      const newParas = cpu.getReg16(EBX);
-      const topOfMem = 0xA000;
-
-      // Find the MCB at blockSeg - 1
-      const mcbSeg = blockSeg - 1;
-      const mcbLinear = mcbSeg * 16;
-      const mcbType = cpu.mem.readU8(mcbLinear);
-      if (mcbType !== 0x4D && mcbType !== 0x5A) {
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 7); // memory control block destroyed
-        break;
-      }
-      const oldParas = cpu.mem.readU16(mcbLinear + 3);
-
-      // Compute the maximum size we can grow to: walk forward absorbing
-      // adjacent FREE blocks (real DOS merges contiguous free space).
-      // Track whether the chain we absorbed ends at the very last MCB:
-      // if so, our resized block (or its trailing free remainder) inherits 'Z'.
-      let maxParas = oldParas;
-      let chainEndedAtLast = mcbType === 0x5A;
-      if (mcbType === 0x4D) {
-        let scanSeg = blockSeg + oldParas;
-        for (let it = 0; it < 1000; it++) {
-          if (scanSeg >= topOfMem) break;
-          const sl = scanSeg * 16;
-          const st = cpu.mem.readU8(sl);
-          const so = cpu.mem.readU16(sl + 1);
-          const ss = cpu.mem.readU16(sl + 3);
-          if (st !== 0x4D && st !== 0x5A) break;
-          if (so !== 0) break; // next block is owned — can't grow into it
-          maxParas += ss + 1; // absorb this free block + its MCB header
-          if (st === 0x5A) { chainEndedAtLast = true; break; }
-          scanSeg += ss + 1;
-        }
-      }
-
-      if (newParas > maxParas) {
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 8); // insufficient memory
-        cpu.setReg16(EBX, maxParas);
-        break;
-      }
-
-      cpu.mem.writeU16(mcbLinear + 3, newParas);
-
-      if (newParas < maxParas) {
-        // Shrunk (or absorbed less than the max) — create a free MCB after.
-        // The new free block inherits 'Z' if the absorbed chain ended with 'Z'.
-        const freeSeg = blockSeg + newParas;
-        const freeLinear = freeSeg * 16;
-        const freeParas = maxParas - newParas - 1;
-        cpu.mem.writeU8(mcbLinear, 0x4D); // more blocks follow our resized block
-        cpu.mem.writeU8(freeLinear, chainEndedAtLast ? 0x5A : 0x4D);
-        cpu.mem.writeU16(freeLinear + 1, 0x0000); // free
-        cpu.mem.writeU16(freeLinear + 3, freeParas);
-      } else {
-        // Block exactly fills the absorbed chain.
-        cpu.mem.writeU8(mcbLinear, chainEndedAtLast ? 0x5A : 0x4D);
-      }
-
-      cpu.setFlag(CF, false);
+      const { error, largest } = resizeMemory(emu, cpu.es, cpu.getReg16(EBX));
+      cpu.setFlag(CF, error !== 0);
+      if (!error) break;
+      cpu.setReg16(EAX, error);
+      cpu.setReg16(EBX, largest);
       break;
     }
 
-    case 0x4C: { // Terminate with return code
-      const retCode = al;
-      if (retCode !== 0) {
-        const cs = cpu.cs;
-        const ip = (cpu.eip - cpu.segBase(cs)) >>> 0;
-        // Dump stack around the exit-caller to help locate which routine asked
-        // to quit (DOOM exit(-23) = 233, DOS/4GW exit_2002 = 210, etc.)
-        const ssBase = cpu.segBase(cpu.ss);
-        const esp = cpu.reg[4] >>> 0;
-        const stk: string[] = [];
-        for (let i = 0; i < 8; i++) stk.push('0x' + cpu.mem.readU32((ssBase + esp + i * 4) >>> 0).toString(16));
-        console.warn(`[AH=4C] exit=${retCode.toString(16)} PSP=${(emu._dosPSP??0x100).toString(16)} cs=${cs.toString(16)}:${ip.toString(16)} ss:esp=${cpu.ss.toString(16)}:${esp.toString(16)} stack=[${stk.join(' ')}]`);
-      }
-      xmsFreeAllForPsp(emu, emu._dosPSP ?? 0x100);
-      dosFreeAllMcbsForPsp(cpu, emu, emu._dosPSP ?? 0x100);
-      if (dosExecReturn(cpu, emu, retCode)) break;
-      // Check PSP terminate address (offset 0x0A) — used by custom loaders
-      // that set up a child PSP with a return address (like Second Reality's runexe)
-      {
-        const pspLin = (emu._dosPSP || 0x100) * 16;
-        const termIP = cpu.mem.readU16(pspLin + 0x0A);
-        const termCS = cpu.mem.readU16(pspLin + 0x0C);
-        const parentPSP = cpu.mem.readU16(pspLin + 0x16);
-        console.warn(`[INT 21h] AH=4C: PSP=0x${(emu._dosPSP||0x100).toString(16)} termAddr=${termCS.toString(16)}:${termIP.toString(16)} parent=0x${parentPSP.toString(16)}`);
-        // If terminate address points to real code (not BIOS stub) and parent PSP differs
-        if (termCS !== 0xF000 && termCS !== 0 && parentPSP !== (emu._dosPSP || 0x100)) {
-          const childPsp = emu._dosPSP || 0x100;
-          const savedDrive = emu._dosPspDriveState.get(childPsp);
-          if (savedDrive) {
-            emu.currentDrive = savedDrive.drive;
-            emu.currentDirs = savedDrive.dirs;
-            emu._dosPspDriveState.delete(childPsp);
-          }
-          // Clean stale IVT entries: PMODEW hooks INT vectors before entering PM.
-          // Only reset entries pointing into the child's freed memory range —
-          // preserve handlers installed intentionally for the parent (e.g. STMIK on INT 08h).
-          const childMcbLin = (childPsp - 1) * 16;
-          const childMcbSize = cpu.mem.readU16(childMcbLin + 3);
-          const childEndSeg = childPsp + childMcbSize;
-          for (let vi = 0; vi < 256; vi++) {
-            const vecSeg = cpu.mem.readU16(vi * 4 + 2);
-            if (vecSeg >= childPsp && vecSeg < childEndSeg) {
-              const bios = emu._dosBiosDefaultVectors.get(vi) ?? ((0xF000 << 16) | (vi * 5));
-              cpu.mem.writeU16(vi * 4, bios & 0xFFFF);
-              cpu.mem.writeU16(vi * 4 + 2, (bios >>> 16) & 0xFFFF);
-            }
-          }
-          emu._dosPspSavedIVT.delete(childPsp);
-          emu._dosExitCode = retCode;
-          // Restore parent PSP
-          emu._dosPSP = parentPSP;
-          // PSP termination vector is always a real-mode seg:off.
-          // If a DOS extender (PMODEW) entered protected mode, reset to real mode now.
-          if (!cpu.realMode && cpu.emu) {
-            cpu.emu._cr0 = 0x12;
-            cpu.realMode = true;
-            cpu.segBases.clear();
-          }
-          // Reset PM descriptor tables and PIC state left by the exiting sub-EXE
-          if (cpu.emu) {
-            cpu.emu._idtBase = 0;
-            cpu.emu._idtLimit = 0;
-            cpu.emu._gdtBase = 0;
-            cpu.emu._gdtLimit = 0;
-            cpu.emu._hwIntPMActive = false;
-            cpu.emu._picMasterBase = 0x08;
-            cpu.emu._picSlaveBase = 0x70;
-          }
-          cpu.cs = termCS;
-          cpu.eip = cpu.segBase(termCS) + termIP;
-          break;
-        }
-      }
-      emu.exitedNormally = true;
-      emu.halted = true;
-      cpu.halted = true;
-      cpu.haltReason = `terminated with code ${retCode}`;
+    case 0x4C: // Terminate with return code
+      terminateProgram(cpu, emu, al);
       break;
-    }
 
     case 0x50: { // Set PSP segment
       emu._dosPSP = cpu.getReg16(EBX);
@@ -674,15 +353,13 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
         cpu.mem.writeU8(addr, al); // info ID
         // Write a pointer to a 256-byte identity map
         // Allocate a small area for the table
-        const tblAddr = emu.heapPtr;
-        emu.heapPtr += 258;
+        const tblAddr = emu.allocHeap(258);
         cpu.mem.writeU16(tblAddr, 256); // table size
         for (let j = 0; j < 256; j++) cpu.mem.writeU8(tblAddr + 2 + j, j);
         // Write far pointer to table (offset:segment)
-        const tblSeg = (tblAddr >>> 4) & 0xFFFF;
-        const tblOff = tblAddr & 0xF;
-        cpu.mem.writeU16(addr + 1, tblOff);
-        cpu.mem.writeU16(addr + 3, tblSeg);
+        const table = toFarPointer(emu, tblAddr);
+        cpu.mem.writeU16(addr + 1, table.offset);
+        cpu.mem.writeU16(addr + 3, table.segment);
         cpu.setReg16(ECX, 5);
         cpu.setFlag(CF, false);
       } else {
@@ -698,21 +375,29 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       cpu.setReg16(EAX, 0x7100); // function not supported
       break;
 
+    case 0x60: { // Canonicalize path (DS:SI) into the buffer at ES:DI
+      const path = dosResolvePath(emu, cpu.mem.readCString(cpu.segBase(cpu.ds) + cpu.getReg16(ESI)).trim());
+      const text = Uint8Array.from(`${path.slice(0, MAX_PATH - 1)}\0`, c => c.charCodeAt(0));
+      cpu.mem.copyFrom(cpu.segBase(cpu.es) + cpu.getReg16(EDI), text);
+      cpu.setFlag(CF, false);
+      break;
+    }
+
     case 0x63: { // Get Lead Byte Table (DBCS)
       // DS:SI → empty DBCS lead byte table (just a terminating 0x0000)
-      // Use a fixed address in low memory (0x600 — free DOS area)
-      const tblLinear = 0x600;
+      const tblLinear = emu.isNE ? emu.allocHeap(2) : DBCS_TABLE;
       cpu.mem.writeU16(tblLinear, 0); // empty table = 0x0000 terminator
-      cpu.ds = (tblLinear >> 4) & 0xFFFF;
-      cpu.setReg16(ESI, tblLinear & 0xF);
+      const table = toFarPointer(emu, tblLinear);
+      cpu.ds = table.segment;
+      cpu.setReg16(ESI, table.offset);
       cpu.setFlag(CF, false);
       break;
     }
 
     case 0x29: { // Parse Filename into FCB
       const flags = cpu.getReg8(EAX); // AL = parsing flags
-      let si = (cpu.ds << 4) + cpu.getReg16(ESI);
-      const di = (cpu.es << 4) + cpu.getReg16(EDI);
+      let si = cpu.segBase(cpu.ds) + cpu.getReg16(ESI);
+      const di = cpu.segBase(cpu.es) + cpu.getReg16(EDI);
       const mem = cpu.mem;
 
       // Skip leading separators if bit 0 set
@@ -793,7 +478,6 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
 
     case 0x0C: { // Clear keyboard buffer, invoke keyboard function
-      emu.dosKeyBuffer.length = 0;
       // Also clear BDA keyboard buffer
       const BDA_0C = 0x400;
       const bdaTail = cpu.mem.readU16(BDA_0C + 0x1C);
@@ -867,22 +551,19 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       emu._dosVerifyFlag = !!(al & 1);
       break;
 
-    case 0x31: { // Terminate and stay resident (AL=return code, DX=paragraphs to keep)
-      emu.exitedNormally = true;
-      emu.halted = true;
-      cpu.halted = true;
+    case 0x31: // Terminate and stay resident (AL=return code, DX=paragraphs to keep)
+      stayResident(cpu, emu, al, cpu.getReg16(EDX));
       break;
-    }
 
     case 0x34: { // Get address of InDOS flag → ES:BX
       // Allocate a single byte for the InDOS flag if not done
       if (!emu._dosInDOSAddr) {
-        emu._dosInDOSAddr = emu.heapPtr;
-        emu.heapPtr += 2;
+        emu._dosInDOSAddr = emu.allocHeap(2);
         emu.memory.writeU8(emu._dosInDOSAddr, 0);
       }
-      cpu.es = (emu._dosInDOSAddr >>> 4) & 0xFFFF;
-      cpu.setReg16(EBX, emu._dosInDOSAddr & 0x0F);
+      const inDos = toFarPointer(emu, emu._dosInDOSAddr);
+      cpu.es = inDos.segment;
+      cpu.setReg16(EBX, inDos.offset);
       break;
     }
 
@@ -954,376 +635,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       dosForceDupHandle(cpu, emu);
       break;
 
-    case 0x4B: { // EXEC — Load and Execute Program
-      // Ensure the env program path is present. Watcom C runtime reallocates
-      // the env block without the DOS 3.0+ program path suffix. DOS4GW reads
-      // this path to find the host EXE for LE loading.
-      if (emu.exePath) {
-        const pspLin = (emu._dosPSP || 0x100) * 16;
-        const envSeg = cpu.mem.readU16(pspLin + 0x2C);
-        const envLin = envSeg * 16;
-        const envMcbSz = cpu.mem.readU16((envSeg - 1) * 16 + 3) * 16;
-        let ep = 0;
-        while (ep < envMcbSz - 4) {
-          if (cpu.mem.readU8(envLin + ep) === 0 && cpu.mem.readU8(envLin + ep + 1) === 0) break;
-          ep++;
-        }
-        ep += 2;
-        const cnt = cpu.mem.readU16(envLin + ep);
-        const pathLen = emu.exePath.length + 1;
-        if (cnt === 0 && ep + 2 + pathLen <= envMcbSz) {
-          cpu.mem.writeU16(envLin + ep, 1);
-          ep += 2;
-          for (let ci = 0; ci < emu.exePath.length; ci++) {
-            cpu.mem.writeU8(envLin + ep + ci, emu.exePath.charCodeAt(ci));
-          }
-          cpu.mem.writeU8(envLin + ep + emu.exePath.length, 0);
-        }
-      }
-      // AL=00 Load+Execute, AL=01 Load overlay, AL=03 Load only
-      // DS:DX → ASCIZ program name, ES:BX → parameter block
-      const dsBase = cpu.segBase(cpu.ds);
-      const dxVal = cpu.getReg16(EDX);
-      const pathAddr = dsBase + dxVal;
-      // Log raw bytes at path address for debugging
-      const rawBytes: string[] = [];
-      for (let i = 0; i < 30; i++) {
-        const b = cpu.mem.readU8(pathAddr + i);
-        if (b === 0) break;
-        rawBytes.push(b.toString(16).padStart(2, '0'));
-      }
-      console.log(`[INT 21h] EXEC path at DS:DX=${cpu.ds.toString(16)}:${dxVal.toString(16)} raw=[${rawBytes.join(' ')}]`);
-      const progName = cpu.mem.readCString(pathAddr);
-      // Parameter block at ES:BX: word envSeg, dword cmdTail, ...
-      const esBase = cpu.segBase(cpu.es);
-      const paramBlock = esBase + cpu.getReg16(EBX);
-      const envSeg = cpu.mem.readU16(paramBlock);
-      const cmdTailOfs = cpu.mem.readU16(paramBlock + 2);
-      const cmdTailSeg = cpu.mem.readU16(paramBlock + 4);
-      const cmdTailAddr = (cmdTailSeg << 4) + cmdTailOfs;
-      // Command tail: first byte = length, then the string, terminated by CR
-      const cmdLen = cpu.mem.readU8(cmdTailAddr);
-      let cmdTail = '';
-      for (let i = 0; i < cmdLen; i++) {
-        const ch = cpu.mem.readU8(cmdTailAddr + 1 + i);
-        if (ch === 0x0D || ch === 0) break;
-        cmdTail += String.fromCharCode(ch);
-      }
-
-      if (al === 3) {
-        // AL=3: Load Overlay — load MZ/COM into memory at caller-specified segment
-        // Parameter block (ES:BX): word loadSeg, word relocFactor
-        const loadSeg = cpu.mem.readU16(paramBlock);
-        const relocFactor = cpu.mem.readU16(paramBlock + 2);
-        const ovlResolved = dosResolvePath(emu, progName);
-        const ovlInfo = emu.fs.findFile(ovlResolved, emu.additionalFiles);
-        let ovlData: Uint8Array | null = null;
-        if (ovlInfo) ovlData = getSyncFileData(emu.fs, ovlInfo, emu, ovlResolved);
-        if (!ovlData) {
-          const bn = ovlResolved.replace(/^.*[\\\/]/, '').toUpperCase();
-          for (const [key, buf] of emu.additionalFiles) {
-            if (key.toUpperCase() === bn || key.toUpperCase().endsWith('\\' + bn) || key.toUpperCase().endsWith('/' + bn)) {
-              ovlData = new Uint8Array(buf);
-              break;
-            }
-          }
-        }
-        if (!ovlData) {
-          // Async fallback
-          if (ovlInfo) {
-            emu.fs.fetchFileData(ovlInfo, emu.additionalFiles, ovlResolved).then(() => {
-              if (emu._dosFileOpenPending) { emu._dosFileOpenPending = false; emu.waitingForMessage = false; if (emu.running && !emu.halted) setTimeout(emu.tick, 0); }
-            });
-            cpu.eip -= 2; emu._dosFileOpenPending = true; emu.waitingForMessage = true;
-            break;
-          }
-          console.warn(`[INT 21h] EXEC overlay not found: "${progName}"`);
-          cpu.setFlag(CF, true);
-          cpu.setReg16(EAX, 2);
-          break;
-        }
-        // Load the overlay
-        const isMzOvl = ovlData[0] === 0x4D && ovlData[1] === 0x5A;
-        if (isMzOvl) {
-          const ovlDv = new DataView(ovlData.buffer, ovlData.byteOffset, ovlData.byteLength);
-          const hdrParas = ovlDv.getUint16(0x08, true);
-          const hdrSize = hdrParas * 16;
-          const ecp = ovlDv.getUint16(0x04, true);
-          const ecblp = ovlDv.getUint16(0x02, true);
-          let imgSize = ecp === 0 ? ovlData.length - hdrSize : (ecp - 1) * 512 + (ecblp || 512) - hdrSize;
-          imgSize = Math.min(imgSize, ovlData.length - hdrSize);
-          // Copy image to loadSeg
-          const loadLin = loadSeg * 16;
-          for (let i = 0; i < imgSize; i++) cpu.mem.writeU8(loadLin + i, ovlData[hdrSize + i]);
-          // Apply relocations
-          const relocCount = ovlDv.getUint16(0x06, true);
-          const relocTableOff = ovlDv.getUint16(0x18, true);
-          for (let i = 0; i < relocCount; i++) {
-            const rOff = relocTableOff + i * 4;
-            if (rOff + 4 > ovlData.length) break;
-            const off = ovlDv.getUint16(rOff, true);
-            const seg = ovlDv.getUint16(rOff + 2, true);
-            const addr = loadLin + seg * 16 + off;
-            const oldVal = cpu.mem.readU16(addr);
-            cpu.mem.writeU16(addr, (oldVal + relocFactor) & 0xFFFF);
-          }
-          console.log(`[INT 21h] EXEC overlay "${progName}" loaded at seg ${loadSeg.toString(16)} reloc=${relocFactor.toString(16)} imgSize=${imgSize} relocs=${relocCount}`);
-        } else {
-          // COM overlay: just copy raw data
-          const loadLin = loadSeg * 16;
-          for (let i = 0; i < ovlData.length; i++) cpu.mem.writeU8(loadLin + i, ovlData[i]);
-          console.log(`[INT 21h] EXEC overlay "${progName}" (COM) loaded at seg ${loadSeg.toString(16)} size=${ovlData.length}`);
-        }
-        cpu.setFlag(CF, false);
-        break;
-      }
-
-      if (al !== 0) {
-        console.warn(`[INT 21h] EXEC AL=${al} not supported: "${progName}" params="${cmdTail}"`);
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 1); // ERROR_INVALID_FUNCTION
-        break;
-      }
-
-      // Resolve path and find file data (same logic as dosOpenFile)
-      const execResolved = dosResolvePath(emu, progName);
-      const fileInfo = emu.fs.findFile(execResolved, emu.additionalFiles);
-      let execData: Uint8Array | null = null;
-      if (fileInfo) {
-        execData = getSyncFileData(emu.fs, fileInfo, emu, execResolved);
-      }
-      // baseName fallback in additionalFiles (same as openFileByPath)
-      if (!execData) {
-        const baseName2 = execResolved.replace(/^.*[\\\/]/, '').toUpperCase();
-        for (const [key, buf] of emu.additionalFiles) {
-          if (key.toUpperCase() === baseName2 || key.toUpperCase().endsWith('\\' + baseName2) || key.toUpperCase().endsWith('/' + baseName2)) {
-            execData = new Uint8Array(buf);
-            break;
-          }
-        }
-      }
-      // Async fallback: fetch from IndexedDB/virtual FS, then replay the INT 21h
-      if (!execData && fileInfo) {
-        emu.fs.fetchFileData(fileInfo, emu.additionalFiles, execResolved).then(() => {
-          if (emu._dosFileOpenPending) {
-            emu._dosFileOpenPending = false;
-            emu.waitingForMessage = false;
-            if (emu.running && !emu.halted) setTimeout(emu.tick, 0);
-          }
-        });
-        cpu.eip -= 2; // rewind to INT 21h
-        emu._dosFileOpenPending = true;
-        emu.waitingForMessage = true;
-        break;
-      }
-      if (!execData) {
-        console.warn(`[INT 21h] EXEC file not found: "${progName}" resolved="${execResolved}"`);
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 2); // ERROR_FILE_NOT_FOUND
-        break;
-      }
-
-      // Determine if COM or MZ
-      const isCom = execResolved.endsWith('.COM') ||
-        (execData.length < 0x10000 && !(execData[0] === 0x4D && execData[1] === 0x5A));
-      const isMz = !isCom && execData[0] === 0x4D && execData[1] === 0x5A;
-
-      if (!isCom && !isMz) {
-        console.warn(`[INT 21h] EXEC unknown format: "${progName}"`);
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 11); // ERROR_BAD_FORMAT
-        break;
-      }
-
-      // Find free memory block from MCB chain
-      const firstMcb = emu._dosMcbFirstSeg || 0x0060;
-      let childSeg = 0;
-      let availParas = 0;
-      {
-        let mcbSeg = firstMcb;
-        for (let iter = 0; iter < 1000; iter++) {
-          const mcbLin = mcbSeg * 16;
-          const type = cpu.mem.readU8(mcbLin);
-          const owner = cpu.mem.readU16(mcbLin + 1);
-          const size = cpu.mem.readU16(mcbLin + 3);
-          if (owner === 0 && size > availParas) {
-            childSeg = mcbSeg + 1;
-            availParas = size;
-          }
-          if (type === 0x5A) break;
-          mcbSeg += size + 1;
-        }
-      }
-
-      // Calculate required paragraphs
-      let neededParas: number;
-      if (isCom) {
-        // PSP (0x10 paras) + max(image, 64KB segment)
-        neededParas = 0x10 + Math.ceil(execData.length / 16);
-      } else {
-        // MZ: parse header to get image size + minalloc
-        const mzDv = new DataView(execData.buffer, execData.byteOffset, execData.byteLength);
-        const e_cparhdr = mzDv.getUint16(0x08, true);
-        const e_minalloc = mzDv.getUint16(0x0A, true);
-        const e_cp = mzDv.getUint16(0x04, true);
-        const e_cblp = mzDv.getUint16(0x02, true);
-        const headerSize = e_cparhdr * 16;
-        let imgSize: number;
-        if (e_cp === 0) {
-          imgSize = execData.length - headerSize;
-        } else {
-          imgSize = (e_cp - 1) * 512 + (e_cblp || 512) - headerSize;
-        }
-        imgSize = Math.min(imgSize, execData.length - headerSize);
-        // DOS extenders (DOS/4GW, DOS/16M, etc.) put their LE/LX/NE header
-        // past the MZ image. The MZ stub then jumps to that header, so it
-        // must be loaded into memory. Detect a valid e_lfanew with a known
-        // new-format signature and extend imgSize to cover the whole file.
-        if (execData.length >= 0x40) {
-          const e_lfanew = mzDv.getUint32(0x3C, true);
-          if (e_lfanew >= headerSize && e_lfanew + 4 <= execData.length) {
-            const sig = (execData[e_lfanew] << 8) | execData[e_lfanew + 1];
-            // 'LE', 'LX', 'NE', 'PE' magic numbers
-            if (sig === 0x4C45 || sig === 0x4C58 || sig === 0x4E45 || sig === 0x5045) {
-              imgSize = execData.length - headerSize;
-            }
-          }
-        }
-        neededParas = 0x10 + Math.ceil(imgSize / 16) + e_minalloc;
-      }
-
-      if (availParas < neededParas || childSeg === 0) {
-        console.warn(`[INT 21h] EXEC insufficient memory: need ${neededParas} paras, have ${availParas}`);
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 8); // ERROR_NOT_ENOUGH_MEMORY
-        break;
-      }
-
-      // Save parent state
-      emu._dosExecStack.push({
-        regs: new Int32Array(cpu.reg),
-        cs: cpu.cs, ds: cpu.ds, es: cpu.es, ss: cpu.ss,
-        eip: cpu.eip, flags: cpu.getFlags(),
-        psp: emu._dosPSP, dta: emu._dosDTA,
-        currentDrive: emu.currentDrive, currentDirs: new Map(emu.currentDirs),
-      });
-
-      // Allocate MCB for child
-      const childMcbLin = (childSeg - 1) * 16;
-      cpu.mem.writeU16(childMcbLin + 1, childSeg); // owner = child PSP
-      if (availParas > neededParas + 1) {
-        // Split MCB
-        cpu.mem.writeU16(childMcbLin + 3, neededParas);
-        const oldType = cpu.mem.readU8(childMcbLin);
-        cpu.mem.writeU8(childMcbLin, 0x4D);
-        const freeSeg = childSeg + neededParas;
-        const freeLin = freeSeg * 16;
-        cpu.mem.writeU8(freeLin, oldType);
-        cpu.mem.writeU16(freeLin + 1, 0x0000);
-        cpu.mem.writeU16(freeLin + 3, availParas - neededParas - 1);
-      }
-
-      // Set up child PSP at childSeg
-      const childPspLin = childSeg * 16;
-      cpu.mem.writeU8(childPspLin + 0x00, 0xCD); // INT 20h
-      cpu.mem.writeU8(childPspLin + 0x01, 0x20);
-      cpu.mem.writeU16(childPspLin + 0x02, childSeg + neededParas); // top of memory
-      // Environment segment: use parent's if envSeg=0
-      const childEnvSeg = envSeg || cpu.mem.readU16((emu._dosPSP << 4) + 0x2C);
-      cpu.mem.writeU16(childPspLin + 0x2C, childEnvSeg);
-      // Copy command tail to PSP:80h
-      cpu.mem.writeU8(childPspLin + 0x80, cmdLen);
-      for (let i = 0; i < 127; i++) {
-        cpu.mem.writeU8(childPspLin + 0x81 + i, cpu.mem.readU8(cmdTailAddr + 1 + i));
-      }
-      cpu.mem.writeU8(childPspLin + 0x81 + cmdLen, 0x0D);
-      // Parent PSP
-      cpu.mem.writeU16(childPspLin + 0x16, emu._dosPSP);
-
-      // Load child program
-      const childProgSeg = childSeg + 0x10; // after PSP
-      const childProgLin = childProgSeg * 16;
-      let childCS: number, childIP: number, childSS: number, childSP: number;
-
-      if (isCom) {
-        // COM: load at PSP:0100h
-        for (let i = 0; i < execData.length; i++) {
-          cpu.mem.writeU8(childPspLin + 0x100 + i, execData[i]);
-        }
-        childCS = childSeg;
-        childIP = 0x0100;
-        childSS = childSeg;
-        childSP = 0xFFFE;
-      } else {
-        // MZ: parse and load
-        const mzDv = new DataView(execData.buffer, execData.byteOffset, execData.byteLength);
-        const e_cparhdr = mzDv.getUint16(0x08, true);
-        const e_cp = mzDv.getUint16(0x04, true);
-        const e_cblp = mzDv.getUint16(0x02, true);
-        const e_crlc = mzDv.getUint16(0x06, true);
-        const e_lfarlc = mzDv.getUint16(0x18, true);
-        const headerSize = e_cparhdr * 16;
-        let imgSize: number;
-        if (e_cp === 0) {
-          imgSize = execData.length - headerSize;
-        } else {
-          imgSize = (e_cp - 1) * 512 + (e_cblp || 512) - headerSize;
-        }
-        imgSize = Math.min(imgSize, execData.length - headerSize);
-        // Match the size-calculation path: extend imgSize to cover the full
-        // file when a LE/LX/NE/PE header sits past the MZ image so DOS
-        // extenders can find their new-format header in memory.
-        if (execData.length >= 0x40) {
-          const e_lfanew = mzDv.getUint32(0x3C, true);
-          if (e_lfanew >= headerSize && e_lfanew + 4 <= execData.length) {
-            const sig = (execData[e_lfanew] << 8) | execData[e_lfanew + 1];
-            if (sig === 0x4C45 || sig === 0x4C58 || sig === 0x4E45 || sig === 0x5045) {
-              imgSize = execData.length - headerSize;
-            }
-          }
-        }
-
-        // Copy image
-        for (let i = 0; i < imgSize; i++) {
-          cpu.mem.writeU8(childProgLin + i, execData[headerSize + i]);
-        }
-
-        // Apply relocations
-        for (let i = 0; i < e_crlc; i++) {
-          const rOff = e_lfarlc + i * 4;
-          if (rOff + 4 > execData.length) break;
-          const off = mzDv.getUint16(rOff, true);
-          const seg = mzDv.getUint16(rOff + 2, true);
-          const linearAddr = childProgLin + seg * 16 + off;
-          const oldVal = cpu.mem.readU16(linearAddr);
-          cpu.mem.writeU16(linearAddr, (oldVal + childProgSeg) & 0xFFFF);
-        }
-
-        childCS = (mzDv.getUint16(0x16, true) + childProgSeg) & 0xFFFF;
-        childIP = mzDv.getUint16(0x14, true);
-        childSS = (mzDv.getUint16(0x0E, true) + childProgSeg) & 0xFFFF;
-        childSP = mzDv.getUint16(0x10, true);
-      }
-
-      // Switch to child
-      emu._dosPSP = childSeg;
-      emu._dosDTA = childPspLin + 0x80; // default DTA at PSP:80h
-      cpu.cs = childCS;
-      cpu.ds = childSeg;
-      cpu.es = childSeg;
-      cpu.ss = childSS;
-      cpu.eip = cpu.segBase(childCS) + childIP;
-      cpu.reg[4] = childSP; // SP
-      cpu.setFlags(cpu.getFlags() | 0x0200); // IF=1
-
-      console.log(`[INT 21h] EXEC "${progName}" -> CS:IP=${childCS.toString(16)}:${childIP.toString(16)} SS:SP=${childSS.toString(16)}:${childSP.toString(16)} PSP=${childSeg.toString(16)} ${isCom ? 'COM' : 'MZ'} progSeg=${childProgSeg.toString(16)}`);
-      // Log INT 16h vector at EXEC time
-      const int16off = cpu.mem.readU16(0x16 * 4);
-      const int16seg = cpu.mem.readU16(0x16 * 4 + 2);
-      console.log(`[INT 21h] INT 16h vector at EXEC: ${int16seg.toString(16)}:${int16off.toString(16)}`);
-      cpu.setFlag(CF, false);
+    case 0x4B: // EXEC — Load and Execute Program
+      execProgram(cpu, emu);
       break;
-    }
 
     case 0x4D: // Get return code of sub-process → AX=return code
       cpu.setReg16(EAX, emu._dosExitCode);

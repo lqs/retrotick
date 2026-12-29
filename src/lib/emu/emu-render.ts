@@ -1,10 +1,10 @@
 import type { Emulator, ControlOverlay } from './emulator';
 import type { WindowInfo } from './win32/user32/index';
 import type { BrushInfo } from './win32/gdi32/types';
-import { renderButton, renderStatic, renderEdit } from './emu-render-controls';
-import { getNonClientMetrics } from './win32/user32/_helpers';
+import { getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
+import { secondaryWindows, isSecondaryWindow } from './win32/user32/top-level';
 import {
-  WM_CTLCOLORSTATIC, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
+  WM_ERASEBKGND, WM_CTLCOLORSTATIC, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
   ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED,
 } from './win32/types';
 
@@ -49,12 +49,28 @@ export function fillTextBitmap(
 
 /** Lightweight overlay-only update: sends control overlay data to Preact without triggering WM_PAINT */
 export function notifyControlOverlays(emu: Emulator): void {
+  notifyPopups(emu);
   const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
   if (!wnd?.childList || !emu.onControlsChanged) return;
   const allChildren: CollectedChild[] = [];
   collectChildren(emu, wnd, 0, 0, allChildren);
   const overlays = buildOverlays(emu, allChildren);
   emu.onControlsChanged(overlays);
+}
+
+/** Send the secondary windows and their controls to the UI */
+function notifyPopups(emu: Emulator): void {
+  if (!emu.onPopupsChanged) return;
+  emu.onPopupsChanged(secondaryWindows(emu).map(wnd => {
+    const { cw, ch } = getClientSize(wnd.style, !!wnd.hMenu, wnd.width, wnd.height, emu.isNE);
+    const children: CollectedChild[] = [];
+    collectChildren(emu, wnd, 0, 0, children);
+    return {
+      hwnd: wnd.hwnd, title: wnd.title, x: wnd.x, y: wnd.y,
+      clientW: cw, clientH: ch, style: wnd.style,
+      controls: buildOverlays(emu, children),
+    };
+  }));
 }
 
 const DOM_CLASSES = ['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'MSCTLS_TRACKBAR32', 'MSCTLS_PROGRESS32', 'MSCTLS_HOTKEY32', 'RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT', 'SYSTABCONTROL32', 'SYSLISTVIEW32', 'MSCTLS_STATUSBAR32', 'MSCTLS_STATUSBAR', 'SYSTREEVIEW32'];
@@ -199,8 +215,12 @@ function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offset
 
 export function renderChildControls(emu: Emulator, hwnd: number): void {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
-  if (!wnd?.childList || hwnd !== emu.mainWindow) return;
-  const ctx = emu.canvasCtx;
+  if (!wnd) return;
+  const popup = isSecondaryWindow(emu, hwnd, wnd);
+  if (popup) notifyPopups(emu);
+  if (!wnd.childList || (hwnd !== emu.mainWindow && !popup)) return;
+  // A popup without a surface yet is repainted once the UI has created one
+  const ctx = popup ? wnd.domCanvas?.getContext('2d') : emu.canvasCtx;
   if (!ctx) return;
 
   const allChildren: CollectedChild[] = [];
@@ -212,7 +232,7 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
   // Notify overlays synchronously BEFORE custom draw so Preact renders
   // CompanionCanvas elements and sets wnd.domCanvas via ref callbacks.
   // This ensures sendDrawItem can draw directly to the companion canvas.
-  if (emu.onControlsChanged) {
+  if (emu.onControlsChanged && !popup) {
     const overlays = buildOverlays(emu, allChildren);
     if (overlays.length > 0) {
       emu.onControlsChanged(overlays);
@@ -220,21 +240,16 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
   }
 
   for (const { hwnd: childHwnd, info: child } of allChildren) {
-    const controlId = child.controlId ?? 0;
     const className = child.classInfo.className.toUpperCase();
-    const bsType = child.style & 0xF;
+    const baseClass = (child.classInfo.baseClassName ?? className).toUpperCase();
     // Only canvas-render BS_OWNERDRAW buttons; all others rendered as DOM
-    if (className === 'BUTTON' && bsType === 0xB) {
+    if (isOwnerDrawButton(child)) {
       if (child.domCanvas) {
-        // Companion canvas: clear to transparent; the DOM Button component provides the base visual
         const cctx = child.domCanvas.getContext('2d');
         if (cctx) cctx.clearRect(0, 0, child.width, child.height);
-      } else {
-        renderControl(emu, ctx, child);
       }
-      if (wnd.wndProc) {
-        sendDrawItem(emu, hwnd, wnd, child, childHwnd, controlId);
-      }
+      drawOwnerButton(emu, child);
+      continue;
     }
     // Custom-class child controls with their own wndProc: send WM_PAINT
     if (child.wndProc && !['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT'].includes(className)) {
@@ -243,17 +258,38 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
       // releaseChildDC uses dc.saveLevel to pop x86 SaveDC saves, but some
       // saves may slip through (e.g. StretchBlt internal save/restore on the
       // shared canvas). Popping stale saves prevents clip accumulation.
-      if (emu.canvasCtx) {
+      if (emu.canvasCtx && !popup) {
         for (let i = 0; i < 20; i++) emu.canvasCtx.restore();
       }
       if (emu.isNE) {
         emu.callWndProc16(child.wndProc, childHwnd, 0x000F, 0, 0); // WM_PAINT (Win16 PASCAL)
       } else {
+        // The parent's painting covered the child, so its background is stale too
+        if (!DOM_CLASSES.includes(baseClass)) {
+          const hdc = emu.getWindowDC(childHwnd);
+          emu.callWndProc(child.wndProc, childHwnd, WM_ERASEBKGND, hdc, 0);
+          emu.releaseChildDC(hdc);
+        }
+        child.needsErase = false;
         emu.callWndProc(child.wndProc, childHwnd, 0x000F, 0, 0); // WM_PAINT (Win32 stdcall)
       }
       child.needsPaint = false;
     }
   }
+}
+
+const BS_TYPEMASK = 0x0F, BS_OWNERDRAW = 0x0B;
+
+export function isOwnerDrawButton(wnd: WindowInfo): boolean {
+  // A superclassed control (e.g. a framework's own button class) still behaves as its base
+  const { baseClassName, className } = wnd.classInfo;
+  return (baseClassName ?? className).toUpperCase() === 'BUTTON' && (wnd.style & BS_TYPEMASK) === BS_OWNERDRAW;
+}
+
+/** Have the parent of an owner-drawn button paint it */
+export function drawOwnerButton(emu: Emulator, button: WindowInfo): void {
+  const parent = emu.handles.get<WindowInfo>(button.parent);
+  if (parent?.wndProc) sendDrawItem(emu, parent.hwnd, parent, button, button.hwnd, button.controlId ?? 0);
 }
 
 function sendDrawItem(emu: Emulator, parentHwnd: number, parentWnd: WindowInfo, child: WindowInfo, childHwnd: number, controlId: number): void {
@@ -326,20 +362,5 @@ function sendDrawItem(emu: Emulator, parentHwnd: number, parentWnd: WindowInfo, 
   // Restore DC transform
   if (dc && !useDomCanvas) {
     dc.ctx.restore();
-  }
-}
-
-function renderControl(emu: Emulator, ctx: CanvasRenderingContext2D, child: WindowInfo): void {
-  const className = child.classInfo.className.toUpperCase();
-  switch (className) {
-    case 'BUTTON':
-      renderButton(ctx, child);
-      break;
-    case 'STATIC':
-      renderStatic(ctx, child, emu);
-      break;
-    case 'EDIT':
-      renderEdit(ctx, child);
-      break;
   }
 }

@@ -1,29 +1,15 @@
-import type { CPU } from '../x86/cpu';
+import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 
 const EAX = 0, ECX = 1, EDX = 2, EBX = 3, ESI = 6;
 
-// A20 gate off: truncate to 20-bit addresses (8086-compatible 1MB wrap).
-// Ideally only bit 20 should be masked (0xFFEFFFFF), but the emulator doesn't
-// handle port 0x92 (fast A20), so some DOS extenders run with A20 "off".
-// Using 0xFFFFF keeps backwards compatibility until port 0x92 is implemented.
+// The A20 state is only reported: v86 always decodes address line 20.
 const A20_OFF_MASK = 0xFFFFF;
 
 // XMS entry point stub location: F000:0800
 export const XMS_STUB_SEG = 0xF000;
 export const XMS_STUB_OFF = 0x0800;
-// INT number used by the XMS stub to trap into our handler
-export const XMS_INT = 0xFE;
-
-/** Called from emu-load.ts to write the XMS far-call stub into BIOS ROM area. */
-export function setupXmsStub(mem: { writeU8(addr: number, val: number): void }): void {
-  const base = XMS_STUB_SEG * 16 + XMS_STUB_OFF;
-  mem.writeU8(base + 0, 0xCD); // INT 0xFE
-  mem.writeU8(base + 1, XMS_INT);
-  mem.writeU8(base + 2, 0xCB); // RETF
-}
-
-/** Handle INT 0xFE — XMS driver dispatch. Called via far-call to F000:0800. */
+/** XMS driver dispatch, reached by a far call to F000:0800 */
 export function handleXms(cpu: CPU, emu: Emulator): boolean {
   const ah = (cpu.reg[EAX] >>> 8) & 0xFF;
 
@@ -47,20 +33,20 @@ export function handleXms(cpu: CPU, emu: Emulator): boolean {
 
     case 0x03: // Global Enable A20
     case 0x05: // Local Enable A20
-      emu.memory.a20Mask = 0xFFFFFFFF;
+      emu._a20Enabled = true;
       cpu.setReg16(EAX, 1);
       cpu.setReg8(EBX, 0x00);
       return true;
     case 0x04: // Global Disable A20
     case 0x06: { // Local Disable A20
-      emu.memory.a20Mask = A20_OFF_MASK;
+      emu._a20Enabled = false;
       cpu.setReg16(EAX, 1);
       cpu.setReg8(EBX, 0x00);
       return true;
     }
 
     case 0x07: { // Query A20 state
-      cpu.setReg16(EAX, emu.memory.a20Mask === 0xFFFFFFFF ? 1 : 0);
+      cpu.setReg16(EAX, emu._a20Enabled ? 1 : 0);
       cpu.setReg8(EBX, 0x00);
       return true;
     }

@@ -2,33 +2,8 @@ import type { Emulator, Win16Module } from '../../emulator';
 import type { KernelState } from './index';
 
 export function registerKernelMisc(kernel: Win16Module, emu: Emulator, _state: KernelState): void {
-  // ---- Equates ----
-  // --- Ordinal 113: __AHSHIFT = 3 ---
-  kernel.register('__AHSHIFT', 0, () => 3, 113);
-  // --- Ordinal 114: __AHINCR = 8 ---
-  kernel.register('__AHINCR', 0, () => 8, 114);
-  // --- Ordinal 173: __ROMBIOS = 0 ---
-  kernel.register('__ROMBIOS', 0, () => 0, 173);
-  // --- Ordinal 174: __A000H = 0 ---
-  kernel.register('__A000H', 0, () => 0, 174);
-  // --- Ordinal 178: __WINFLAGS = 0x413 ---
-  kernel.register('__WINFLAGS', 0, () => 0x0413, 178);
-  // --- Ordinal 179: __D000H = 0 ---
-  kernel.register('__D000H', 0, () => 0, 179);
-  // --- Ordinal 181: __B000H = 0 ---
-  kernel.register('__B000H', 0, () => 0, 181);
-  // --- Ordinal 182: __B800H = 0 ---
-  kernel.register('__B800H', 0, () => 0, 182);
-  // --- Ordinal 183: __0000H = 0 ---
-  kernel.register('__0000H', 0, () => 0, 183);
-  // --- Ordinal 190: __E000H = 0 ---
-  kernel.register('__E000H', 0, () => 0, 190);
-  // --- Ordinal 193: __0040H = 0 ---
-  kernel.register('__0040H', 0, () => 0, 193);
-  // --- Ordinal 194: __F000H = 0 ---
-  kernel.register('__F000H', 0, () => 0, 194);
-  // --- Ordinal 195: __C000H = 0 ---
-  kernel.register('__C000H', 0, () => 0, 195);
+  // __AHSHIFT, __AHINCR, __WINFLAGS and the hardware selectors are constants that
+  // the NE loader patches in directly (see KERNEL_CONSTANTS).
 
   // ---- Debug/output ----
   // --- Ordinal 115: OutputDebugString(lpString) — 4 bytes (str) ---
@@ -106,10 +81,10 @@ export function registerKernelMisc(kernel: Win16Module, emu: Emulator, _state: K
   kernel.register('UndefDynLink', 0, () => 0, 120);
   // --- Ordinal 126: MemoryFreed — 0 bytes ---
   kernel.register('MemoryFreed', 0, () => 0, 126);
-  // --- Ordinal 130: FileCDR — 6 bytes ---
-  kernel.register('FileCDR', 6, () => 0, 130);
-  // --- Ordinal 141: InitTask1(str ptr) — 8 bytes ---
-  kernel.register('InitTask1', 8, () => 0, 141);
+  // --- Ordinal 130: FileCDR(lpProc) — 4 bytes ---
+  kernel.register('FileCDR', 4, () => 0, 130);
+  // --- Ordinal 141: InitTask1(lpCallback) — 4 bytes ---
+  kernel.register('InitTask1', 4, () => 0, 141);
   // --- Ordinal 142: GetProfileSectionNames(lpBuffer:ptr, nSize:word) — 6 bytes ---
   kernel.register('GetProfileSectionNames', 6, () => {
     const [lpBufRaw, nSize] = emu.readPascalArgs16([4, 2]);
@@ -156,10 +131,15 @@ export function registerKernelMisc(kernel: Win16Module, emu: Emulator, _state: K
   // --- Ordinal 160: EMSCopy — 0 bytes ---
   kernel.register('EMSCopy', 0, () => 0, 160);
 
-  // --- Ordinal 158: IsWinOldApTask(hTask) — 2 bytes ---
-  kernel.register('IsWinOldApTask', 2, () => 0, 158);
-  // --- Ordinal 328: _DebugOutput(sel) — 2 bytes ---
-  kernel.register('_DebugOutput', 2, () => 0, 328);
+  // --- Ordinal 328: _DebugOutput(flags, lpFmt, ...) — cdecl varargs, caller cleans up ---
+  kernel.register('_DebugOutput', 0, () => 0, 328);
+
+  // --- Ordinals 204, 324, 325, 355, 356: debugging aids ---
+  kernel.register('SwapRecording', 2, () => 0, 204);
+  kernel.register('LogError', 6, () => 0, 324);
+  kernel.register('LogParamError', 10, () => 0, 325);
+  kernel.register('GetWinDebugInfo', 6, () => 0, 355);
+  kernel.register('SetWinDebugInfo', 4, () => 0, 356);
 
   // ---- WinNT/WOW extensions ----
   // --- Ordinal 262: WOWWaitForMsgAndEvent(word) — 2 bytes ---

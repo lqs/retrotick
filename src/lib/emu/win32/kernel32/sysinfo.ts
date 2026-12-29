@@ -3,7 +3,6 @@ import type { Emulator } from '../../emulator';
 export function registerSysinfo(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
-  let lastError = 0;
 
   kernel32.register('GetVersionExA', 1, () => {
     const ptr = emu.readArg(0);
@@ -31,6 +30,12 @@ export function registerSysinfo(emu: Emulator): void {
     const v = emu.windowsVersion;
     return (v.build << 16) | (v.minor << 8) | v.major;
   });
+
+  // VerifyVersionInfoW/A: report that the system meets the requested condition
+  // (we present as Windows 5.x; apps check ">= minimum"). Returning 0 (the
+  // no-handler default) makes version-gated apps like taskmgr take dead paths.
+  kernel32.register('VerifyVersionInfoW', 4, () => 1);
+  kernel32.register('VerifyVersionInfoA', 4, () => 1);
 
   kernel32.register('GetSystemInfo', 1, () => {
     const ptr = emu.readArg(0);
@@ -119,15 +124,15 @@ export function registerSysinfo(emu: Emulator): void {
 
   kernel32.register('IsBadCodePtr', 1, () => 0); // pointer is valid
 
-  kernel32.register('GetComputerNameA', 2, () => {
-    const bufPtr = emu.readArg(0);
-    const sizePtr = emu.readArg(1);
-    const name = 'EMULATOR';
-    for (let i = 0; i < name.length; i++) emu.memory.writeU8(bufPtr + i, name.charCodeAt(i));
-    emu.memory.writeU8(bufPtr + name.length, 0);
-    if (sizePtr) emu.memory.writeU32(sizePtr, name.length);
+  const COMPUTER_NAME = 'EMULATOR';
+  const getComputerName = (wide: boolean) => () => {
+    const buffer = emu.readArg(0), size = emu.readArg(1);
+    if (wide) emu.memory.writeUTF16String(buffer, COMPUTER_NAME); else emu.memory.writeCString(buffer, COMPUTER_NAME);
+    if (size) emu.memory.writeU32(size, COMPUTER_NAME.length);
     return 1;
-  });
+  };
+  kernel32.register('GetComputerNameA', 2, getComputerName(false));
+  kernel32.register('GetComputerNameW', 2, getComputerName(true));
 
   kernel32.register('EncodePointer', 1, () => emu.readArg(0));
   kernel32.register('DecodePointer', 1, () => emu.readArg(0));
@@ -140,13 +145,16 @@ export function registerSysinfo(emu: Emulator): void {
     const MBI_SIZE = 28;
     if (lpBuffer && dwLength >= MBI_SIZE) {
       const pageBase = lpAddress & ~0xFFF;
-      emu.memory.writeU32(lpBuffer + 0, pageBase);   // BaseAddress
-      emu.memory.writeU32(lpBuffer + 4, pageBase);   // AllocationBase
-      emu.memory.writeU32(lpBuffer + 8, 0x04);       // AllocationProtect = PAGE_READWRITE
-      emu.memory.writeU32(lpBuffer + 12, 0x1000);    // RegionSize = 4KB
-      emu.memory.writeU32(lpBuffer + 16, 0x1000);    // State = MEM_COMMIT
-      emu.memory.writeU32(lpBuffer + 20, 0x04);      // Protect = PAGE_READWRITE
-      emu.memory.writeU32(lpBuffer + 24, 0x20000);   // Type = MEM_PRIVATE
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const k = (emu._v86Runtime as any);
+      const q = (k && k.kQuery) ? k.kQuery(pageBase) : { state: 0x1000, protect: 0x04 };
+      emu.memory.writeU32(lpBuffer + 0, pageBase);          // BaseAddress
+      emu.memory.writeU32(lpBuffer + 4, pageBase);          // AllocationBase
+      emu.memory.writeU32(lpBuffer + 8, q.protect || 0x04); // AllocationProtect
+      emu.memory.writeU32(lpBuffer + 12, 0x1000);           // RegionSize = 4KB
+      emu.memory.writeU32(lpBuffer + 16, q.state);          // State
+      emu.memory.writeU32(lpBuffer + 20, q.protect || 0x04);// Protect
+      emu.memory.writeU32(lpBuffer + 24, 0x20000);          // Type = MEM_PRIVATE
     }
     return MBI_SIZE;
   });
@@ -158,13 +166,16 @@ export function registerSysinfo(emu: Emulator): void {
     const MBI_SIZE = 28; // MEMORY_BASIC_INFORMATION
     if (lpBuffer && dwLength >= MBI_SIZE) {
       const pageBase = lpAddress & ~0xFFF;
-      emu.memory.writeU32(lpBuffer + 0, pageBase);   // BaseAddress
-      emu.memory.writeU32(lpBuffer + 4, pageBase);   // AllocationBase
-      emu.memory.writeU32(lpBuffer + 8, 0x04);       // AllocationProtect = PAGE_READWRITE
-      emu.memory.writeU32(lpBuffer + 12, 0x1000);    // RegionSize = 4KB
-      emu.memory.writeU32(lpBuffer + 16, 0x1000);    // State = MEM_COMMIT
-      emu.memory.writeU32(lpBuffer + 20, 0x04);      // Protect = PAGE_READWRITE
-      emu.memory.writeU32(lpBuffer + 24, 0x20000);   // Type = MEM_PRIVATE
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const k = (emu._v86Runtime as any);
+      const q = (k && k.kQuery) ? k.kQuery(pageBase) : { state: 0x1000, protect: 0x04 };
+      emu.memory.writeU32(lpBuffer + 0, pageBase);          // BaseAddress
+      emu.memory.writeU32(lpBuffer + 4, pageBase);          // AllocationBase
+      emu.memory.writeU32(lpBuffer + 8, q.protect || 0x04); // AllocationProtect
+      emu.memory.writeU32(lpBuffer + 12, 0x1000);           // RegionSize = 4KB
+      emu.memory.writeU32(lpBuffer + 16, q.state);          // State
+      emu.memory.writeU32(lpBuffer + 20, q.protect || 0x04);// Protect
+      emu.memory.writeU32(lpBuffer + 24, 0x20000);          // Type = MEM_PRIVATE
     }
     return MBI_SIZE;
   });
@@ -190,7 +201,6 @@ export function registerSysinfo(emu: Emulator): void {
     }
     return 0;
   });
-  kernel32.register('ReadProcessMemory', 5, () => 0); // fail
   kernel32.register('CmdBatNotification', 1, () => 1);
   kernel32.register('GetVDMCurrentDirectories', 2, () => 0);
 
@@ -210,9 +220,9 @@ export function registerSysinfo(emu: Emulator): void {
     const hProcess = emu.readArg(0);
     const lpExitCode = emu.readArg(1);
     const STILL_ACTIVE = 259;
-    const proc = emu.handles.get<{ childEmu?: unknown; childExited?: boolean; childExitCode?: number }>(hProcess);
+    const proc = emu.handles.get<{ childExited?: boolean; childExitCode?: number }>(hProcess);
     if (lpExitCode) {
-      if (proc && proc.childEmu !== undefined) {
+      if (proc && proc.childExited !== undefined) {
         emu.memory.writeU32(lpExitCode, proc.childExited ? (proc.childExitCode ?? 0) : STILL_ACTIVE);
       } else {
         emu.memory.writeU32(lpExitCode, 0);
@@ -222,11 +232,11 @@ export function registerSysinfo(emu: Emulator): void {
   });
 
   kernel32.register('GetLastError', 0, () => {
-    return lastError;
+    return emu.lastError;
   });
 
   kernel32.register('SetLastError', 1, () => {
-    lastError = emu.readArg(0);
+    emu.lastError = emu.readArg(0);
     return 0;
   });
 }

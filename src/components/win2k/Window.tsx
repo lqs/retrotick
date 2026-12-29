@@ -153,6 +153,10 @@ interface WindowProps {
   onSystemMove?: () => void;
   /** System-menu Size command (mouse-driven resize mode). Grayed if absent. */
   onSystemSize?: () => void;
+  /** Skinned/shaped window (SetWindowRgn): suppress the standard caption and
+   *  frame so the app's own painted titlebar shows. A thin top strip stays
+   *  draggable so the window can still be moved. */
+  borderless?: boolean;
   children?: ComponentChildren;
 }
 
@@ -164,10 +168,10 @@ export function Window({
   hasHelp, draggable, initialPos, blocked, onBlockedClick, flashTrigger, clientBg, lang,
   onZoomToggle, zoomActive, fullscreenActive, onFullscreenToggle,
   onSmoothToggle, smoothActive,
-  onSystemMove, onSystemSize, children,
+  onSystemMove, onSystemSize, borderless, children,
 }: WindowProps) {
-  const hasCaption = (wStyle & WS_CAPTION) === WS_CAPTION;
-  const hasThickFrame = !!(wStyle & WS_THICKFRAME);
+  const hasCaption = !borderless && (wStyle & WS_CAPTION) === WS_CAPTION;
+  const hasThickFrame = !borderless && !!(wStyle & WS_THICKFRAME);
 
   // --- Flash animation ---
   const [flashUnfocused, setFlashUnfocused] = useState(false);
@@ -325,6 +329,15 @@ export function Window({
           onPointerDown={(e) => { e.preventDefault(); onBlockedClick?.(); }}
         />
       )}
+      {/* Borderless (skinned) window: a thin drag strip over the painted titlebar,
+          leaving the top-right corner free for the app's own min/close buttons. */}
+      {borderless && !minimized && handleDragTitleMouseDown && (
+        <div
+          onPointerDown={handleDragTitleMouseDown}
+          onDblClick={onTitleBarDblClick}
+          style={{ position: 'absolute', top: 0, left: 0, right: '52px', height: '14px', zIndex: 40, cursor: 'var(--win2k-cursor)' }}
+        />
+      )}
       {/* Resize handles */}
       {hasThickFrame && !minimized && !maximized && onResizeStart && <>
         <div style={{ position: 'absolute', top: 0, left: '8px', right: '8px', height: '6px', cursor: 'n-resize', zIndex: 50 }} onPointerDown={(e) => onResizeStart('n', e)} />
@@ -339,7 +352,7 @@ export function Window({
       {/* Frame border */}
       <div style={{
         background: '#D4D0C8', ...(clientW != null ? { width: `${clientW}px` } : {}), boxSizing: 'content-box',
-        ...(maximized ? {} :
+        ...(maximized || borderless ? {} :
           (wStyle & WS_THICKFRAME) ? {
             padding: '4px',
             boxShadow: 'inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px grey, inset 2px 2px #fff',
@@ -374,7 +387,7 @@ export function Window({
             >
               {iconUrl ? (
                 <img src={iconUrl} style={{
-                  display: 'block', width: '16px', height: '16px',
+                  display: 'block', width: '16px', height: '16px', objectFit: 'contain',
                   imageRendering: 'pixelated', pointerEvents: 'none',
                 }} />
               ) : (

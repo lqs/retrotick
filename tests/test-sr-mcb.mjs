@@ -9,7 +9,7 @@ globalThis.document = { createElement: () => mockCanvas, title: '' };
 globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h; } getContext() { return { ...mockCtx, canvas: this }; } };
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 globalThis.Image = class { set src(_) {} };
-globalThis.URL = { createObjectURL: () => '', revokeObjectURL: noop };
+Object.assign(URL, { createObjectURL: () => '', revokeObjectURL: noop });
 globalThis.Blob = class { constructor() {} };
 const b = readFileSync('C:/Users/Olivier/Documents/0_Perso/dosbox_d/2nd_real/SECOND.EXE');
 const ab = new ArrayBuffer(b.byteLength); new Uint8Array(ab).set(b);

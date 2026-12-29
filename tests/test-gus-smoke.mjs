@@ -6,7 +6,7 @@ globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect: n
 globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h; } getContext() { return { fillRect: noop, clearRect: noop, getImageData: () => ({ data: new Uint8ClampedArray(4) }), createImageData: (w,h)=>({ data: new Uint8ClampedArray(w*h*4), width: w, height: h }), putImageData: noop, drawImage: noop, save: noop, restore: noop }; } };
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 globalThis.Image = class { set src(_) {} };
-globalThis.URL = { createObjectURL: () => '', revokeObjectURL: noop };
+Object.assign(URL, { createObjectURL: () => '', revokeObjectURL: noop });
 globalThis.Blob = class { constructor() {} };
 
 const emu = new Emulator();

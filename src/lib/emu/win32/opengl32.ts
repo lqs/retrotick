@@ -1,6 +1,5 @@
 import type { Emulator } from '../emulator';
 import { GL1Context } from './gl-context';
-import { emuCompleteThunk } from '../emu-exec';
 
 // Helper: read a float from stack arg (passed as 32-bit IEEE 754)
 function readFloat(emu: Emulator, argIdx: number): number {
@@ -807,6 +806,14 @@ export function registerOpengl32(emu: Emulator): void {
       emu.glSyncYieldedThisFrame = false;
       emu.glSyncAwaitingSwap = false;
     }
+    // v86 backend: blit synchronously, don't rAF-defer (would mis-resume an
+    // unrelated parked thunk). v86's scheduler handles frame pacing.
+    if (emu._v86Runtime) {
+      getGL(emu)?.finish();
+      blitGL();
+      return 0;
+    }
+
     // If this frame already yielded (e.g. at SwapBuffers), don't block again.
     if (emu.glSyncYieldedThisFrame) {
       getGL(emu)?.finish();
@@ -814,16 +821,13 @@ export function registerOpengl32(emu: Emulator): void {
       return 0;
     }
 
-    const stackBytes = emu._currentThunkStackBytes;
+    const complete = emu.suspendCall();
     emu.glSyncYieldedThisFrame = true;
     emu.glSyncAwaitingSwap = true;
-    emu.waitingForMessage = true;
     requestAnimationFrame(() => {
       getGL(emu)?.finish();
       blitGL();
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, 0, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
+      complete(() => 0);
     });
     return undefined;
   });

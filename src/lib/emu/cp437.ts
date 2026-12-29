@@ -56,3 +56,11 @@ export function cp437ToString(bytes: Uint8Array | number[], start = 0, length?: 
   }
   return s;
 }
+
+const CHAR_TO_BYTE = new Map(CP437_TABLE.map((char, byte) => [char, byte]));
+
+/** CP437 byte of a typed character; undefined when the code page lacks it */
+export function charToCp437(char: string): number | undefined {
+  const code = char.charCodeAt(0);
+  return code < 0x80 ? code : CHAR_TO_BYTE.get(char);
+}

@@ -14,15 +14,19 @@ export function registerEnv(emu: Emulator): void {
     return ptr;
   }
 
-  // Pre-allocate command line (A and W versions)
-  // Windows GetCommandLine returns full command line including program name
-  const cmdArgs = emu.commandLine || '';
-  const exeName = emu.exeName;
-  const cmdStr = cmdArgs ? `${exeName} ${cmdArgs}` : exeName;
-  const cmdLineAddrA = allocStaticData(cmdStr.length + 1);
-  emu.memory.writeCString(cmdLineAddrA, cmdStr);
-  const cmdLineAddrW = allocStaticData((cmdStr.length + 1) * 2);
-  emu.memory.writeUTF16String(cmdLineAddrW, cmdStr);
+  // Command line (A and W). Built LAZILY on first GetCommandLine call, not at
+  // registration: under the ring3 kernel the process's address space isn't active
+  // when DLLs are registered, so an eager write would land in the wrong AS (the
+  // guest would then read an empty string and, for a screensaver, miss its "/s"
+  // run flag and fall into config mode). By first call the guest is running with
+  // its own AS active and emu.exeName/commandLine are set.
+  // Windows GetCommandLine returns the full command line including the program name.
+  let cmdLineAddrA = 0, cmdLineAddrW = 0;
+  const cmdLineStr = (): string => {
+    const cmdArgs = emu.commandLine || '';
+    const exeName = emu.exeName || '';
+    return cmdArgs ? `${exeName} ${cmdArgs}` : exeName;
+  };
 
   // Build an ANSI environment block from emu.envVars: KEY=VALUE\0...\0\0
   const buildEnvBlockA = (): number => {
@@ -58,14 +62,27 @@ export function registerEnv(emu: Emulator): void {
   kernel32.register('FreeEnvironmentStringsA', 1, () => 1);
   kernel32.register('GetEnvironmentStrings', 0, () => buildEnvBlockA());
 
-  kernel32.register('GetCommandLineA', 0, () => cmdLineAddrA);
-  kernel32.register('GetCommandLineW', 0, () => cmdLineAddrW);
+  kernel32.register('GetCommandLineA', 0, () => {
+    if (!cmdLineAddrA) { const s = cmdLineStr(); cmdLineAddrA = allocStaticData(s.length + 1); emu.memory.writeCString(cmdLineAddrA, s); }
+    return cmdLineAddrA;
+  });
+  kernel32.register('GetCommandLineW', 0, () => {
+    if (!cmdLineAddrW) { const s = cmdLineStr(); cmdLineAddrW = allocStaticData((s.length + 1) * 2); emu.memory.writeUTF16String(cmdLineAddrW, s); }
+    return cmdLineAddrW;
+  });
 
+  // STARTUPINFO wShowWindow (offset 48). SW_SHOWNORMAL is the sane default for a
+  // normally-launched app: leaving it 0 (== SW_HIDE) makes apps that pass it
+  // straight to ShowWindow (e.g. some CRTs derive nCmdShow from it) start
+  // hidden. Apps that correctly gate on STARTF_USESHOWWINDOW ignore it and use
+  // SW_SHOWDEFAULT either way, so this only fixes the hidden-window case.
+  const SW_SHOWNORMAL = 1;
   kernel32.register('GetStartupInfoA', 1, () => {
     const ptr = emu.readArg(0);
     // STARTUPINFOA is 68 bytes; fill with zeros
     for (let i = 0; i < 68; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, 68); // cb = sizeof(STARTUPINFOA)
+    emu.memory.writeU16(ptr + 48, SW_SHOWNORMAL); // wShowWindow
     return 0; // void
   });
 
@@ -157,6 +174,7 @@ export function registerEnv(emu: Emulator): void {
     const ptr = emu.readArg(0);
     for (let i = 0; i < 68; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, 68);
+    emu.memory.writeU16(ptr + 48, SW_SHOWNORMAL); // wShowWindow
     return 0;
   });
 }

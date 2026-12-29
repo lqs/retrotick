@@ -26,6 +26,12 @@ export const WM_NOTIFY = 0x004E;
 export const WM_NCCREATE = 0x0081;
 export const WM_NCDESTROY = 0x0082;
 export const WM_NCCALCSIZE = 0x0083;
+export const WM_VKEYTOITEM = 0x002E;
+export const WM_CHARTOITEM = 0x002F;
+export const WM_QUERYDRAGICON = 0x0037;
+export const WM_COMPAREITEM = 0x0039;
+export const WM_INITDIALOG = 0x0110;
+export const WM_CTLCOLORMSGBOX = 0x0132;
 export const WM_NCHITTEST = 0x0084;
 export const WM_NCPAINT = 0x0085;
 export const WM_NCACTIVATE = 0x0086;
@@ -34,6 +40,7 @@ export const WM_KEYDOWN = 0x0100;
 export const WM_KEYUP = 0x0101;
 export const WM_CHAR = 0x0102;
 export const WM_SYSKEYDOWN = 0x0104;
+export const WM_SYSCHAR = 0x0106;
 export const WM_SYSKEYUP = 0x0105;
 export const WM_COMMAND = 0x0111;
 export const WM_SYSCOMMAND = 0x0112;
@@ -59,6 +66,12 @@ export const WM_RBUTTONUP = 0x0205;
 export const WM_RBUTTONDBLCLK = 0x0206;
 export const WM_MBUTTONDOWN = 0x0207;
 export const WM_MBUTTONUP = 0x0208;
+export const WM_MBUTTONDBLCLK = 0x0209;
+// Non-client mouse button messages (title bar / borders)
+export const WM_NCLBUTTONDOWN = 0x00A1;
+export const WM_NCLBUTTONDBLCLK = 0x00A3;
+export const WM_NCRBUTTONDOWN = 0x00A4;
+export const WM_NCMBUTTONDOWN = 0x00A7;
 export const WM_USER = 0x0400;
 
 // Trackbar messages
@@ -121,6 +134,7 @@ export const PATCOPY = 0x00F00021;
 export const PATPAINT = 0x00FB0A09;
 export const PATINVERT = 0x005A0049;
 export const BLACKNESS = 0x00000042;
+export const DSTINVERT = 0x00550009;
 export const WHITENESS = 0x00FF0062;
 export const DSNA = 0x00220326;      // dst = dst AND NOT src ("DSna")
 export const PSDPXAX = 0x00B8074A;   // dst = pat XOR (dst AND (pat XOR src)) ("PSDPxax")
@@ -200,6 +214,8 @@ export const DEVICE_DEFAULT_FONT = 14;
 export const DEFAULT_PALETTE = 15;
 export const SYSTEM_FIXED_FONT = 16;
 export const DEFAULT_GUI_FONT = 17;
+export const DC_BRUSH = 18;
+export const DC_PEN = 19;
 
 // System metrics
 export const SM_CXSCREEN = 0;
@@ -245,6 +261,12 @@ export const DT_CENTER = 0x00000001;
 export const DT_RIGHT = 0x00000002;
 export const DT_VCENTER = 0x00000004;
 export const DT_BOTTOM = 0x00000008;
+export const DT_WORDBREAK = 0x00000010;
+export const DT_EXPANDTABS = 0x00000040;
+export const DT_CALCRECT = 0x00000400;
+export const DT_NOPREFIX = 0x00000800;
+export const DT_END_ELLIPSIS = 0x00008000;
+export const DT_WORD_ELLIPSIS = 0x00040000;
 export const DT_SINGLELINE = 0x00000020;
 export const DT_NOCLIP = 0x00000100;
 
@@ -284,8 +306,35 @@ export const IDNO = 7;
 // HTCLIENT for WM_NCHITTEST
 export const HTCLIENT = 1;
 
-// GDI object types (for GetObjectA)
+// GDI object types (GetObjectType, GetCurrentObject)
+export const OBJ_PEN = 1;
+export const OBJ_BRUSH = 2;
+export const OBJ_DC = 3;
+export const OBJ_PAL = 5;
+export const OBJ_FONT = 6;
 export const OBJ_BITMAP = 7;
+export const OBJ_REGION = 8;
+export const OBJ_MEMDC = 10;
+
+// Mapping modes
+export const MM_TEXT = 1;
+export const MM_LOMETRIC = 2;
+export const MM_HIMETRIC = 3;
+export const MM_LOENGLISH = 4;
+export const MM_HIENGLISH = 5;
+export const MM_TWIPS = 6;
+export const MM_ISOTROPIC = 7;
+export const MM_ANISOTROPIC = 8;
+
+// Physical size of the emulated screen, as GetDeviceCaps reports it
+export const HORZSIZE_MM = 320;
+export const VERTSIZE_MM = 240;
+
+// Region complexity, returned by the clipping functions
+export const ERROR_REGION = 0;
+export const SIMPLEREGION = 2;
+export const COMPLEXREGION = 3;
+export const RGN_COPY = 5;
 
 // CBT hook codes (WH_CBT)
 export const HCBT_CREATEWND = 3;
@@ -298,11 +347,25 @@ export const GWL_EXSTYLE = -20;
 export const GWLP_USERDATA = -21;
 export const GWLP_WNDPROC = -4;
 
+// File attributes
+export const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+export const INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
+
 // Registry
 export const ERROR_SUCCESS = 0;
 export const ERROR_FILE_NOT_FOUND = 2;
+export const ERROR_PATH_NOT_FOUND = 3;
+export const ERROR_INVALID_HANDLE = 6;
+export const ERROR_NOT_ENOUGH_MEMORY = 8;
+export const ERROR_NO_MORE_FILES = 18;
+export const ERROR_FILE_EXISTS = 80;
+export const ERROR_INVALID_PARAMETER = 87;
+export const ERROR_NEGATIVE_SEEK = 131;
+export const ERROR_ALREADY_EXISTS = 183;
 export const ERROR_MORE_DATA = 234;
 export const ERROR_NO_MORE_ITEMS = 259;
+export const ERROR_DIRECTORY = 267;
+export const ERROR_INVALID_ADDRESS = 487;
 export const HKEY_CURRENT_USER = 0x80000001;
 
 // Heap flags
@@ -311,6 +374,8 @@ export const HEAP_ZERO_MEMORY = 0x00000008;
 // sizeof
 export const SIZEOF_MSG = 28;
 export const SIZEOF_RECT = 16;
+export const SIZEOF_POINT = 8;
+export const SIZEOF_BITMAPINFOHEADER = 40;
 export const SIZEOF_PAINTSTRUCT = 64;
 export const SIZEOF_WNDCLASSA = 40;
 export const SIZEOF_WNDCLASSEXA = 48;
@@ -377,8 +442,13 @@ export const SC_MAXIMIZE = 0xF030;
 export const SC_RESTORE = 0xF120;
 
 // WinMine specific
+export const WA_ACTIVE = 1;
 export const WA_INACTIVE = 0;
 
 // DIB / BI constants
 export const DIB_RGB_COLORS = 0;
 export const BI_RGB = 0;
+export const BI_BITFIELDS = 3;
+
+// Colour table usage of a DIB
+export const DIB_PAL_COLORS = 1;

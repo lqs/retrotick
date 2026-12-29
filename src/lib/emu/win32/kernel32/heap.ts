@@ -115,31 +115,6 @@ export function registerHeap(emu: Emulator): void {
     return emu.heapSize(hMem);
   });
 
-  kernel32.register('VirtualAlloc', 4, () => {
-    const addr = emu.readArg(0);
-    const size = emu.readArg(1);
-    const allocType = emu.readArg(2);
-    const _protect = emu.readArg(3);
-    // MEM_RESERVE=0x2000, MEM_COMMIT=0x1000
-    // Must return page-aligned addresses (Delphi memory manager depends on this)
-    const result = emu.allocVirtual(addr, size);
-    console.log(`[HEAP] VirtualAlloc(0x${addr.toString(16)}, 0x${size.toString(16)}, 0x${allocType.toString(16)}) => 0x${result.toString(16)}`);
-    return result;
-  });
-
-  kernel32.register('VirtualFree', 3, () => {
-    return 1;
-  });
-
-  kernel32.register('VirtualProtect', 4, () => {
-    const _addr = emu.readArg(0);
-    const _size = emu.readArg(1);
-    const _newProtect = emu.readArg(2);
-    const oldProtectPtr = emu.readArg(3);
-    if (oldProtectPtr) emu.memory.writeU32(oldProtectPtr, 0x40); // PAGE_EXECUTE_READWRITE
-    return 1;
-  });
-
   kernel32.register('IsBadReadPtr', 2, () => 0);
   kernel32.register('IsBadWritePtr', 2, () => 0);
 

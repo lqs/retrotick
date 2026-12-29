@@ -1,3 +1,4 @@
+import { registerTextUnicode } from './text-unicode';
 import type { Emulator } from '../emulator';
 import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS } from './types';
 
@@ -725,7 +726,7 @@ export function registerAdvapi32(emu: Emulator): void {
 
   advapi32.register('CopySid', 3, () => 1);
   advapi32.register('EqualSid', 2, () => 0);
-  advapi32.register('IsTextUnicode', 3, () => 0);
+  registerTextUnicode(emu);
 
   // Security stubs
   advapi32.register('OpenProcessToken', 3, () => {
@@ -834,4 +835,15 @@ export function registerAdvapi32(emu: Emulator): void {
   advapi32.register('RegSaveKeyW', 3, () => ERROR_SUCCESS);
   advapi32.register('RegReplaceKeyW', 4, () => ERROR_SUCCESS);
   advapi32.register('RegRestoreKeyW', 3, () => ERROR_SUCCESS);
+
+  // Succeeds, but the change is never reported
+  advapi32.register('RegNotifyChangeKeyValue', 5, () => ERROR_SUCCESS);
+
+  // Event log: accepted and dropped
+  const eventLog = () => emu.handles.alloc('eventlog', {});
+  for (const suffix of ['A', 'W']) {
+    advapi32.register(`RegisterEventSource${suffix}`, 2, eventLog);
+    advapi32.register(`ReportEvent${suffix}`, 9, () => 1);
+  }
+  advapi32.register('DeregisterEventSource', 1, () => 1);
 }

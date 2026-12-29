@@ -17,7 +17,8 @@ export function registerText(emu: Emulator): void {
     return f.height < 0 ? Math.round(px * 1.2) : px;
   };
 
-  gdi32.register('TextOutA', 5, () => {
+  // TextOut(hdc, x, y, lpString, c)
+  const textOut = (wide: boolean) => () => {
     const hdc = emu.readArg(0);
     const x = emu.readArg(1) | 0;
     const y = emu.readArg(2) | 0;
@@ -27,7 +28,9 @@ export function registerText(emu: Emulator): void {
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
 
-    const text = emu.memory.readBytesMBCS(strPtr, count);
+    const text = wide
+      ? Array.from({ length: count }, (_, i) => String.fromCharCode(emu.memory.readU16(strPtr + i * 2))).join('')
+      : emu.memory.readBytesMBCS(strPtr, count);
 
     const font = getDCFont(emu, hdc);
     const fontSize = getFontSize(hdc);
@@ -43,7 +46,9 @@ export function registerText(emu: Emulator): void {
 
     emu.syncDCToCanvas(hdc);
     return 1;
-  });
+  };
+  gdi32.register('TextOutA', 5, textOut(false));
+  gdi32.register('TextOutW', 5, textOut(true));
 
   gdi32.register('ExtTextOutA', 8, () => {
     const hdc = emu.readArg(0);
@@ -361,10 +366,6 @@ export function registerText(emu: Emulator): void {
   gdi32.register('TranslateCharsetInfo', 3, () => 0); // fail
   gdi32.register('GetFontAssocStatus', 1, () => 0); // no font association
 
-  gdi32.register('EnumFontsA', 4, () => 0); // return 0 = no fonts enumerated
-  gdi32.register('EnumFontsW', 4, () => 0);
-  gdi32.register('EnumFontFamiliesW', 4, () => 1);
-  gdi32.register('EnumFontFamiliesExW', 5, () => 1);
   gdi32.register('AddFontResourceA', 1, () => 0);
   gdi32.register('AddFontResourceW', 1, () => 0);
   gdi32.register('RemoveFontResourceA', 1, () => 0);
@@ -412,8 +413,6 @@ export function registerText(emu: Emulator): void {
     }
     return 1;
   });
-
-  gdi32.register('TextOutW', 5, () => 1);
 
   gdi32.register('GetTextExtentPoint32W', 4, () => {
     const _hdc = emu.readArg(0);
@@ -478,7 +477,6 @@ export function registerText(emu: Emulator): void {
 
   gdi32.register('CreateDCA', 4, () => 0); // printer/display device, no DC available
   gdi32.register('CreateDCW', 4, () => 0);
-  gdi32.register('LPtoDP', 3, () => 1);
   gdi32.register('StartDocA', 2, () => 1);
   gdi32.register('StartDocW', 2, () => 1);
   gdi32.register('SetAbortProc', 2, () => 1);

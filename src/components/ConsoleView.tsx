@@ -1,8 +1,9 @@
 import { useRef, useEffect, useCallback, useState, useLayoutEffect } from 'preact/hooks';
 import { type Emulator, isFullwidth } from '../lib/emu/emulator';
-import { cp437ToChar } from '../lib/emu/cp437';
+import { charToCp437, cp437ToChar } from '../lib/emu/cp437';
 import { loadDosSettings } from '../lib/dos-settings';
 import { injectDosMouseEvent, drawGfxMouseCursor, getTextModeCursorOverride, getDisplayedTextCursor } from '../lib/emu/dos/mouse';
+import { CODE_TO_SCANCODE, EXTENDED_NAV_CODES, getModifierScan } from './scan-codes';
 
 // Default Windows console 16-color palette (fallback for Win32 programs)
 const DEFAULT_CONSOLE_COLORS = [
@@ -241,50 +242,10 @@ function drawTextMode(canvas: HTMLCanvasElement, emu: Emulator, COLS: number, RO
   }
 }
 
-// Browser e.code → AT keyboard hardware scancode (make code)
-const CODE_TO_SCANCODE: Record<string, number> = {
-  Escape: 0x01,
-  Digit1: 0x02, Digit2: 0x03, Digit3: 0x04, Digit4: 0x05, Digit5: 0x06,
-  Digit6: 0x07, Digit7: 0x08, Digit8: 0x09, Digit9: 0x0A, Digit0: 0x0B,
-  Minus: 0x0C, Equal: 0x0D, Backspace: 0x0E, Tab: 0x0F,
-  KeyQ: 0x10, KeyW: 0x11, KeyE: 0x12, KeyR: 0x13, KeyT: 0x14,
-  KeyY: 0x15, KeyU: 0x16, KeyI: 0x17, KeyO: 0x18, KeyP: 0x19,
-  BracketLeft: 0x1A, BracketRight: 0x1B, Enter: 0x1C,
-  KeyA: 0x1E, KeyS: 0x1F, KeyD: 0x20, KeyF: 0x21, KeyG: 0x22,
-  KeyH: 0x23, KeyJ: 0x24, KeyK: 0x25, KeyL: 0x26,
-  Semicolon: 0x27, Quote: 0x28, Backquote: 0x29,
-  Backslash: 0x2B,
-  KeyZ: 0x2C, KeyX: 0x2D, KeyC: 0x2E, KeyV: 0x2F, KeyB: 0x30,
-  KeyN: 0x31, KeyM: 0x32, Comma: 0x33, Period: 0x34, Slash: 0x35,
-  NumpadDivide: 0x35, NumpadMultiply: 0x37, Space: 0x39, CapsLock: 0x3A,
-  F1: 0x3B, F2: 0x3C, F3: 0x3D, F4: 0x3E, F5: 0x3F,
-  F6: 0x40, F7: 0x41, F8: 0x42, F9: 0x43, F10: 0x44,
-  NumLock: 0x45, ScrollLock: 0x46,
-  Numpad7: 0x47, Numpad8: 0x48, Numpad9: 0x49, NumpadSubtract: 0x4A,
-  Numpad4: 0x4B, Numpad5: 0x4C, Numpad6: 0x4D, NumpadAdd: 0x4E,
-  Numpad1: 0x4F, Numpad2: 0x50, Numpad3: 0x51,
-  Numpad0: 0x52, NumpadDecimal: 0x53,
-  F11: 0x57, F12: 0x58,
-  NumpadEnter: 0x1C,
-  // Navigation keys (same scancodes as numpad equivalents)
-  Home: 0x47, ArrowUp: 0x48, PageUp: 0x49,
-  ArrowLeft: 0x4B, ArrowRight: 0x4D,
-  End: 0x4F, ArrowDown: 0x50, PageDown: 0x51,
-  Insert: 0x52, Delete: 0x53,
-};
-
 // Modifier key codes — these are handled separately via make/break codes
 const MODIFIER_CODES = new Set([
   'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
   'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight',
-]);
-
-const EXTENDED_NAV_CODES = new Set([
-  'Home', 'ArrowUp', 'PageUp',
-  'ArrowLeft', 'ArrowRight',
-  'End', 'ArrowDown', 'PageDown',
-  'Insert', 'Delete',
-  'NumpadDivide', 'NumpadEnter',
 ]);
 
 // Reverse map: printable character → US-layout scancode. Used by the Android
@@ -316,20 +277,12 @@ const KEY_IS_EXTENDED = new Set([
   'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete',
 ]);
 
-function getModifierScan(code: string): number | undefined {
-  if (code === 'ShiftLeft') return 0x2A;
-  if (code === 'ShiftRight') return 0x36;
-  if (code === 'ControlLeft' || code === 'ControlRight') return 0x1D;
-  if (code === 'AltLeft' || code === 'AltRight') return 0x38;
-  return undefined;
-}
-
 // Legacy mapKeyToDos for non-INT09h path (direct INT 16h programs)
 function mapKeyToDos(e: KeyboardEvent): { ascii: number; scan: number } | null {
   const scan = CODE_TO_SCANCODE[e.code];
   if (scan === undefined) return null;
   // For the legacy path, approximate ascii from e.key
-  if (e.key.length === 1) return { ascii: e.key.charCodeAt(0), scan };
+  if (e.key.length === 1) return { ascii: charToCp437(e.key) ?? 0, scan };
   if (e.key === 'Enter') return { ascii: 0x0D, scan };
   if (e.key === 'Backspace') return { ascii: 0x08, scan };
   if (e.key === 'Tab') return { ascii: 0x09, scan };
@@ -541,7 +494,7 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
     if (emu.halted) return;
 
     // DOS mode: inject hardware scancodes via INT 09h path.
-    // The BIOS INT 09h handler converts scancodes to ASCII and pushes to dosKeyBuffer.
+    // The BIOS INT 09h handler converts scancodes to ASCII.
     if (emu.isDOS) {
       // Filter out ALL browser key repeats — the DOS subsystem implements
       // its own typematic repeat with correct timing.
@@ -567,7 +520,7 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
         let scan = CODE_TO_SCANCODE[e.code];
         if (scan === undefined) scan = KEY_TO_SCANCODE[e.key];
         if (scan === undefined) return;
-        const browserChar = e.key.length === 1 ? e.key.charCodeAt(0) : undefined;
+        const browserChar = e.key.length === 1 ? charToCp437(e.key) : undefined;
         const isExtended = EXTENDED_NAV_CODES.has(e.code) || KEY_IS_EXTENDED.has(e.key);
         if (isExtended) emu.injectHwKey(0xE0);
         emu.injectHwKey(scan, browserChar);
@@ -575,11 +528,6 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
         emu.startTypematic(scan, browserChar, isExtended);
       }
       emu.screenDirty = true;
-
-      // For programs using direct INT 16h (no custom handler), wake if waiting
-      if (emu._dosWaitingForKey && emu.waitingForMessage) {
-        emu.deliverDosKey();
-      }
       return;
     }
 
@@ -888,7 +836,7 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
       e.preventDefault();
       for (const ch of e.data) {
         const scan = CHAR_TO_SCANCODE[ch.toLowerCase()];
-        if (scan !== undefined) inject(scan, ch.charCodeAt(0));
+        if (scan !== undefined) inject(scan, charToCp437(ch));
       }
     } else if (e.inputType === 'deleteContentBackward') {
       e.preventDefault();
@@ -900,7 +848,6 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
       return;
     }
     emu.screenDirty = true;
-    if (emu._dosWaitingForKey && emu.waitingForMessage) emu.deliverDosKey();
   }, [emu]);
 
   const handleClick = useCallback(() => {

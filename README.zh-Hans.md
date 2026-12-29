@@ -75,6 +75,8 @@ timeout 2 npx tsx tests/test-<name>.mjs
 
 本项目以 [CC0 1.0 通用](https://creativecommons.org/publicdomain/zero/1.0/)发布。初始代码完全由 AI 生成。你可以自由使用、修改和分发本项目，无需署名。第三方依赖保留各自的许可证（MIT）。
 
+`public/dos/CWSDPMI.EXE` 是 CWSDPMI r7，版权归 Charles W Sandmann 所有（Copyright (C) 1995-2010），未经修改地分发。你有权获得它的源代码和二进制更新，两者都可从 [DJGPP 归档](http://www.delorie.com/pub/djgpp/current/v2misc/)下载（`csdpmi7s.zip`、`csdpmi7b.zip`）。
+
 ## 免责声明
 
 与 QEMU、DOSBox、Wine 等模拟器一样，RetroTick 实现的是公开的接口（x86 指令集、Win32 API、PE/NE/MZ 文件格式），不包含任何来自专有实现的代码。开发过程中使用了 AI 编程工具，AI 可能自主检查了测试用可执行文件的字节以诊断兼容性问题，就像开发者使用调试器或十六进制编辑器一样。这类分析仅揭示程序使用了哪些公开 API 和 x86 指令，而非其专有逻辑。

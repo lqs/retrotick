@@ -1,14 +1,26 @@
 import { type Emulator, type DialogControlInfo, type ControlOverlay, getNextCascadePos } from '../../emulator';
+import { announceDialogWindow, sendControlCreate } from './create-messages';
 import type { WindowInfo } from './types';
 import { extractDialogs, parseDialogTemplate } from '../../../pe';
 import type { DialogTemplate } from '../../../pe/types';
 import { emuFindResourceEntryForModule } from '../../emu-load';
-import { emuCompleteThunk } from '../../emu-exec';
 import { renderChildControls } from '../../emu-render';
-import { IDCANCEL } from '../types';
+import { IDCANCEL, WM_ERASEBKGND, WM_INITDIALOG, WM_PAINT, WS_VISIBLE } from '../types';
+import { endModalDialog, runModalLoop } from './modal-loop';
 import { getNonClientMetrics } from './_helpers';
 
 const RT_DIALOG = 5;
+
+/** A dialog template's MENU field is an ordinal ("#106") or a name. Return the
+ *  numeric resource id so the chrome can show that specific menu bar; undefined
+ *  when the dialog has no menu (most dialogs) or names it (rare for menus). */
+function parseMenuResId(menuName: string | null | undefined): number | undefined {
+  if (!menuName) return undefined;
+  const m = /^#(\d+)$/.exec(menuName);
+  if (m) return parseInt(m[1], 10);
+  const n = parseInt(menuName, 10);
+  return Number.isNaN(n) ? undefined : n;
+}
 
 export function registerDialog(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -18,7 +30,11 @@ export function registerDialog(emu: Emulator): void {
     for (const [addr, info] of emu.thunkToApi) {
       if (info.dll === 'USER32.DLL' && (info.name === 'DefDlgProcA' || info.name === 'DefDlgProcW')) return addr;
     }
-    // If the EXE doesn't import DefDlgProc, allocate a dynamic thunk for it
+    // A dialog's wndProc must be callable by the program, even when it does not import DefDlgProc
+    if (emu._kernelGetProcThunk) {
+      return emu._kernelGetProcThunk('USER32.DLL', 'DefDlgProcW') || 0;
+    }
+    // ARM thunks are plain addresses that the CPU loop recognizes
     if (emu.dynamicThunkPtr) {
       const addr = emu.dynamicThunkPtr;
       emu.dynamicThunkPtr += 4;
@@ -185,6 +201,7 @@ export function registerDialog(emu: Emulator): void {
       x: cascPos.x, y: cascPos.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
       title: dlg.title, visible: false, hMenu: 0,
+      menuResId: parseMenuResId(dlg.menuName),
       extraBytes: new Uint8Array(30), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -198,6 +215,7 @@ export function registerDialog(emu: Emulator): void {
       wnd.extraBytes[6] = (dlgProc >> 16) & 0xFF;
       wnd.extraBytes[7] = (dlgProc >> 24) & 0xFF;
     }
+    announceDialogWindow(emu, hwnd, wnd);
     console.log(`[DLG] DialogBoxParam template=${templateDesc} hwnd=0x${hwnd.toString(16)} size=${width}x${height} title="${dlg.title}"`);
 
     // Create child controls
@@ -225,7 +243,7 @@ export function registerDialog(emu: Emulator): void {
         parent: hwnd,
         x: pxX, y: pxY, width: pxW, height: pxH,
         style: item.style, exStyle: item.exStyle,
-        title: item.text, visible: true, hMenu: 0,
+        title: item.text, visible: (item.style & WS_VISIBLE) !== 0, hMenu: 0,
         extraBytes: new Uint8Array(Math.max(0, ctrlCls.cbWndExtra)),
         userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id,
       };
@@ -255,16 +273,17 @@ export function registerDialog(emu: Emulator): void {
           if (hBmp) childWnd.hImage = hBmp;
         }
       }
+      sendControlCreate(emu, childHwnd, childWnd);
     }
 
-    // Send WM_INITDIALOG
-    // Save EIP/ESP — callWndProc modifies them
-    const savedEIP = emu.cpu.eip;
-    const savedESP = emu.cpu.reg[4];
-    emu.callWndProc(defDlgThunk || dlgProc, hwnd, 0x0110, hwndParent, lParam);
-    emu.cpu.eip = savedEIP;
-    emu.cpu.reg[4] = savedESP;
+    return emu.tailCallWndProc(defDlgThunk || dlgProc, hwnd, WM_INITDIALOG, hwndParent, lParam, () =>
+      showModalDialog(dlg, wnd, clientW, clientH, capturedStackBytes));
+  };
 
+  /** Second half of runModalDialog, once the dialog has initialised itself */
+  const showModalDialog = (dlg: DialogTemplate, wnd: WindowInfo, clientW: number, clientH: number, stackBytes: number): number | undefined => {
+    const { hwnd } = wnd;
+    setDluBase(dlg); // may have been changed by a dialog shown from WM_INITDIALOG
     // Build dialog info for UI overlay
     const controls: DialogControlInfo[] = dlg.items.map(item => ({
       id: item.id,
@@ -307,6 +326,8 @@ export function registerDialog(emu: Emulator): void {
       }
     }
 
+    const endedEarly = wnd.endedDialog;
+
     // Push current dialog state onto stack if nesting
     if (emu.dialogState) {
       emu._dialogStack.push({
@@ -320,7 +341,7 @@ export function registerDialog(emu: Emulator): void {
 
     emu.dialogState = {
       hwnd,
-      dlgProc,
+      dlgProc: wnd.dlgProc ?? 0,
       info: {
         title: dlg.title,
         style: dlg.style,
@@ -331,154 +352,27 @@ export function registerDialog(emu: Emulator): void {
         overlays,
         controlValues: new Map(),
       },
-      result: IDCANCEL,
-      ended: false,
+      result: endedEarly?.result ?? IDCANCEL,
+      ended: !!endedEarly,
     };
 
     wnd.visible = true;
     wnd._ownerDrawPending = true;
 
-    let isPromoted = false;
-    // If no main window exists, this is a dialog-based app — promote to mainWindow
-    // for canvas rendering (needed for apps that do custom drawing via WM_PAINT)
-    if (!emu.mainWindow) {
-      isPromoted = true;
+    // If no main window exists, this is a dialog-based app: give it the main canvas,
+    // needed for apps that do custom drawing via WM_PAINT
+    const isPromoted = !emu.mainWindow;
+    if (isPromoted) {
       emu.promoteToMainWindow(hwnd, wnd);
-      // Dispatch WM_ERASEBKGND + WM_PAINT synchronously so the canvas has content
-      const WM_ERASEBKGND = 0x0014, WM_PAINT = 0x000F;
-      emu.callWndProc(defDlgThunk || dlgProc, hwnd, WM_ERASEBKGND, emu.getWindowDC(hwnd), 0);
-      emu.callWndProc(defDlgThunk || dlgProc, hwnd, WM_PAINT, 0, 0);
-      emu.cpu.eip = savedEIP;
-      emu.cpu.reg[4] = savedESP;
-      // Render child controls (sends WM_DRAWITEM for owner-draw buttons)
-      renderChildControls(emu, hwnd);
+      // Paint at once so the canvas has content
+      emu.callWndProc(wnd.wndProc, hwnd, WM_ERASEBKGND, emu.getWindowDC(hwnd), 0);
+      emu.callWndProc(wnd.wndProc, hwnd, WM_PAINT, 0, 0);
+      renderChildControls(emu, hwnd); // sends WM_DRAWITEM for owner-draw buttons
     } else {
       // Show dialog via React overlay for apps that already have a main window
       emu.onShowDialog?.(emu.dialogState.info);
     }
-
-    // If EndDialog was called during WM_INITDIALOG, return result synchronously
-    if (emu.dialogState.ended) {
-      const result = emu.dialogState.result;
-      emu._endDialog(result);
-      return result;
-    }
-
-    // Wait for EndDialog or dismissDialog — resolved via _dialogResolve callback
-    const stackBytes = capturedStackBytes;
-    emu.waitingForMessage = true;
-    emu._dialogResolve = (result: number) => {
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, result, stackBytes);
-      if (emu._dialogPumpTimer !== null) { clearInterval(emu._dialogPumpTimer); emu._dialogPumpTimer = null; }
-      if (emu.running && !emu.halted) {
-        requestAnimationFrame(emu.tick);
-      }
-    };
-
-    // Pump messages via timer so WM_PAINT/WM_TIMER/WM_DRAWITEM are dispatched
-    emu._dialogPumpTimer = setInterval(() => {
-      const ds = emu.dialogState;
-      if (!ds || ds.ended || !emu._dialogResolve) {
-        if (emu._dialogPumpTimer !== null) { clearInterval(emu._dialogPumpTimer); emu._dialogPumpTimer = null; }
-        return;
-      }
-      const dlgWnd = emu.handles.get<WindowInfo>(ds.hwnd);
-      if (!dlgWnd?.wndProc) return;
-
-      const eipSave = emu.cpu.eip;
-      const espSave = emu.cpu.reg[4];
-
-      // Temporarily clear waitingForMessage so callWndProc can execute
-      const savedWaiting = emu.waitingForMessage;
-      emu.waitingForMessage = false;
-
-      // Dispatch queued messages
-      while (emu.messageQueue.length > 0) {
-        const msg = emu.messageQueue.shift()!;
-        const ret = emu.callWndProc(dlgWnd.wndProc, msg.hwnd, msg.message, msg.wParam, msg.lParam);
-        emu.cpu.eip = eipSave;
-        emu.cpu.reg[4] = espSave;
-        if (ds.ended) {
-          emu.cpu.halted = false;
-          emu.cpu.haltReason = '';
-          return;
-        }
-        if (ret === undefined) {
-          emu.waitingForMessage = savedWaiting;
-          return;
-        }
-      }
-
-      // Synthesize WM_PAINT if needed (only for promoted dialogs that have their own canvas)
-      if (isPromoted && dlgWnd.needsPaint) {
-        dlgWnd.needsPaint = false;
-        const ret = emu.callWndProc(dlgWnd.wndProc, ds.hwnd, 0x000F, 0, 0); // WM_PAINT
-        emu.cpu.eip = eipSave;
-        emu.cpu.reg[4] = espSave;
-        if (ret !== undefined) emu.notifyControlOverlays();
-      }
-
-      // Send WM_DRAWITEM for BS_OWNERDRAW buttons when dialog needs repaint
-      const WM_DRAWITEM = 0x002B;
-      const BS_OWNERDRAW = 0x0B;
-      if (dlgWnd._ownerDrawPending && dlgWnd.childList) {
-        dlgWnd._ownerDrawPending = false;
-        for (const childHwnd of dlgWnd.childList) {
-          const child = emu.handles.get<WindowInfo>(childHwnd);
-          if (!child || !child.visible) continue;
-          if (child.classInfo.className.toUpperCase() !== 'BUTTON') continue;
-          if ((child.style & 0xF) !== BS_OWNERDRAW) continue;
-          const controlId = child.controlId ?? 0;
-
-          // For non-promoted (overlay) dialogs, only draw to companion canvas
-          if (!isPromoted && !child.domCanvas) continue;
-          const useDomCanvas = !!child.domCanvas;
-          const hdc = useDomCanvas ? emu.getWindowDC(childHwnd) : emu.getWindowDC(ds.hwnd);
-          const dc = emu.getDC(hdc);
-          if (dc && !useDomCanvas) {
-            dc.ctx.save();
-            dc.ctx.translate(child.x, child.y);
-          }
-
-          // Allocate DRAWITEMSTRUCT if needed
-          if (!emu.drawItemStructAddr) emu.drawItemStructAddr = emu.allocHeap(48);
-          const addr = emu.drawItemStructAddr;
-          const ODT_BUTTON = 4, ODA_DRAWENTIRE = 1;
-          const WS_DISABLED = 0x08000000, ODS_DISABLED = 0x4, ODS_SELECTED = 0x1;
-          let itemState = 0;
-          if (child.style & WS_DISABLED) itemState |= ODS_DISABLED;
-          if (child._odsSelected) itemState |= ODS_SELECTED;
-          emu.memory.writeU32(addr + 0, ODT_BUTTON);
-          emu.memory.writeU32(addr + 4, controlId);
-          emu.memory.writeU32(addr + 8, 0);
-          emu.memory.writeU32(addr + 12, ODA_DRAWENTIRE);
-          emu.memory.writeU32(addr + 16, itemState);
-          emu.memory.writeU32(addr + 20, childHwnd);
-          emu.memory.writeU32(addr + 24, hdc);
-          emu.memory.writeU32(addr + 28, 0);
-          emu.memory.writeU32(addr + 32, 0);
-          emu.memory.writeU32(addr + 36, child.width);
-          emu.memory.writeU32(addr + 40, child.height);
-          emu.memory.writeU32(addr + 44, 0);
-
-          emu.callWndProc(dlgWnd.wndProc, ds.hwnd, WM_DRAWITEM, controlId, addr);
-          emu.cpu.eip = eipSave;
-          emu.cpu.reg[4] = espSave;
-
-          if (dc && !useDomCanvas) dc.ctx.restore();
-
-          if (ds.ended) {
-            emu.cpu.halted = false;
-            emu.cpu.haltReason = '';
-            return;
-          }
-        }
-      }
-
-      emu.waitingForMessage = savedWaiting;
-    }, 50);
-    return undefined;
+    return runModalLoop(emu, emu.dialogState, isPromoted, stackBytes);
   };
 
   const dialogBoxParamImpl = (wide: boolean): number | undefined => {
@@ -601,6 +495,7 @@ export function registerDialog(emu: Emulator): void {
       x: cascPos.x, y: cascPos.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
       title: dlg.title, visible: false, hMenu: 0,
+      menuResId: parseMenuResId(dlg.menuName),
       extraBytes: new Uint8Array(cbExtra), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -614,6 +509,7 @@ export function registerDialog(emu: Emulator): void {
       wnd.extraBytes[6] = (dlgProc >> 16) & 0xFF;
       wnd.extraBytes[7] = (dlgProc >> 24) & 0xFF;
     }
+    announceDialogWindow(emu, hwnd, wnd);
     console.log(`[DLG] Created dialog hwnd=0x${hwnd.toString(16)} size=${width}x${height} title="${dlg.title}" wndProc=0x${wndProc.toString(16)} dlgProc=0x${dlgProc.toString(16)} class="${dlgClassName}"`);
 
     // Create child controls from parsed dialog items
@@ -648,7 +544,7 @@ export function registerDialog(emu: Emulator): void {
         parent: hwnd,
         x: pxX, y: pxY, width: pxW, height: pxH,
         style: item.style, exStyle: item.exStyle,
-        title: item.text, visible: true, hMenu: 0,
+        title: item.text, visible: (item.style & WS_VISIBLE) !== 0, hMenu: 0,
         extraBytes: new Uint8Array(Math.max(0, ctrlCls.cbWndExtra)),
         userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id,
       };
@@ -658,10 +554,7 @@ export function registerDialog(emu: Emulator): void {
       if (!wnd.childList) wnd.childList = [];
       wnd.childList.push(childHwnd);
 
-      // Send WM_CREATE to custom controls with their own wndProc
-      if (ctrlCls.wndProc) {
-        emu.callWndProc(ctrlCls.wndProc, childHwnd, 0x0001, 0, 0); // WM_CREATE
-      }
+      sendControlCreate(emu, childHwnd, childWnd);
 
       if (i < 5) {
         console.log(`[DLG] Control #${i}: id=${item.id} class="${item.className}" text="${item.text}" style=0x${item.style.toString(16)} pos=${pxX},${pxY} size=${pxW}x${pxH}`);
@@ -716,20 +609,18 @@ export function registerDialog(emu: Emulator): void {
       emu.setupCanvasSize(clientW, clientH);
     }
 
-    // Send WM_INITDIALOG through wndProc (DefDlgProc or class wndProc)
-    if (wndProc) {
-      emu.callWndProc(wndProc, hwnd, 0x0110, hwndParent, lParam); // WM_INITDIALOG
-    }
-
-    // After WM_INITDIALOG, ensure the dialog is visible and painted
-    if (shouldPromote) {
-      wnd.visible = true;
-      wnd.needsPaint = true;
-      wnd.needsErase = true;
-      emu.onWindowChange?.(wnd as WindowInfo);
-    }
-
-    return hwnd;
+    const finish = () => {
+      // After WM_INITDIALOG, ensure the dialog is visible and painted
+      if (shouldPromote) {
+        wnd.visible = true;
+        wnd.needsPaint = true;
+        wnd.needsErase = true;
+        emu.onWindowChange?.(wnd as WindowInfo);
+      }
+      return hwnd;
+    };
+    if (!wndProc) return finish();
+    return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
   };
   user32.register('CreateDialogParamW', 5, () => createDialogParamImpl(true));
   user32.register('CreateDialogParamA', 5, () => createDialogParamImpl(false));
@@ -738,12 +629,10 @@ export function registerDialog(emu: Emulator): void {
     const hwndDlg = emu.readArg(0);
     const nResult = emu.readArg(1);
     console.log(`[DLG] EndDialog hwnd=0x${hwndDlg.toString(16)} result=${nResult}`);
-    if (emu.dialogState && emu.dialogState.hwnd === hwndDlg) {
-      emu.dialogState.result = nResult;
-      emu.dialogState.ended = true;
-      // Resolve the DialogBoxParam promise (cleanup handled by _endDialog)
-      emu._endDialog(nResult);
-    }
+    // From WM_INITDIALOG there is no message loop to end yet
+    const dialog = emu.handles.get<WindowInfo>(hwndDlg);
+    if (dialog) dialog.endedDialog = { result: nResult };
+    endModalDialog(emu, hwndDlg, nResult);
     return 1;
   });
 
@@ -1042,6 +931,7 @@ export function registerDialog(emu: Emulator): void {
       x: cascPos2.x, y: cascPos2.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
       title: dlg.title, visible: false, hMenu: 0,
+      menuResId: parseMenuResId(dlg.menuName),
       extraBytes: new Uint8Array(cbExtra), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -1054,6 +944,7 @@ export function registerDialog(emu: Emulator): void {
       wnd.extraBytes[6] = (dlgProc >> 16) & 0xFF;
       wnd.extraBytes[7] = (dlgProc >> 24) & 0xFF;
     }
+    announceDialogWindow(emu, hwnd, wnd);
 
     // Register as child of parent window (for WS_CHILD dialogs)
     const WS_CHILD2 = 0x40000000;
@@ -1086,7 +977,7 @@ export function registerDialog(emu: Emulator): void {
         parent: hwnd,
         x: pxX, y: pxY, width: pxW, height: pxH,
         style: item.style, exStyle: item.exStyle,
-        title: item.text, visible: true, hMenu: 0,
+        title: item.text, visible: (item.style & WS_VISIBLE) !== 0, hMenu: 0,
         extraBytes: new Uint8Array(Math.max(0, ctrlCls.cbWndExtra)),
         userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id,
       };
@@ -1095,7 +986,7 @@ export function registerDialog(emu: Emulator): void {
       (wnd.children ??= new Map()).set(item.id, childHwnd);
       if (!wnd.childList) wnd.childList = [];
       wnd.childList.push(childHwnd);
-      if (ctrlCls.wndProc) emu.callWndProc(ctrlCls.wndProc, childHwnd, 0x0001, 0, 0);
+      sendControlCreate(emu, childHwnd, childWnd);
     }
 
     // Font
@@ -1116,17 +1007,17 @@ export function registerDialog(emu: Emulator): void {
     const isTopLevel = emu.mainWindow === 0 && width > 0 && height > 0 && !(dlg.style & WS_CHILD);
     if (isTopLevel) emu.promoteToMainWindow(hwnd, wnd as WindowInfo);
 
-    // WM_INITDIALOG
-    if (wndProc) emu.callWndProc(wndProc, hwnd, 0x0110, hwndParent, lParam);
-
-    if (isTopLevel) {
-      wnd.visible = true;
-      wnd.needsPaint = true;
-      wnd.needsErase = true;
-      emu.onWindowChange?.(wnd as WindowInfo);
-    }
-
-    return hwnd;
+    const finish = () => {
+      if (isTopLevel) {
+        wnd.visible = true;
+        wnd.needsPaint = true;
+        wnd.needsErase = true;
+        emu.onWindowChange?.(wnd as WindowInfo);
+      }
+      return hwnd;
+    };
+    if (!wndProc) return finish();
+    return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
   });
 
   const sendDlgItemMessage = () => {

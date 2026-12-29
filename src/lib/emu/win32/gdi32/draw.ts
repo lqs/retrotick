@@ -2,6 +2,7 @@ import type { Emulator } from '../../emulator';
 import type { PaletteInfo, BitmapInfo, DCInfo } from './types';
 import { PS_NULL, OPAQUE } from '../types';
 import { colorToCSS, isPaletteIndex, getPaletteIdx, resolveColor, ensurePalIndexBuf } from './_helpers';
+import { drawWithRop2, R2_COPYPEN } from '../../gdi-rop2';
 
 function bresenhamLine(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number): void {
   const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
@@ -40,6 +41,19 @@ function bresenhamLinePal(
 export function registerDraw(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
 
+  /** Register a pen/brush drawing call: its output is combined using the DC's ROP2 mode */
+  const registerShape = (name: string, nArgs: number, handler: () => number): void => {
+    gdi32.register(name, nArgs, () => {
+      const hdc = emu.readArg(0);
+      const dc = emu.getDC(hdc);
+      if (!dc || dc.rop2 === R2_COPYPEN) return handler();
+      let result = 0;
+      drawWithRop2(dc, dc.rop2, () => { result = handler(); });
+      emu.syncDCToCanvas(hdc);
+      return result;
+    });
+  };
+
   gdi32.register('MoveToEx', 4, () => {
     const hdc = emu.readArg(0);
     const x = emu.readArg(1) | 0;
@@ -58,7 +72,7 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('LineTo', 3, () => {
+  registerShape('LineTo', 3, () => {
     const hdc = emu.readArg(0);
     const x = emu.readArg(1) | 0;
     const y = emu.readArg(2) | 0;
@@ -67,77 +81,22 @@ export function registerDraw(emu: Emulator): void {
     if (!dc) return 0;
 
     const pen = emu.getPen(dc.selectedPen);
-    const rop2 = dc.rop2;
-    // R2_NOP (11) = no drawing; R2_COPYPEN (13) = normal; PS_NULL = invisible pen
-    const R2_NOP = 11, R2_COPYPEN = 13, R2_WHITE = 16, R2_BLACK = 1;
-    if (rop2 === R2_NOP) {
-      // do nothing
-    } else if (rop2 === R2_WHITE) {
-      dc.ctx.fillStyle = '#ffffff';
-      bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
-    } else if (rop2 === R2_BLACK) {
-      dc.ctx.fillStyle = '#000000';
-      bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
-    } else if (rop2 === R2_COPYPEN) {
-      // Normal pen drawing
-      if (pen && pen.style !== PS_NULL) {
-        if (isPaletteIndex(pen.color)) {
-          const pal = emu.handles.get<PaletteInfo>(dc.selectedPalette);
-          const [r, g, b] = resolveColor(pen.color, pal ?? undefined);
-          dc.ctx.fillStyle = `rgb(${r},${g},${b})`;
+    if (pen && pen.style !== PS_NULL) {
+      if (isPaletteIndex(pen.color)) {
+        const pal = emu.handles.get<PaletteInfo>(dc.selectedPalette);
+        const [r, g, b] = resolveColor(pen.color, pal ?? undefined);
+        dc.ctx.fillStyle = `rgb(${r},${g},${b})`;
+        if (dc.rop2 === R2_COPYPEN) {
           const cw = dc.canvas.width || 1;
           const ch = dc.canvas.height || 1;
-          const palBuf = ensurePalIndexBuf(dc);
-          const palIdx = getPaletteIdx(pen.color);
-          bresenhamLinePal(dc.ctx, dc.penPosX, dc.penPosY, x, y, palBuf, cw, ch, palIdx + 1);
+          bresenhamLinePal(dc.ctx, dc.penPosX, dc.penPosY, x, y, ensurePalIndexBuf(dc), cw, ch, getPaletteIdx(pen.color) + 1);
         } else {
-          dc.ctx.fillStyle = colorToCSS(pen.color);
           bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
         }
+      } else {
+        dc.ctx.fillStyle = colorToCSS(pen.color);
+        bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
       }
-    } else {
-      // All other ROP2 modes need per-pixel dst read
-      let pr = 0, pg = 0, pb = 0;
-      if (pen) { pr = pen.color & 0xFF; pg = (pen.color >> 8) & 0xFF; pb = (pen.color >> 16) & 0xFF; }
-      const cw = dc.canvas.width || 1, ch = dc.canvas.height || 1;
-      // getImageData ignores canvas transforms — apply offset manually
-      const tf = dc.ctx.getTransform();
-      const oX = Math.round(tf.e), oY = Math.round(tf.f);
-      const imgData = dc.ctx.getImageData(0, 0, cw, ch);
-      const d = imgData.data;
-      let x0 = dc.penPosX, y0 = dc.penPosY, x1 = x, y1 = y;
-      const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
-      const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-      let err = dx - dy;
-      while (true) {
-        const cx = x0 + oX, cy = y0 + oY;
-        if (cx >= 0 && cx < cw && cy >= 0 && cy < ch) {
-          const off = (cy * cw + cx) * 4;
-          const dr = d[off], dg = d[off+1], db = d[off+2];
-          let rr: number, rg: number, rb: number;
-          switch (rop2) {
-            case 2:  rr = ~(dr|pr)&0xFF; rg = ~(dg|pg)&0xFF; rb = ~(db|pb)&0xFF; break; // R2_NOTMERGEPEN
-            case 3:  rr = dr&(~pr&0xFF); rg = dg&(~pg&0xFF); rb = db&(~pb&0xFF); break; // R2_MASKNOTPEN
-            case 4:  rr = ~pr&0xFF;      rg = ~pg&0xFF;      rb = ~pb&0xFF;      break; // R2_NOTCOPYPEN
-            case 5:  rr = pr&(~dr&0xFF); rg = pg&(~dg&0xFF); rb = pb&(~db&0xFF); break; // R2_MASKPENNOT
-            case 6:  rr = ~dr&0xFF;      rg = ~dg&0xFF;      rb = ~db&0xFF;      break; // R2_NOT
-            case 7:  rr = dr^pr;         rg = dg^pg;         rb = db^pb;         break; // R2_XORPEN
-            case 8:  rr = ~(dr&pr)&0xFF; rg = ~(dg&pg)&0xFF; rb = ~(db&pb)&0xFF; break; // R2_NOTMASKPEN
-            case 9:  rr = dr&pr;         rg = dg&pg;         rb = db&pb;         break; // R2_MASKPEN
-            case 10: rr = ~(dr^pr)&0xFF; rg = ~(dg^pg)&0xFF; rb = ~(db^pb)&0xFF; break; // R2_NOTXORPEN
-            case 12: rr = dr|(~pr&0xFF); rg = dg|(~pg&0xFF); rb = db|(~pb&0xFF); break; // R2_MERGENOTPEN
-            case 14: rr = pr|(~dr&0xFF); rg = pg|(~dg&0xFF); rb = pb|(~db&0xFF); break; // R2_MERGEPENNOT
-            case 15: rr = dr|pr;         rg = dg|pg;         rb = db|pb;         break; // R2_MERGEPEN
-            default: rr = pr; rg = pg; rb = pb; break;
-          }
-          d[off] = rr; d[off+1] = rg; d[off+2] = rb;
-        }
-        if (x0 === x1 && y0 === y1) break;
-        const e2 = 2 * err;
-        if (e2 > -dy) { err -= dy; x0 += sx; }
-        if (e2 < dx) { err += dx; y0 += sy; }
-      }
-      dc.ctx.putImageData(imgData, 0, 0);
     }
     dc.penPosX = x;
     dc.penPosY = y;
@@ -146,7 +105,7 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('Rectangle', 5, () => {
+  registerShape('Rectangle', 5, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0;
     const top = emu.readArg(2) | 0;
@@ -243,7 +202,7 @@ export function registerDraw(emu: Emulator): void {
     }
   });
 
-  gdi32.register('Polyline', 3, () => {
+  registerShape('Polyline', 3, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const count = emu.readArg(2);
@@ -265,7 +224,7 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('PolyBezier', 3, () => {
+  registerShape('PolyBezier', 3, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const count = emu.readArg(2);
@@ -336,7 +295,7 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('Polygon', 3, () => {
+  registerShape('Polygon', 3, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const count = emu.readArg(2);
@@ -461,7 +420,7 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('PolyPolyline', 4, () => {
+  registerShape('PolyPolyline', 4, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const countsPtr = emu.readArg(2);
@@ -490,11 +449,10 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('DPtoLP', 3, () => 1);
   gdi32.register('SetMapperFlags', 2, () => 0);
   gdi32.register('AbortDoc', 1, () => 0);
 
-  gdi32.register('PolyPolygon', 4, () => {
+  registerShape('PolyPolygon', 4, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const countsPtr = emu.readArg(2);
@@ -539,7 +497,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // Ellipse(hdc, left, top, right, bottom)
-  gdi32.register('Ellipse', 5, () => {
+  registerShape('Ellipse', 5, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0;
     const top = emu.readArg(2) | 0;
@@ -567,7 +525,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // RoundRect(hdc, left, top, right, bottom, width, height)
-  gdi32.register('RoundRect', 7, () => {
+  registerShape('RoundRect', 7, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0;
     const top = emu.readArg(2) | 0;
@@ -611,7 +569,7 @@ export function registerDraw(emu: Emulator): void {
   }
 
   // Arc(hdc, left, top, right, bottom, xStart, yStart, xEnd, yEnd)
-  gdi32.register('Arc', 9, () => {
+  registerShape('Arc', 9, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0, top = emu.readArg(2) | 0;
     const right = emu.readArg(3) | 0, bottom = emu.readArg(4) | 0;
@@ -636,7 +594,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // ArcTo(hdc, left, top, right, bottom, xStart, yStart, xEnd, yEnd)
-  gdi32.register('ArcTo', 9, () => {
+  registerShape('ArcTo', 9, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0, top = emu.readArg(2) | 0;
     const right = emu.readArg(3) | 0, bottom = emu.readArg(4) | 0;
@@ -669,7 +627,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // Pie(hdc, left, top, right, bottom, xStart, yStart, xEnd, yEnd)
-  gdi32.register('Pie', 9, () => {
+  registerShape('Pie', 9, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0, top = emu.readArg(2) | 0;
     const right = emu.readArg(3) | 0, bottom = emu.readArg(4) | 0;
@@ -701,7 +659,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // Chord(hdc, left, top, right, bottom, xStart, yStart, xEnd, yEnd)
-  gdi32.register('Chord', 9, () => {
+  registerShape('Chord', 9, () => {
     const hdc = emu.readArg(0);
     const left = emu.readArg(1) | 0, top = emu.readArg(2) | 0;
     const right = emu.readArg(3) | 0, bottom = emu.readArg(4) | 0;
@@ -746,7 +704,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // PolyBezierTo(hdc, lppt, cCount)
-  gdi32.register('PolyBezierTo', 3, () => {
+  registerShape('PolyBezierTo', 3, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const count = emu.readArg(2);
@@ -777,7 +735,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // PolylineTo(hdc, lppt, cCount)
-  gdi32.register('PolylineTo', 3, () => {
+  registerShape('PolylineTo', 3, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const count = emu.readArg(2);
@@ -804,7 +762,7 @@ export function registerDraw(emu: Emulator): void {
   const PT_CLOSEFIGURE = 0x01;
   const PT_LINETO = 0x02;
   const PT_BEZIERTO = 0x04;
-  gdi32.register('PolyDraw', 4, () => {
+  registerShape('PolyDraw', 4, () => {
     const hdc = emu.readArg(0);
     const ptsPtr = emu.readArg(1);
     const typesPtr = emu.readArg(2);
@@ -885,7 +843,7 @@ export function registerDraw(emu: Emulator): void {
   });
 
   // AngleArc(hdc, x, y, radius, startAngle, sweepAngle)
-  gdi32.register('AngleArc', 6, () => {
+  registerShape('AngleArc', 6, () => {
     const hdc = emu.readArg(0);
     const x = emu.readArg(1) | 0;
     const y = emu.readArg(2) | 0;

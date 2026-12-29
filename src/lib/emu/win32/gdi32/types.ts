@@ -35,7 +35,18 @@ export interface DCInfo {
   /** Number of unmatched SaveDC calls on this DC (like Wine's save_level).
    *  Used by releaseChildDC to pop all remaining saves when the DC is released. */
   saveLevel?: number;
+  /** Origin of the DC when the canvas state under its clipping was saved; unset without clipping */
+  clipSavedAt?: { x: number; y: number };
+  /** States pushed by Win32 SaveDC, oldest first */
+  saved?: SavedDC[];
 }
+
+/** The attributes SaveDC keeps and RestoreDC brings back */
+export type SavedDC = Pick<DCInfo,
+  'selectedPen' | 'selectedBrush' | 'selectedFont' | 'textColor' | 'bkColor' | 'bkMode'
+  | 'penPosX' | 'penPosY' | 'rop2' | 'textAlign' | 'mapMode' | 'windowOrgX' | 'windowOrgY'
+  | 'viewportOrgX' | 'viewportOrgY' | 'stretchBltMode' | 'polyFillMode'
+  | 'windowExtX' | 'windowExtY' | 'viewportExtX' | 'viewportExtY' | 'clipSavedAt'>;
 
 export interface BitmapInfo {
   width: number;

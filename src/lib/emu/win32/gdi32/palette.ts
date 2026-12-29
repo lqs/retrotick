@@ -33,6 +33,10 @@ export function registerPalette(emu: Emulator): void {
 
   gdi32.register('RealizePalette', 1, () => 0);
 
+  // UpdateColors(hdc) — refreshes client-area colors after a palette change.
+  // Returns 0 (no unmatched entries) since we render in true color.
+  gdi32.register('UpdateColors', 1, () => 0);
+
   gdi32.register('GetPaletteEntries', 4, () => {
     const hPal = emu.readArg(0);
     const iStart = emu.readArg(1);

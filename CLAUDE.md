@@ -20,48 +20,52 @@ No test runner or linter scripts are configured.
 
 **PE/NE Parsing** (`src/lib/pe/`): Binary parsing of Windows executables. `parse.ts` handles PE header parsing and resource directory tree walking. Each `extract-*.ts` file handles one resource type (bitmap, icon, cursor, dialog, menu, string, version, accelerator, AVI, WAV, manifest, Delphi DFM, imports, exports). `decode-dib.ts` handles DIB-to-image conversion. RVA-to-file-offset mapping converts virtual addresses to actual file positions.
 
-**x86 CPU** (`src/lib/emu/x86/`): Modular instruction execution:
-- `cpu.ts` — CPU class with register accessors, flag get/set, push/pop, fetch, alu(), testCC()
-- `flags.ts` — `materializeFlags()` for lazy flag evaluation
-- `lazy-op.ts` — Lazy operation type definitions
-- `decode.ts` — ModRM/SIB decoding, segment override, writeModRM
-- `dispatch.ts` — Main instruction dispatch switch
-- `ops-0f.ts` — Two-byte 0F opcode handler (Jcc/SETcc/CMOVcc/MOVZX/MOVSX/IMUL)
-- `ops-0f-ext.ts` — Extended 0F opcodes (BT/BSF/BSR/SHLD/SHRD/XADD/CMPXCHG/BSWAP/RDTSC)
-- `fpu.ts` — FPU helpers (fpuPush/fpuPop/fpuST/fpuSetST) + dispatcher
-- `fpu-d8db.ts` — FPU opcodes D8-DB
-- `fpu-dcdf.ts` — FPU opcodes DC-DF
-- `shift.ts` — Shift/rotate operations (SHL/SHR/SAR/ROL/ROR/RCL/RCR/SHLD/SHRD)
-- `string.ts` — String instructions (REP MOVS/STOS/CMPS/SCAS/LODS)
+**x86 execution**: all x86 code runs on [v86](https://github.com/copy/v86) (npm `v86`, `public/v86.wasm`, which must be copied from the package's `build/` after an update); there is no interpreter of our own. Each kind of program gets its own set-up:
+- DOS (MZ/COM) — `machine/dos-machine.ts`: a bare PC, real mode at power-on. BIOS and DOS services trap to JS (`dos/`)
+- Win16 (NE) — `machine/ne-machine.ts`: ring 3 on LDT selectors
+- Win32 (PE) — `v86/kernel-*.ts`: ring 3 with a page directory per process, `int 0x2E` API thunks, preemptive threads
+- WinCE (PE, ARM) — `arm/`: a separate ARM interpreter; `emu.cpu` is undefined there
+
+`src/lib/emu/machine/` holds what the first two share: `v86-host.ts` (v86 instance, port dispatch), `guest-cpu.ts` / `register-file.ts` (register access), `guest-memory.ts` (JS view of guest RAM), `pic.ts` (8259 state), `trap.ts` (guest → JS trap).
+
+`src/lib/emu/v86/` holds the Win32 kernel: `kernel-runtime.ts` (scheduler, API dispatch, callbacks), `kernel-bootstrap.ts` (process creation), `kernel-pe.ts` (image loading), `kernel-stub.ts` (GDT/IDT/trap stubs), `faults.ts` (CPU exceptions → SEH), `addrspace.ts` (page tables), `kernel-adapters.ts` (CPU/memory views for API handlers), `kconst.ts` (layout constants).
+
+A program started with CreateProcess gets a window and an emulator of its own (`emu.onCreateProcess`), or shares the console of its parent (`emu.onCreateChildConsole`); without a UI it runs on the parent's kernel.
+
+An API handler that calls guest code as its last step should use `emu.tailCallWndProc`, and one that waits should use `emu.parkThen` (or `emu.suspendCall`, when it only waits for a result); `callWndProc`/`callCallback` run the guest synchronously, where nothing can wait.
 
 **Emulator Core** (`src/lib/emu/`):
-- `memory.ts` — Linear 32-bit address space with segment translation and ANSI code page support
+- `memory.ts` — Base class for guest memory (sparse storage of its own) with string and ANSI code page support
 - `emulator.ts` — Emulator class with fields, heap/virtual alloc, arg reading, timer mgmt, delegates; `ApiDef`, `Win32Dll`, `Win16Module` for unified API registration
 - `thread.ts` — Thread state management
 - `pe-loader.ts` / `ne-loader.ts` / `mz-loader.ts` — Load PE32, NE (16-bit), and MZ (DOS) executables into memory
-- `emu-exec.ts` — tick(), callWndProc(), callWndProc16(), completeThunk(), resume()
+- `emu-exec.ts`, `emu-exec16.ts`, `emu-exec-dos.ts`, `emu-exec-arm.ts` — run loop, callWndProc(), completeThunk() per kind of program
 - `emu-load.ts` — load() and findResourceEntry()
 - `emu-thunks-pe.ts` — Win32 thunk table builder, IAT verification, TEB init
 - `emu-thunks-ne.ts` — Win16 thunk table builder, resource string reader
 - `emu-render.ts` — fillTextBitmap, renderChildControls, sendDrawItem
-- `emu-render-controls.ts` — renderButton, renderStatic, renderEdit
 - `emu-window.ts` — DC management, canvas setup, SEH dispatch, resource loading
-- `dos-int.ts` — DOS INT 21h interrupt services for MZ executables
+- `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks
+- `system-files.ts` — files that come with the emulated PC (`public/dos/`). DPMI is not emulated: DJGPP programs start the real `C:\CWSDPMI.EXE`, which runs inside v86
 - `file-manager.ts` — Virtual filesystem backed by IndexedDB
+- `code-page.ts` — choosing the ANSI code page from a program's or DLL's text
+- `key-translation.ts` — scan codes, virtual keys and characters, for Win16 and Win32
 - `cp437.ts` — CP437 (DOS) character encoding table
 - `format.ts` — Formatting utilities
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
-- `kernel32/` — atom, console, env, file, heap, locale, module, process, profile, resource, string, sync, sysinfo, tls
-- `user32/` — clipboard, create-window, dialog, focus, input, menu, message, misc, paint, rect, register-class, resource, scroll, text, timer, window-long, wndproc
+- `kernel32/` — atom, console, create-process, env, file, file-mapping, heap, locale, module, process, profile, resource, string, sync, sysinfo, temp-file, tls, virtual-memory, waits
+- `user32/` — clipboard, create-window, cursor, dialog, focus, hooks, input, menu, message, misc, paint, rect, register-class, resource, scroll, text, timer, window-long, wndproc
 - `gdi32/` — bitmap, brush, dc, draw, metafile, palette, region, select, text
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs
-- `shell32.ts`, `winspool.ts`, `winmm.ts`, `ws2_32.ts` — misc DLLs
+- `shell32.ts`, `winspool.ts`, `winmm.ts` (`winmm-mmio.ts`, `winmm-mixer.ts`), `dplayx.ts`, `msvfw32.ts`, `ws2_32.ts` — misc DLLs
 - `msvcrt.ts` — C runtime (cdecl)
 - `opengl32.ts`, `gl-context.ts`, `glu32.ts` — OpenGL 1.x → WebGL2
-- `ddraw.ts` — DirectDraw stubs
+- `ddraw/` — DirectDraw 1–7: surfaces, blits, palettes, flips (`display.ts` shows the picture and times the frames)
+- `dsound/` — DirectSound buffers mixed into Web Audio
+- `com-object.ts`, `com-class.ts` — COM objects implemented here
 - `ole32.ts`, `oleaut32.ts` — COM/OLE stubs
 - `psapi.ts`, `shlwapi.ts`, `iphlpapi.ts`, `msacm32.ts`, `version.ts` — misc
 - `handles.ts` — Unified handle table

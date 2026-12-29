@@ -6,15 +6,20 @@ export interface WndClassInfo {
   cbWndExtra: number;
   hInstance: number;
   hIcon: number;
+  hIconSm?: number;
   hCursor: number;
   hbrBackground: number;
   menuName: number;
   className: string;
+  /** Class extra bytes, allocated on first use */
+  extraBytes?: Uint8Array;
   /** For superclassed controls: the base built-in class name (e.g. "EDIT" for Delphi's "TEdit") */
   baseClassName?: string;
 }
 
 export interface WindowInfo {
+  /** Set once EndDialog was called for this dialog */
+  endedDialog?: { result: number };
   hwnd: number;
   classInfo: WndClassInfo;
   wndProc: number;
@@ -29,6 +34,15 @@ export interface WindowInfo {
   title: string;
   visible: boolean;
   hMenu: number;
+  /** Menu-bar resource id for dialogs whose template specifies a MENU. The class
+   *  menu (classInfo.menuName) and hMenu cover the other cases; a window with
+   *  none of these has no menu bar (e.g. fully-skinned apps like Winamp). */
+  menuResId?: number;
+  /** Set when the app gave the window a custom shape via SetWindowRgn — it then
+   *  paints its own frame/titlebar (skinned apps like Winamp). We drop the
+   *  standard non-client area: client = whole window, no chrome caption/border. */
+  shaped?: boolean;
+  fullscreen?: boolean; // covers the screen of a DirectDraw display mode
   extraBytes: Uint8Array;
   userData: number;
   children?: Map<number, number>;

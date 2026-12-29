@@ -1,7 +1,8 @@
 import type { Emulator } from '../../emulator';
+import { toCanvasPoint } from './dc-state';
 import type { BitmapInfo } from './types';
 import {
-  SRCCOPY, NOTSRCCOPY, SRCPAINT, SRCAND, SRCINVERT, BLACKNESS, WHITENESS,
+  SRCCOPY, NOTSRCCOPY, SRCPAINT, SRCAND, SRCINVERT, BLACKNESS, WHITENESS, DSTINVERT,
   DSNA, PSDPXAX,
   SIZEOF_BITMAP,
 } from '../types';
@@ -12,6 +13,7 @@ import { decodeDib } from '../../../pe/decode-dib';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
 import { resolvePaletteColors } from './palette';
 import { emuCompleteThunk } from '../../emu-exec';
+import { drawWithRop2, rectBounds, rop3ToRop2, R2_COPYPEN, R2_NOT } from '../../gdi-rop2';
 
 export function registerBitmap(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -173,8 +175,6 @@ export function registerBitmap(emu: Emulator): void {
   });
 
   gdi32.register('GetObjectW', 3, emu.apiDefs.get('GDI32.DLL:GetObjectA')?.handler!);
-
-  gdi32.register('GetDIBits', 5, () => 0);
 
   gdi32.register('SetDIBitsToDevice', 12, () => {
     const hdc = emu.readArg(0);
@@ -441,6 +441,7 @@ export function registerBitmap(emu: Emulator): void {
     syncDibToCanvas(emu, srcDC);
     syncDibToCanvas(emu, dstDC);
 
+    const src = toCanvasPoint(srcDC, xSrc, ySrc);
     const srcBmp = emu.handles.get<BitmapInfo>(srcDC.selectedBitmap);
     const dstBmp = emu.handles.get<BitmapInfo>(dstDC.selectedBitmap);
     const srcMono = !!srcBmp?.monochrome;
@@ -448,7 +449,7 @@ export function registerBitmap(emu: Emulator): void {
 
     // Helper: get source pixels, applying mono↔color conversion as needed
     const getConvertedSrcData = (): ImageData => {
-      const raw = srcDC.ctx.getImageData(xSrc, ySrc, width, height);
+      const raw = srcDC.ctx.getImageData(src.x, src.y, width, height);
       const px = raw.data;
       if (srcMono && !dstMono) {
         // Mono→color: 0(black)→textColor, 1(white)→bkColor of dest DC
@@ -496,7 +497,7 @@ export function registerBitmap(emu: Emulator): void {
       if (srcMono || dstMono) {
         putResult(getConvertedSrcData());
       } else {
-        dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, width, height, xDst, yDst, width, height);
+        dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, width, height, xDst, yDst, width, height);
       }
     } else if (rop === NOTSRCCOPY) {
       const srcData = getConvertedSrcData();
@@ -546,8 +547,9 @@ export function registerBitmap(emu: Emulator): void {
       }
       putResult(dstData);
     } else if (rop === PSDPXAX) {
-      // Ternary ROP: where src=0 → pattern (brush), where src=1 → dest
-      // P ^ (D & (P ^ S)) — with mono→color conversion applied first
+      // Ternary ROP 0x00B8074A "PSDPxax": result = P ^ (S & (D ^ P)).
+      // Per bit: src=0 → pattern (brush), src=1 → dest. (mono→color applied to
+      // the source first, so a black/white mask yields S=0x00/0xFF channels.)
       const srcData = getConvertedSrcData();
       const dstData = getDstData();
       const brush = emu.getBrush(dstDC.selectedBrush);
@@ -555,15 +557,15 @@ export function registerBitmap(emu: Emulator): void {
       const pR = patColor & 0xFF, pG = (patColor >> 8) & 0xFF, pB = (patColor >> 16) & 0xFF;
       const sp = srcData.data, dp = dstData.data;
       for (let i = 0; i < sp.length; i += 4) {
-        dp[i]     = pR ^ (dp[i]     & (pR ^ sp[i]));
-        dp[i + 1] = pG ^ (dp[i + 1] & (pG ^ sp[i + 1]));
-        dp[i + 2] = pB ^ (dp[i + 2] & (pB ^ sp[i + 2]));
+        dp[i]     = pR ^ (sp[i]     & (dp[i]     ^ pR));
+        dp[i + 1] = pG ^ (sp[i + 1] & (dp[i + 1] ^ pG));
+        dp[i + 2] = pB ^ (sp[i + 2] & (dp[i + 2] ^ pB));
       }
       putResult(dstData);
     } else {
       // Default: SRCCOPY
       console.warn(`[GDI] BitBlt: unimplemented ROP 0x${(rop >>> 0).toString(16)} — falling back to SRCCOPY`);
-      dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, width, height, xDst, yDst, width, height);
+      dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, width, height, xDst, yDst, width, height);
     }
 
     emu.syncDCToCanvas(hdcDest);
@@ -572,7 +574,31 @@ export function registerBitmap(emu: Emulator): void {
 
   // OpenGL pixel format / swap support
   gdi32.register('ChoosePixelFormat', 2, () => 1); // return pixel format index 1
-  gdi32.register('DescribePixelFormat', 4, () => 1);
+  // Fill the PIXELFORMATDESCRIPTOR (40 bytes) with a standard 32-bit, double-
+  // buffered, OpenGL-capable RGBA format. Apps (e.g. OpenGL screensavers) call
+  // this to verify the format supports OpenGL via dwFlags; an unfilled struct
+  // lacks PFD_SUPPORT_OPENGL so they conclude "no OpenGL" and bail out.
+  gdi32.register('DescribePixelFormat', 4, () => {
+    const nBytes = emu.readArg(2);
+    const ppfd = emu.readArg(3);
+    if (ppfd && nBytes >= 40) {
+      for (let i = 0; i < 40; i += 4) emu.memory.writeU32(ppfd + i, 0);
+      const PFD_DOUBLEBUFFER = 0x1, PFD_DRAW_TO_WINDOW = 0x4, PFD_SUPPORT_OPENGL = 0x20;
+      emu.memory.writeU16(ppfd + 0, 40);                                          // nSize
+      emu.memory.writeU16(ppfd + 2, 1);                                           // nVersion
+      emu.memory.writeU32(ppfd + 4, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER);
+      emu.memory.writeU8(ppfd + 8, 0);                                            // iPixelType = PFD_TYPE_RGBA
+      emu.memory.writeU8(ppfd + 9, 32);                                           // cColorBits
+      emu.memory.writeU8(ppfd + 10, 8); emu.memory.writeU8(ppfd + 11, 16);        // red bits/shift
+      emu.memory.writeU8(ppfd + 12, 8); emu.memory.writeU8(ppfd + 13, 8);         // green bits/shift
+      emu.memory.writeU8(ppfd + 14, 8); emu.memory.writeU8(ppfd + 15, 0);         // blue bits/shift
+      emu.memory.writeU8(ppfd + 16, 8); emu.memory.writeU8(ppfd + 17, 24);        // alpha bits/shift
+      emu.memory.writeU8(ppfd + 23, 24);                                          // cDepthBits
+      emu.memory.writeU8(ppfd + 24, 8);                                           // cStencilBits
+      emu.memory.writeU8(ppfd + 26, 0);                                           // iLayerType = PFD_MAIN_PLANE
+    }
+    return 1; // one pixel format available
+  });
   gdi32.register('SetPixelFormat', 3, () => 1); // TRUE
   gdi32.register('SwapBuffers', 1, () => {
     const hdc = emu.readArg(0);
@@ -608,6 +634,15 @@ export function registerBitmap(emu: Emulator): void {
       }
     };
 
+    // v86 backend has its own scheduler driving frame pacing; the rAF-defer
+    // dance here would mis-resume an unrelated parked thunk (its deferred
+    // emuCompleteThunk targets whatever is parked at fire time). Just blit
+    // synchronously and return.
+    if (emu._v86Runtime) {
+      blitSwap();
+      return 1;
+    }
+
     // If glFinish already yielded in this frame, don't block again at SwapBuffers.
     if (emu.glSyncYieldedThisFrame) {
       blitSwap();
@@ -635,7 +670,6 @@ export function registerBitmap(emu: Emulator): void {
   gdi32.register('GetSystemPaletteUse', 1, () => 1); // SYSPAL_STATIC
   gdi32.register('SetSystemPaletteUse', 2, () => 1); // prev value
   gdi32.register('SetDIBColorTable', 4, () => 0);
-  gdi32.register('GetObjectType', 1, () => 0);
   gdi32.register('SetDIBits', 7, () => {
     // SetDIBits(hdc, hbm, uStartScan, cScanLines, lpvBits, lpbmi, fuColorUse)
     const _hdc = emu.readArg(0);
@@ -735,7 +769,8 @@ export function registerBitmap(emu: Emulator): void {
     if (!dstDC || !srcDC) return 0;
 
     syncDibToCanvas(emu, srcDC);
-    dstDC.ctx.drawImage(srcDC.canvas, xSrc, ySrc, wSrc, hSrc, xDst, yDst, wDst, hDst);
+    const src = toCanvasPoint(srcDC, xSrc, ySrc);
+    dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, wSrc, hSrc, xDst, yDst, wDst, hDst);
     emu.syncDCToCanvas(hdcDest);
     return 1;
   });
@@ -747,8 +782,8 @@ export function registerBitmap(emu: Emulator): void {
     const hdc = emu.readArg(0);
     const x = emu.readArg(1) | 0;
     const y = emu.readArg(2) | 0;
-    const w = emu.readArg(3);
-    const h = emu.readArg(4);
+    const w = emu.readArg(3) | 0;
+    const h = emu.readArg(4) | 0;
     const rop = emu.readArg(5);
 
     const dc = emu.getDC(hdc);
@@ -760,12 +795,15 @@ export function registerBitmap(emu: Emulator): void {
     } else if (rop === WHITENESS) {
       dc.ctx.fillStyle = '#fff';
       dc.ctx.fillRect(x, y, w, h);
+    } else if (rop === DSTINVERT) {
+      drawWithRop2(dc, R2_NOT, () => dc.ctx.fillRect(x, y, w, h), rectBounds(x, y, w, h));
     } else {
-      // PATCOPY: fill with brush
       const brush = emu.getBrush(dc.selectedBrush);
       if (brush && !brush.isNull) {
-        dc.ctx.fillStyle = colorToCSS(brush.color);
-        dc.ctx.fillRect(x, y, w, h);
+        drawWithRop2(dc, rop3ToRop2(rop) || R2_COPYPEN, () => {
+          dc.ctx.fillStyle = colorToCSS(brush.color);
+          dc.ctx.fillRect(x, y, w, h);
+        }, rectBounds(x, y, w, h));
       }
     }
 

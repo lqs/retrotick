@@ -4,15 +4,9 @@ export interface DosSettings {
   /** Text mode renderer: 'dom' allows text selection, 'canvas' eliminates
    *  sub-pixel rendering artifacts in Chrome but disables text selection. */
   textRenderer: 'dom' | 'canvas';
-  /** Enable experimental WASM JIT compiler for DOS programs. */
-  jitEnabled: boolean;
-  /** DPMI 0.9 host (for programs using DPMI directly or via CWSDPMI). */
-  dpmi: boolean;
-  /** V86 mode for DOS programs (EMM386-like — DOS/4GW takes its VCPI path). */
-  v86: boolean;
   /** XMS driver (extended memory above 1MB). */
   xms: boolean;
-  /** EMS/VCPI driver (expanded memory + V86 PM interface). */
+  /** EMS driver (expanded memory). */
   ems: boolean;
   /** Sound Blaster emulation. */
   soundBlaster: boolean;
@@ -32,9 +26,6 @@ const STORAGE_KEY = 'retrotick-dos';
 
 const DEFAULTS: DosSettings = {
   textRenderer: 'canvas',
-  jitEnabled: false,
-  dpmi: false,
-  v86: false,
   xms: true,
   ems: true,
   soundBlaster: true,

@@ -1,8 +1,9 @@
+import { WM_COMMAND } from './win32/types';
 import { Memory } from './memory';
-import { CPU } from './x86/cpu';
-import { FlatMemory, OFF_ENTRY } from './x86/flat-memory';
-import { compileWasmRegion, type WasmCompiledRegion } from './x86/wasm-module';
+import type { X86Cpu } from './backend';
+import type { DosMemory } from './machine/dos-machine';
 import { ArmCPU, SP as ARM_SP, LR as ARM_LR, PC as ARM_PC } from './arm/cpu';
+import type { PcDevices } from './dos/devices';
 import type { LoadedPE } from './pe-loader';
 import type { LoadedNE, NEResourceEntry } from './ne-loader';
 import { HandleTable } from './win32/handles';
@@ -22,9 +23,14 @@ import type { FileManager } from './file-manager';
 import { renderChildControls as _renderChildControls, notifyControlOverlays as _notifyControlOverlays } from './emu-render';
 import { getDC as _getDC, getWindowDC as _getWindowDC, promoteToMainWindow as _promoteToMainWindow, setupCanvasSize as _setupCanvasSize, beginPaint as _beginPaint, endPaint as _endPaint, syncDCToCanvas as _syncDCToCanvas, releaseChildDC as _releaseChildDC, dispatchToSehHandler as _dispatchToSehHandler, getBrush as _getBrush, getPen as _getPen, loadBitmapResource as _loadBitmapResource, loadBitmapResourceFromModule as _loadBitmapResourceFromModule, loadBitmapResourceByName as _loadBitmapResourceByName, loadCursorResourceByName as _loadCursorResourceByName, loadStringResource as _loadStringResource, loadIconResource as _loadIconResource } from './emu-window';
 import { emuLoad, emuFindResourceEntry } from './emu-load';
-import { emuTick, emuCallWndProc, emuCallWndProc16, emuCallNative, emuCallCallback } from './emu-exec';
+import { raiseSehException as _raiseSehException } from './win32/kernel32/process';
+import { allocNeHeap } from './ne-heap';
+import { emuCallWndProc16 } from './emu-exec16';
+import { emuTick, emuCallWndProc, emuCallCallback, emuCompleteThunk } from './emu-exec';
 import { emuTickARM, emuCallWndProcARM } from './emu-exec-arm';
-import { Thread } from './thread';
+import { Thread, type WndProcFrame } from './thread';
+import type { ChildProcess } from './win32/kernel32/create-process';
+import type { KernelRuntime } from './v86/kernel-runtime';
 
 export { fillTextBitmap } from './emu-render';
 export { Thread } from './thread';
@@ -112,6 +118,17 @@ export interface ControlOverlay {
   mdiChildren?: ControlOverlay[];
   /** MDICLIENT clip rect for MDI children (absolute canvas coords) */
   mdiClientRect?: { x: number; y: number; w: number; h: number };
+}
+
+export interface PopupWindow {
+  hwnd: number;
+  title: string;
+  x: number;
+  y: number;
+  clientW: number;
+  clientH: number;
+  style: number;
+  controls: ControlOverlay[];
 }
 
 // Detect fullwidth characters (CJK, fullwidth forms, etc.) that occupy 2 console columns
@@ -287,8 +304,9 @@ export class Win16Module {
 }
 
 export class Emulator {
-  memory = new Memory();
-  cpu: CPU;
+  memory: Memory;
+  /** Set once a program is loaded */
+  cpu!: X86Cpu;
   handles = new HandleTable();
   canvas: HTMLCanvasElement | null = null;
   canvasCtx: CanvasRenderingContext2D | null = null;
@@ -305,6 +323,10 @@ export class Emulator {
   pe!: LoadedPE;
   peInfo!: PEInfo;
   arrayBuffer!: ArrayBuffer;
+
+  /** The kernel that runs Win32 programs; null for Win16, DOS and ARM ones */
+  _v86Runtime: unknown = null;
+  _v86Loaded: unknown = null;
 
   // Console (CUI) mode
   isConsole = false;
@@ -345,11 +367,13 @@ export class Emulator {
   // DOS (MZ) mode
   isDOS = false;
   dosMouse = createDosMouseState();
-  _mouseCallbackSavedSP = -1;
-  dosKeyBuffer: { ascii: number; scan: number }[] = [];
-  _dosWaitingForKey: false | 'read' | 'peek' = false;
+  /** Interrupt sources and ports of the PC a DOS program runs on */
+  dosDevices: PcDevices | null = null;
+  /** Characters typed so far for a DOS line input service */
+  _dosInputLine: number[] = [];
+  /** The last scancode sent was the E0 prefix of the next one */
+  _kbdAfterPrefix = false;
   _dosExtKeyPending?: number; // scan code pending for second getch() call on extended keys
-  _injectE0Pending = false;  // E0 prefix pending in injectHwKey fast path
   // EMS state
   _emsHandles?: Map<number, { pages: number; baseAddr: number }>;
   _emsNextHandle = 1;
@@ -357,19 +381,6 @@ export class Emulator {
   _emsMapping?: number[];  // 4 physical page mappings
   _emsSavedMaps?: Map<number, number[]>;  // saved page map states (AH=47/48)
   _emsHandleNames?: Map<number, string>; // EMS 4.0 handle names (AH=53)
-  _vcpiNextPage?: number;  // VCPI page allocator (page frame number)
-  _vcpiPrivateArea?: number;   // VCPI host private area base address
-  _vcpiSavedIVT?: Uint16Array; // V86 IVT segment values saved before first PM entry
-  _vcpiPmGdtBase?: number; // Saved PM GDT/IDT for VCPI V86→PM restore
-  _vcpiPmGdtLimit?: number;
-  _vcpiPmIdtBase?: number;
-  _vcpiPmIdtLimit?: number;
-  _vcpiLastClientGdtBase?: number;  // Last non-empty client GDT seen on DE0C
-  _vcpiLastClientGdtLimit?: number;
-  _vcpiDebugRegs?: number[]; // VCPI DR0-3, DR6, DR7, reserved×2 (set/read via INT 67h DE08/DE09)
-  _dosPendingSoftwareIret = 0;
-  _dosKeyConsumedThisTick = false;
-  _dosHwKeyReadThisTick = false;
   _dosDTA = 0;
   _dosDtaSeg?: number;
   /** Win16 local heap relocation tracking (set by kernel/memory.ts) */
@@ -377,16 +388,6 @@ export class Emulator {
   _dosDtaOfs?: number;
   _dosPSP = 0;
   _dosLoadSegment = 0;
-  _cr0 = 0x12;        // CR0 — MP (bit 1) + ET (bit 4): Pentium post-BIOS state with FPU present
-  _cr2 = 0;           // CR2 — last #PF faulting linear address (read by guest #PF handler)
-  _cr3 = 0;           // Control Register 3 (page directory base) — stored for read-back, paging not actually performed
-  _gdtBase = 0;       // GDT linear base address
-  _gdtLimit = 0;      // GDT limit
-  _idtBase = 0;       // IDT linear base address
-  _idtLimit = 0;      // IDT limit
-  _ldtr = 0;          // Local Descriptor Table Register (selector)
-  _tr = 0;            // Task Register (selector)
-  _dpmiState?: import('./dos/dpmi').DpmiState;  // DPMI host state (set on PM entry)
   _dosFiles = new Map<number, { data: Uint8Array; pos: number; name: string; isDevice?: boolean }>();
   _dosNextHandle = 5; // 0-4 are stdin/stdout/stderr/stdaux/stdprn
   _dosFreedHandles: number[] = []; // recycled handle pool
@@ -398,13 +399,10 @@ export class Emulator {
   _dosFindState: { entries: { name: string; size: number; isDir: boolean }[]; index: number; pattern: string } | null = null;
   _dosFileOpenPending = false;
   _dosLastTimerTick = 0;
-  /** When set, skip the wall-clock gate on PIT IRQ0 — used by cycle-only
-   *  pacing mode where the dispatcher fires the timer purely off cpuSteps. */
-  _pitCycleOnly = false;
-  /** Ring buffer of recent EIPs, used for "wild EIP" post-mortems. */
-  _eipHistory?: Uint32Array;
   _eipHistIdx = 0;
   _dosHalted = false;
+  /** A20 gate as programs see it; the machine itself never masks the address line */
+  _a20Enabled = false;
   _dosVerifyFlag = false;
   _dosInDOSAddr = 0;
   /** Saved parent state for DOS EXEC (INT 21h AH=4Bh) — supports nesting */
@@ -423,22 +421,6 @@ export class Emulator {
   _dosUcdosStubSeg = 0;
   /** I/O port data (for IN/OUT instructions) */
   _ioPorts = new Map<number, number>();
-  /** Pending hardware interrupts to fire at next tick */
-  _pendingHwInts: number[] = [];
-
-  // PIC (Programmable Interrupt Controller) state
-  _picMasterMask = 0x00;  // IMR: 0 = enabled, 1 = masked
-  _picSlaveMask = 0x00;
-  _picMasterICW = 0;      // ICW sequence counter (0 = ready for OCW)
-  _picSlaveICW = 0;
-  _picMasterBase = 0x08;  // IRQ0-7 interrupt vector base (ICW2, default=0x08)
-  _picSlaveBase = 0x70;   // IRQ8-15 interrupt vector base (ICW2, default=0x70)
-  _picMasterISR = 0x00;   // In-Service Register (bits set for IRQs being handled)
-  _picSlaveISR = 0x00;
-  _picMasterIRR = 0x00;   // Interrupt Request Register
-  _picSlaveIRR = 0x00;
-  _picMasterReadISR = false; // true = read ISR on port 0x20, false = read IRR
-  _picSlaveReadISR = false;
 
   // PIT (Programmable Interval Timer) state
   _pitCounters = [0xFFFF, 0x0012, 0xFFFF]; // Counter 0/1/2 reload values
@@ -449,31 +431,16 @@ export class Emulator {
   _pitAccessModes = [3, 3, 3];             // 1=LSB, 2=MSB, 3=LSB then MSB
   _pitWriteHigh = [false, false, false];    // Byte toggle for 16-bit writes
   _pitStartTime = [0, 0, 0];               // performance.now() when each counter was last programmed
-  _pitInsnCount = 0;                        // instruction counter for PIT timing in DOS mode
   _pitLastTotalTicks = [0, 0, 0];          // last total PIT ticks seen (ensures monotonic advance)
 
-  // WASM JIT (DOS programs only)
-  wasmJitEnabled = false; // set to true to enable WASM JIT for DOS programs
 
   // DOS feature flags (from DosSettings, applied at load time)
-  dosEnableDpmi = true;
-  /** Start DOS MZ programs in pseudo-V86 (PE=1, VM=1) so DOS/4GW and
-   *  DOS/4GW Pro detect a V86-under-monitor environment and take their
-   *  VCPI client path. Keeps realMode=true so segment addressing stays
-   *  sel*16 — the CPU is "V86-flavored real mode" like EMM386. */
-  dosEnableV86 = true;
   dosEnableXms = true;
   dosEnableEms = true;
   dosEnableSoundBlaster = true;
   dosEnableAdlib = true;
   dosEnableGus = true;
   dosSpeedFactor = 1; // 1 = full speed, 0.5 = half, 0.25 = quarter
-  flatMemory: FlatMemory | null = null;  // created lazily for DOS programs
-  wasmRegions = new Map<number, WasmCompiledRegion>();  // EIP-base → compiled region
-  _wasmPending = new Set<number>();  // addresses with pending compilations
-  _wasmHotness = new Map<number, number>();  // address → hit count
-  _wasmBlacklist = new Set<number>();  // regions that consistently fail — never recompile
-  _wasmFlatSynced = false;  // true after initial flat memory sync
 
   // VGA state
   vga = new VGAState();
@@ -491,11 +458,11 @@ export class Emulator {
     this.vga.onUnchainedChange = (unchained: boolean) => {
       if (unchained) {
         // Mode X: activate planar memory hook and clear planes
-        this.cpu.mem.setVgaPlanar(this.vga);
+        (this.memory as DosMemory).setVgaPlanar(this.vga);
         this.vga.clearPlanes();
       } else {
         // Back to Chain-4 linear mode 13h
-        this.cpu.mem.setVgaPlanar(null);
+        (this.memory as DosMemory).setVgaPlanar(null);
       }
     };
     this.vga.onFramebufferResize = () => this.onVideoModeChange?.();
@@ -515,6 +482,9 @@ export class Emulator {
   // Screen dimensions (set by UI to browser viewport size)
   screenWidth = 800;
   screenHeight = 600;
+  screenBpp = 32;
+  /** The program waited for its last frame, so an idle PeekMessage need not wait once more */
+  frameYielded = false;
 
 
   // Command line arguments (e.g. "/s" for screensavers)
@@ -575,7 +545,7 @@ export class Emulator {
   // Loaded DLL exports: dllName (lowercase) → { base, exports[] }
   // Shared between startup pre-loading (emu-load.ts) and runtime LoadLibrary (kernel32/module.ts)
   loadedDllExports = new Map<string, { base: number; exports: { ordinal: number; name: string | null; rva: number; forwardedTo: string | null }[] }>();
-  // Dynamic thunk allocator (for GetProcAddress on loaded DLLs)
+  // ARM: next free address for thunks made at run time
   dynamicThunkPtr = 0;
 
   // State
@@ -610,7 +580,6 @@ export class Emulator {
   exitCode = 0;
   stopped = false;
   _sysmsgTablesAddr = 0;
-  _perfCounter = 0;
 
   // XMS (Extended Memory Specification) state
   _xmsHandles = new Map<number, { base: number; size: number; lockCount: number }>();
@@ -625,7 +594,6 @@ export class Emulator {
   // Threading
   threads: Thread[] = [];
   currentThread: Thread | null = null;
-  nextThreadId = 1;
   // Compatibility getters/setters that delegate to currentThread
   private _fallbackWaitingForMessage = false;
   get waitingForMessage(): boolean {
@@ -682,32 +650,23 @@ export class Emulator {
     if (this.currentThread) this.currentThread._wndProcSetupPending = v;
   }
 
-  get _wndProcFrames(): Array<{
-    savedEBX: number; savedEBP: number; savedESI: number; savedEDI: number;
-    savedDS?: number; savedSP?: number;
-    outerStackBytes: number;
-    outerCompleter: (emu: Emulator, retVal: number, stackBytes: number) => void;
-  }> {
-    return this.currentThread ? this.currentThread._wndProcFrames : [];
-  }
-  set _wndProcFrames(v: Array<{
-    savedEBX: number; savedEBP: number; savedESI: number; savedEDI: number;
-    savedDS?: number; savedSP?: number;
-    outerStackBytes: number;
-    outerCompleter: (emu: Emulator, retVal: number, stackBytes: number) => void;
-  }>) {
-    if (this.currentThread) this.currentThread._wndProcFrames = v;
-  }
+  get _wndProcFrames(): WndProcFrame[] { return this.currentThread?._wndProcFrames ?? []; }
+  set _wndProcFrames(v: WndProcFrame[]) { if (this.currentThread) this.currentThread._wndProcFrames = v; }
 
   // Window system
   mainWindow = 0;
   capturedWindow = 0;
   focusedWindow = 0;
+  activeWindow = 0; // active top-level window (Win32)
+  /** GetLastError value of the running thread */
+  lastError = 0;
   findState?: { term: string; lastIndex: number };
   // Exposed from wndproc.ts for RegisterWindowMessage dedup
   registerWindowMessage?: (name: string) => number;
   // Exposed from message.ts: built-in control message handler + callable
   // wndProc thunks for built-in classes (superclassing via GetClassInfo)
+  /** DispatchMessage; `after` turns the window procedure's result into the API's */
+  _dispatchMessage?: (msg: WinMsg, after?: (ret: number) => number | undefined) => number | undefined;
   _handleBuiltinMessage?: (hwnd: number, message: number, wParam: number, lParam: number, wide?: boolean) => number | null;
   _builtinWndProcA = 0;
   _builtinWndProcW = 0;
@@ -720,14 +679,30 @@ export class Emulator {
   glSyncYieldedThisFrame = false;
   glSyncAwaitingSwap = false;
   keyStates = new Set<number>(); // Currently pressed virtual key codes
+  /** Mouse position relative to the client area of a window (0: the screen) */
+  pointer = { hwnd: 0, x: 0, y: 0 };
+  /** The part of the screen that the mouse cannot leave */
+  cursorClip: { left: number; top: number; right: number; bottom: number } | null = null;
+  /** ShowCursor: the cursor is hidden below 0 */
+  cursorDisplayCount = 0;
+  keyChars = new Map<number, number>(); // Virtual key code → character it had when it was last pressed
   configuredLcid = 0x0409; // Set from regional settings at load time
   windowDCs = new Map<number, number>();
   private timers = new Map<string, number>();
   /** Multimedia timers (timeSetEvent) — callback invoked during tick */
-  _mmTimers = new Map<number, { callback: number; dwUser: number; delay: number; periodic: boolean; nextFire: number }>();
+  /** SetEvent for the emulator's own use */
+  _signalEvent?: (handle: number) => void;
+  /** Give a new thread its copy of the modules' static TLS data */
+  _initThreadTls?: (tebVA: number) => void;
+  /** To be called when a thread that others may wait for has ended */
+  _waitObjectsChanged?: () => void;
 
   // CBT hooks (WH_CBT = 5)
   cbtHooks: { lpfn: number; hMod: number }[] = [];
+  /** Hooks of the other types, the newest first */
+  hooks: { idHook: number; lpfn: number; hMod: number }[] = [];
+  /** The one that is being called, for CallNextHookEx */
+  currentHook: { idHook: number; lpfn: number; hMod: number } | null = null;
 
   // Window class registry
   windowClasses = new Map<string, WndClassInfo>();
@@ -783,6 +758,22 @@ export class Emulator {
     currentReg: number;
     dispCtxAddr: number;
   } | null = null;
+  // Address an SEH handler returns to (traps back into handleSehDispatchReturn).
+  // It is a per-process `int 0x2E` shim, so the return traps into the kernel.
+  _sehReturnVA = 0;
+  // Ring3 kernel hook: mint a callable `int 0x2E` thunk VA for a runtime-resolved
+  // API (GetProcAddress). Returns 0 for unimplemented APIs.
+  _kernelGetProcThunk: ((dll: string, name: string) => number) | null = null;
+  // Ring3 kernel hook: load a real DLL (from additionalFiles) into the process
+  // address space at runtime and run its DllMain. Returns module base, 0 if not
+  // available.
+  _kernelLoadLibrary: ((name: string, data?: ArrayBuffer) => number) | null = null;
+  // Ring3 kernel hook: mint a callable `int 0x2E` thunk VA bound to a JS handler,
+  // for synthesized COM vtables (DirectDraw/DirectSound/…). Returns the thunk VA.
+  _kernelMakeComThunk: ((name: string, stackBytes: number, handler: () => number | undefined) => number) | null = null;
+  // Ring3 kernel hook: patch the `ret N` stack-cleanup imm of a COM thunk minted
+  // by _kernelMakeComThunk (callers set arg counts after vtable construction).
+  _kernelSetThunkRet: ((thunkVA: number, stackBytes: number) => void) | null = null;
 
   drawItemStructAddr = 0;
 
@@ -830,6 +821,8 @@ export class Emulator {
   onShowDialog?: (info: DialogInfo) => void;
   onCloseDialog?: () => void;
   onControlsChanged?: (controls: ControlOverlay[]) => void;
+  /** Top-level windows other than the main one, bottom to top */
+  onPopupsChanged?: (popups: PopupWindow[]) => void;
   onMenuChanged?: () => void;
   onCrash?: (eip: string, description: string) => void;
   onExit?: () => void;
@@ -838,13 +831,15 @@ export class Emulator {
   missingDlls: string[] = [];
   /** Callback when a DLL is discovered missing at runtime (LoadLibrary) */
   onMissingDll?: (dllName: string) => void;
-  onCreateProcess?: (exeName: string, commandLine: string) => void;
-  onCreateChildConsole?: (exeName: string, commandLine: string, hProcess: number) => void;
+  onCreateProcess?: (child: ChildProcess) => void;
+  /** Like onCreateProcess, for a console program that shares the console of this one */
+  onCreateChildConsole?: (child: ChildProcess) => void;
+  nextChildPid = 0x200;
+  /** Tells the process that started this one */
+  onProcessEnd?: (exitCode: number) => void;
   /** Callback to open a Windows Help (.hlp) file in the built-in viewer */
   onOpenHelp?: (fileBytes: ArrayBuffer, fileName: string) => void;
 
-  _childProcessWaiting = false;
-  _childProcessResume: { stackBytes: number; retVal: number; completer: (emu: Emulator, stackBytes: number, retVal: number) => void } | null = null;
   /** Callback to show browser file picker (open/save). Returns file info or null if cancelled. */
   onFileDialog?: (type: 'open' | 'save', filter?: string, title?: string) => Promise<{ name: string; data: ArrayBuffer } | null>;
   menuItems?: MenuItem[];
@@ -865,6 +860,10 @@ export class Emulator {
     info: DialogInfo;
     result: number;
     ended: boolean;
+    /** Lets the message loop notice that the dialog ended */
+    wake?: () => void;
+    /** The user pressed OK or Cancel in the UI, which hid the dialog */
+    dismissed?: boolean;
   } | null = null;
   _dialogResolve: ((result: number) => void) | null = null;
   _dialogPumpTimer: ReturnType<typeof setInterval> | null = null;
@@ -883,8 +882,27 @@ export class Emulator {
     if (this._dialogPumpTimer !== null) { clearInterval(this._dialogPumpTimer); this._dialogPumpTimer = null; }
     const resolve = this._dialogResolve;
     this._dialogResolve = null;
-    const wnd = this.dialogState ? this.handles.get(this.dialogState.hwnd) : null;
-    if (wnd) this.handles.free(this.dialogState!.hwnd);
+    const dlgHwnd = this.dialogState ? this.dialogState.hwnd : 0;
+    const wnd = dlgHwnd ? this.handles.get(dlgHwnd) : null;
+    if (wnd) this.handles.free(dlgHwnd);
+
+    // A modal dialog shown before the real main window was sized (e.g. a
+    // first-run wizard launched from the app window's WM_CREATE) may have been
+    // promoted to mainWindow. Once it closes, restore the best overlapped
+    // top-level window so the app's real window becomes visible again.
+    if (dlgHwnd && dlgHwnd === this.mainWindow) {
+      const WS_CHILD = 0x40000000;
+      const WS_POPUP = 0x80000000;
+      this.mainWindow = 0;
+      for (const [h, cand] of this.handles.findByType<WindowInfo>('window')) {
+        if (cand && cand.visible && cand.width > 0 && cand.height > 0
+            && !(cand.style & WS_CHILD) && !(cand.style & WS_POPUP) && !cand.parent
+            && cand.wndProc && !cand.dlgProc) {
+          this.promoteToMainWindow(h, cand);
+          break;
+        }
+      }
+    }
     // Pop outer dialog from stack (if any)
     const outer = this._dialogStack.pop();
     if (outer) {
@@ -922,14 +940,21 @@ export class Emulator {
     // This is what Windows does when the user clicks a button — the dialog proc
     // handles WM_COMMAND/IDOK, calls GetDlgItemInt/GetDlgItemText, then EndDialog.
     const ds = this.dialogState;
+    if (ds.wake) {
+      // The dialog's own message loop handles the click and closes it if the app agrees
+      ds.dismissed = true;
+      const button = this.handles.get<WindowInfo>(ds.hwnd)?.children?.get(action) ?? 0;
+      this.postMessage(ds.hwnd, WM_COMMAND, action, button);
+      return;
+    }
     if (!ds.ended) {
       const dlgWnd = this.handles.get<WindowInfo>(ds.hwnd);
       const wndProc = dlgWnd?.wndProc || ds.dlgProc;
       if (wndProc) {
-        const WM_COMMAND = 0x0111;
         const savedEIP = this.cpu.eip;
         const savedESP = this.cpu.reg[4];
         const savedWaiting = this.waitingForMessage;
+        const prevStackDepth = this._dialogStack.length;
         this.waitingForMessage = false;
         const buttonHwnd = dlgWnd?.children?.get(action) ?? 0;
         if (this.ne) {
@@ -938,6 +963,15 @@ export class Emulator {
         } else {
           // Win32: wParam = MAKEWPARAM(controlId, BN_CLICKED=0); lParam = button hwnd
           this.callWndProc(wndProc, ds.hwnd, WM_COMMAND, action, buttonHwnd);
+        }
+        // The dlgProc may open a NESTED modal dialog while handling the click
+        // (e.g. a multi-page wizard whose "Next" pushes the next page as a fresh
+        // DialogBoxParam). That nested dialog suspends the CPU at a deeper frame;
+        // restoring EIP/ESP here would corrupt its suspension point, and the
+        // original dialog must stay alive underneath it. Detect this and bail out,
+        // leaving the nested dialog active.
+        if (this._dialogStack.length > prevStackDepth && !ds.ended) {
+          return;
         }
         this.cpu.eip = savedEIP;
         this.cpu.reg[4] = savedESP;
@@ -971,7 +1005,7 @@ export class Emulator {
   }
 
   constructor() {
-    this.cpu = new CPU(this.memory);
+    this.memory = new Memory();
     // Pre-allocate a default IDC_ARROW cursor so currentCursor is never 0
     this.currentCursor = this.handles.alloc('cursor', { css: 'default' });
   }
@@ -1104,32 +1138,14 @@ export class Emulator {
   allocHeap(size: number): number {
     if (size === 0) size = 1;
     const aligned = (size + 7) & ~7;
-    const addr = this.heapPtr;
-    this.heapPtr += aligned;
-    for (let i = 0; i < aligned; i++) this.memory.writeU8(addr + i, 0);
+    let addr = this.heapPtr;
+    if (this.isNE) addr = allocNeHeap(this, aligned);
+    else this.heapPtr += aligned;
+    // Bulk zero-fill instead of per-byte writeU8 (which is O(aligned) JS calls
+    // and unbearably slow for multi-MB allocs under the v86 backend).
+    this.memory.copyFrom(addr, new Uint8Array(aligned));
     this.heapAllocSizes.set(addr, size);
-    // NE mode: register selectors so x86 code can use linear addr as far pointer (DX:AX)
-    if (this.isNE) {
-      const startSel = addr >>> 16;
-      const endSel = (addr + aligned - 1) >>> 16;
-      for (let sel = startSel; sel <= endSel; sel++) {
-        if (!this.cpu.segBases.has(sel)) {
-          this.cpu.segBases.set(sel, sel * 0x10000);
-        }
-      }
-    }
     return addr;
-  }
-
-  /** Allocate on a 64KB-aligned boundary so the full 64KB segment is usable for local heap */
-  allocHeap64K(size: number): number {
-    if (size === 0) size = 1;
-    // Align heapPtr up to 64KB boundary
-    const aligned64K = (this.heapPtr + 0xFFFF) & ~0xFFFF;
-    this.heapPtr = aligned64K + Math.max(size, 0x10000);
-    for (let i = 0; i < size; i++) this.memory.writeU8(aligned64K + i, 0);
-    this.heapAllocSizes.set(aligned64K, size);
-    return aligned64K;
   }
 
   reallocHeap(oldAddr: number, newSize: number): number {
@@ -1159,7 +1175,9 @@ export class Emulator {
       addr = this.virtualPtr;
       this.virtualPtr = (this.virtualPtr + alignedSize + 0xFFF) & ~0xFFF;
     }
-    for (let i = 0; i < alignedSize; i++) this.memory.writeU8(addr + i, 0);
+    // Bulk zero-fill (per-byte writeU8 was unbearably slow under v86 backend
+    // for multi-MB VirtualAlloc reservations).
+    this.memory.copyFrom(addr, new Uint8Array(alignedSize));
     this.heapAllocSizes.set(addr, alignedSize);
     return addr >>> 0;
   }
@@ -1199,6 +1217,15 @@ export class Emulator {
   /** Read a far pointer arg from the 16-bit stack and resolve to linear address */
   readArg16FarPtr(byteOffset: number): number {
     return this.resolveFarPtr(this.readArg16DWord(byteOffset));
+  }
+
+  /** Write a NUL-terminated string truncated to a buffer of `size` bytes; returns the length copied */
+  writeString16(addr: number, text: string, size: number): number {
+    if (!addr || size <= 0) return 0;
+    const len = Math.min(text.length, size - 1);
+    for (let i = 0; i < len; i++) this.memory.writeU8(addr + i, text.charCodeAt(i) & 0xFF);
+    this.memory.writeU8(addr + len, 0);
+    return len;
   }
 
   readPascalArgs16(sizes: number[]): number[] {
@@ -1270,10 +1297,7 @@ export class Emulator {
       else this._onMessageAvailable = null;
       // The resume callback completes the suspended GetMessage thunk against
       // CPU registers — it must run in the waiting thread's context.
-      if (targetThread && this.currentThread !== targetThread) {
-        this.switchToThread(targetThread);
-      }
-      onAvail();
+      if (targetThread) this.runInThread(targetThread, onAvail); else onAvail();
     }
   }
 
@@ -1303,10 +1327,27 @@ export class Emulator {
       if (thread) {
         if (!this.threads.includes(thread)) return; // thread exited while waiting
         if (thread.suspendSeq !== seq) return;      // stale resume — suspension is gone
-        if (this.currentThread !== thread) this.switchToThread(thread);
+        this.runInThread(thread, fn);
+        return;
       }
       fn();
     };
+  }
+
+  /**
+   * Let the thread that calls an API wait. The returned function goes on with that thread, whichever
+   * one runs by then; the API returns what `finish` gives.
+   */
+  suspendCall(): (finish: () => number) => void {
+    const stackBytes = this._currentThunkStackBytes;
+    let finish = (): number => 0;
+    this.waitingForMessage = true;
+    const resume = this.captureThreadResume(() => {
+      this.waitingForMessage = false;
+      emuCompleteThunk(this, finish(), stackBytes);
+      if (this.running && !this.halted) requestAnimationFrame(this.tick);
+    });
+    return f => { finish = f; resume(); };
   }
 
   // Timer management
@@ -1323,88 +1364,13 @@ export class Emulator {
     }
   }
 
-  // Thread management
-  switchToThread(target: Thread): void {
-    if (this.currentThread && this.currentThread !== target) {
-      this.currentThread.saveFromCPU(this.cpu);
-    }
-    target.loadToCPU(this.cpu);
-    this.currentThread = target;
-  }
-
-  getNextRunnableThread(): Thread | null {
-    if (this.threads.length === 0) return null;
-    const currentIdx = this.currentThread ? this.threads.indexOf(this.currentThread) : -1;
-    for (let i = 1; i <= this.threads.length; i++) {
-      const idx = (currentIdx + i) % this.threads.length;
-      const t = this.threads[idx];
-      if (!t.exited && !t.suspended && !t.waitingForMessage) return t;
-    }
-    return null;
-  }
-
-  allThreadsWaiting(): boolean {
-    return this.threads.every(t => t.exited || t.suspended || t.waitingForMessage);
-  }
-
-  createThread(startAddr: number, param: number, stackSize: number): Thread {
-    const actualStackSize = stackSize || 0x100000; // default 1MB
-    const stackBase = this.allocVirtual(0, actualStackSize);
-    const stackTop = (stackBase + actualStackSize) >>> 0;
-
-    // Create initial state from current CPU (inherits segments, mode, etc.)
-    const state = Thread.createInitialState(this.cpu);
-    state.eip = startAddr;
-    state.reg = new Int32Array(8); // fresh registers
-    state.reg[4] = stackTop; // ESP
-
-    const thread = new Thread(this.nextThreadId++, state);
-    thread.startAddress = startAddr;
-    thread.parameter = param;
-    thread.stackTop = stackTop;
-
-    // Push parameter and a halt-sentinel return address onto the new thread's stack
-    const THREAD_EXIT_THUNK = 0x00FD0004;
-    // Ensure the thunk exists
-    if (!this.thunkToApi.has(THREAD_EXIT_THUNK)) {
-      this.thunkToApi.set(THREAD_EXIT_THUNK, { dll: 'SYSTEM', name: 'THREAD_EXIT', stackBytes: 0 });
-      this.thunkPages.add(THREAD_EXIT_THUNK >>> 12);
-      this.apiDefs.set('SYSTEM:THREAD_EXIT', {
-        handler: () => {
-          if (this.currentThread) {
-            this.currentThread.exited = true;
-            this.currentThread.exitCode = this.cpu.reg[0]; // EAX
-          }
-          // Switch to next runnable thread
-          const next = this.getNextRunnableThread();
-          if (next) {
-            this.switchToThread(next);
-            return undefined;
-          }
-          // No immediately runnable thread. A thread blocked in GetMessage/
-          // Sleep is still alive — switch to it and idle until its async
-          // resume fires. The process only ends when every thread has exited.
-          const waiter = this.threads.find(t => !t.exited && t !== this.currentThread);
-          if (waiter) {
-            this.switchToThread(waiter);
-          } else {
-            this.exitedNormally = true;
-            this.halted = true;
-          }
-          return undefined;
-        },
-        stackBytes: 0,
-      });
-    }
-
-    // Set up stack: push param, then return address (THREAD_EXIT_THUNK)
-    state.reg[4] -= 4;
-    this.memory.writeU32(state.reg[4] >>> 0, param);
-    state.reg[4] -= 4;
-    this.memory.writeU32(state.reg[4] >>> 0, THREAD_EXIT_THUNK);
-
-    this.threads.push(thread);
-    return thread;
+  /** Run `fn` with the per-thread state of `thread` selected */
+  private runInThread(thread: Thread, fn: () => void): void {
+    const before = this.currentThread;
+    this.currentThread = thread;
+    fn();
+    const kernel = this._v86Runtime as KernelRuntime | null;
+    if (kernel) kernel.syncThread(this); else this.currentThread = before;
   }
 
   // Delegated to extracted modules
@@ -1472,6 +1438,12 @@ export class Emulator {
   syncDCToCanvas(hdc: number): void { _syncDCToCanvas(this, hdc); }
   releaseChildDC(hdc: number): void { _releaseChildDC(this, hdc); }
   dispatchToSehHandler(frameAddr: number): void { _dispatchToSehHandler(this, frameAddr); }
+  /** Build EXCEPTION_RECORD/CONTEXT and dispatch to the SEH chain. The live CPU
+   *  must already hold the faulting user context (the kernel #PF path sets it).
+   *  Returns undefined; on no handler it sets `halted`. */
+  raiseSehException(code: number, flags: number, params: number[], addr: number): undefined {
+    return _raiseSehException(this, code, flags, params, addr);
+  }
   getBrush(handle: number): BrushInfo | null { return _getBrush(this, handle); }
   getPen(handle: number): PenInfo | null { return _getPen(this, handle); }
   loadBitmapResource(resourceId: number): number { return _loadBitmapResource(this, resourceId); }
@@ -1482,6 +1454,37 @@ export class Emulator {
   loadIconResource(resourceId: number): number { return _loadIconResource(this, resourceId); }
 
   // Delegated to emu-exec.ts
+  /**
+   * Call a window procedure as the last step of an API handler, which returns this
+   * function's result. `after` turns the procedure's result into the API's. On the
+   * kernel backend the procedure runs as normal guest code after the handler has
+   * returned, so it may run a message loop of its own.
+   */
+  tailCallWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number,
+    after?: (ret: number) => number | undefined): number | undefined {
+    const rt = this._v86Runtime as {
+      redirectToCallback?: (addr: number, args: number[], emu: unknown, after?: (ret: number) => number | undefined) => boolean;
+    } | null;
+    if (rt?.redirectToCallback?.(wndProc, [hwnd, message, wParam, lParam], this, after)) return undefined;
+    const ret = this.callWndProc(wndProc, hwnd, message, wParam, lParam);
+    return ret === undefined || !after ? ret : after(ret);
+  }
+  /**
+   * Suspend the current API call as its handler's last step, and go on with `resume`
+   * after the returned function was called. Null when the call cannot wait.
+   */
+  parkThen(resume: () => number | undefined, stackBytes: number): (() => void) | null {
+    const rt = this._v86Runtime as { parkThen?: (resume: () => number | undefined) => boolean } | null;
+    const inGuest = !!rt?.parkThen;
+    if (inGuest && !rt!.parkThen!(resume)) return null;
+    this.waitingForMessage = true;
+    return this.captureThreadResume(() => {
+      this.waitingForMessage = false;
+      const ret = inGuest ? 0 : resume();
+      if (ret !== undefined) emuCompleteThunk(this, ret, stackBytes);
+      if (this.running && !this.halted) requestAnimationFrame(this.tick);
+    });
+  }
   callWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
     if (this.isARM) return emuCallWndProcARM(this, wndProc, hwnd, message, wParam, lParam);
     return emuCallWndProc(this, wndProc, hwnd, message, wParam, lParam);
@@ -1492,7 +1495,7 @@ export class Emulator {
   }
 
   callNative(addr: number): number | undefined {
-    return emuCallNative(this, addr);
+    return emuCallCallback(this, addr, []);
   }
 
   callCallback(addr: number, args: number[]): number | undefined {
@@ -1556,14 +1559,6 @@ export class Emulator {
     const audioVal = this.dosAudio.portIn(port);
     if (audioVal >= 0) return audioVal;
     switch (port) {
-      case 0x20: // PIC master — ISR/IRR
-        return this._picMasterReadISR ? this._picMasterISR : this._picMasterIRR;
-      case 0x21: // PIC master IMR
-        return this._picMasterMask;
-      case 0xA0: // PIC slave — ISR/IRR
-        return this._picSlaveReadISR ? this._picSlaveISR : this._picSlaveIRR;
-      case 0xA1: // PIC slave IMR
-        return this._picSlaveMask;
       case 0x40: case 0x41: case 0x42: { // PIT counter read
         const ch = port - 0x40;
         if (this._pitLatched[ch]) {
@@ -1600,28 +1595,9 @@ export class Emulator {
           return (count >> 8) & 0xFF;
         }
       }
-      case 0x60: {
-        const status = this._ioPorts.get(0x64) ?? 0;
-        if ((status & 0x01) !== 0) {
-          // Real 8042 behavior: first read consumes output buffer.
-          const value = this._ioPorts.get(0x60) ?? 0xFF;
-          this._ioPorts.set(0x64, status & ~0x01);
-          // Compatibility replay for chained BIOS INT 09h handler.
-          this._kbdReplayValue = value;
-          this._kbdReplayPending = true;
-          this._kbdDataReadsLeft = 1;
-          if (this.isDOS) this._dosHwKeyReadThisTick = true;
-          return value;
-        }
-        // Allow one extra read while IRQ1 handler is in-flight for chained
-        // handlers that both read port 0x60 (hook + BIOS).
-        if (this._kbdReplayPending && this._int09ReturnCS >= 0 && this._kbdDataReadsLeft > 0) {
-          this._kbdDataReadsLeft--;
-          if (this.isDOS) this._dosHwKeyReadThisTick = true;
-          return this._kbdReplayValue;
-        }
-        return 0xFF;
-      }
+      case 0x60: // Reading takes the byte; it stays visible until the next one arrives
+        this._ioPorts.set(0x64, (this._ioPorts.get(0x64) ?? 0) & ~0x01);
+        return this._ioPorts.get(0x60) ?? 0xFF;
       case 0x61: { // System control port B
         const val = this._ioPorts.get(0x61) ?? 0;
         // Bit 4: toggles at ~66.287 kHz (every 15.085μs) — RAM refresh timer.
@@ -1647,7 +1623,7 @@ export class Emulator {
         return this._cmosRegs[reg] ?? 0;
       }
       case 0x92: // System Control Port A — bit 1 = A20 state
-        return this.memory.a20Mask === 0xFFFFFFFF ? 0x02 : 0x00;
+        return this._a20Enabled ? 0x02 : 0x00;
       default:
         return this._ioPorts.get(port) ?? 0xFF;
     }
@@ -1682,68 +1658,6 @@ export class Emulator {
     // Audio ports (AdLib, Sound Blaster)
     if (this.dosAudio.portOut(port, value)) return;
     switch (port) {
-      case 0x20: // PIC master command
-        if (value === 0x20) { // Non-specific EOI: clear highest-priority ISR bit
-          if (this._picMasterISR) {
-            this._picMasterISR &= this._picMasterISR - 1; // clear lowest set bit
-          }
-          break;
-        }
-        if (value & 0x10) { // ICW1 starts init sequence
-          this._picMasterICW = 1;
-          this._picMasterISR = 0;
-          this._picMasterIRR = 0;
-          this._picMasterReadISR = false;
-          break;
-        }
-        if ((value & 0x18) === 0x08) { // OCW3: bit 3 set, bit 4 clear
-          if (value & 0x02) {
-            this._picMasterReadISR = !!(value & 0x01); // bit 0: 1=ISR, 0=IRR
-          }
-        }
-        break;
-      case 0x21: // PIC master data (IMR or ICW2-4)
-        if (this._picMasterICW > 0) {
-          if (this._picMasterICW === 1) {
-            this._picMasterBase = value & 0xF8; // ICW2: interrupt vector base (aligned to 8)
-          }
-          this._picMasterICW++; // Consume ICW2, ICW3, ICW4
-          if (this._picMasterICW > 4) this._picMasterICW = 0;
-        } else {
-          this._picMasterMask = value;
-        }
-        break;
-      case 0xA0: // PIC slave command
-        if (value === 0x20) {
-          if (this._picSlaveISR) {
-            this._picSlaveISR &= this._picSlaveISR - 1;
-          }
-          break;
-        }
-        if (value & 0x10) {
-          this._picSlaveICW = 1;
-          this._picSlaveISR = 0;
-          this._picSlaveIRR = 0;
-          this._picSlaveReadISR = false;
-          break;
-        }
-        if ((value & 0x18) === 0x08) {
-          if (value & 0x02) {
-            this._picSlaveReadISR = !!(value & 0x01);
-          }
-        }
-        break;
-      case 0xA1: // PIC slave data (IMR or ICW2-4)
-        if (this._picSlaveICW > 0) {
-          if (this._picSlaveICW === 1) {
-            this._picSlaveBase = value & 0xF8; // ICW2: interrupt vector base (aligned to 8)
-          }
-          this._picSlaveICW++;
-          if (this._picSlaveICW > 4) this._picSlaveICW = 0;
-        } else {
-          this._picSlaveMask = value;
-        }
-        break;
       case 0x40: case 0x41: case 0x42: { // PIT counter write
         const ch = port - 0x40;
         const accessMode = this._pitAccessModes[ch];
@@ -1813,7 +1727,7 @@ export class Emulator {
         // Check if 8042 is expecting data for a "write output port" command (0xD1)
         if (this._kbdCmd === 0xD1) {
           // Bit 1 of the 8042 output port controls A20
-          this.memory.a20Mask = (value & 0x02) ? 0xFFFFFFFF : 0xFFFFF;
+          this._a20Enabled = (value & 0x02) !== 0;
           this._kbdCmd = 0;
           break;
         }
@@ -1826,10 +1740,10 @@ export class Emulator {
           this._kbdCmd = 0xD1;
         } else if (value === 0xDF) {
           // Enable A20 (shortcut used by some programs)
-          this.memory.a20Mask = 0xFFFFFFFF;
+          this._a20Enabled = true;
         } else if (value === 0xDD) {
           // Disable A20 (shortcut)
-          this.memory.a20Mask = 0xFFFFF;
+          this._a20Enabled = false;
         }
         break;
       case 0x70: // CMOS address register
@@ -1839,8 +1753,7 @@ export class Emulator {
         this._cmosRegs[this._cmosAddr] = value;
         break;
       case 0x92: // System Control Port A (Fast A20 gate)
-        if (value & 0x02) this.memory.a20Mask = 0xFFFFFFFF;
-        else this.memory.a20Mask = 0xFFFFF;
+        this._a20Enabled = (value & 0x02) !== 0;
         this._ioPorts.set(port, value & ~0x01); // Bit 0 is "fast reset" — ignore it
         break;
       default:
@@ -1863,9 +1776,6 @@ export class Emulator {
 
   /** Inject a hardware keyboard event: write scancode to port 0x60 and trigger INT 09h */
   injectHwKey(scancode: number, browserChar?: number): void {
-    if ((this as Emulator & { traceKey?: boolean }).traceKey) {
-      console.log(`[KEY] inject 0x${scancode.toString(16)} char=${browserChar} wait=${this._dosWaitingForKey} waitMsg=${this.waitingForMessage} halt=${this._dosHalted} e0p=${this._injectE0Pending} pend=[${this._pendingHwKeys.map(x=>x.toString(16)).join(',')}] buf=${this.dosKeyBuffer.length}`);
-    }
     // Queue scancodes for sequential delivery — writing directly to port 0x60
     // would lose earlier scancodes when multiple keys are injected in the same JS event.
     // On break code: flush queued repeat make codes so repeat stops immediately.
@@ -1892,79 +1802,27 @@ export class Emulator {
     if (this._pendingHwKeys.length >= MAX_HW_KEY_QUEUE) return;
     this._pendingHwKeys.push(scancode);
     if (browserChar !== undefined) this._pendingHwKeyChars.set(scancode, browserChar);
-    // Fast path: DOS program blocked at INT 21h AH=01/07/08 — deliver straight
-    // to dosKeyBuffer so deliverDosKey can set AL on the next tick. Bypasses
-    // the INT 09h → BDA pipeline, which would require the CPU to run (it's
-    // halted) for the scancode to become readable.
-    // 0xE0 has bit 7 set but is NOT a break code — it's the extended-key
-    // prefix. Treat it as a make code for the purposes of this fast path.
-    const isBreakCode = (scancode & 0x80) !== 0 && scancode !== 0xE0;
-    // Clear the stale E0-pending flag when a break code arrives — it usually
-    // means we just saw an E0-prefixed keyup (e.g. arrow release), and the
-    // pair has no make code to deliver. Leaving it set would make the next
-    // non-extended keypress look extended.
-    if (isBreakCode) this._injectE0Pending = false;
-    if (this._dosWaitingForKey && !isBreakCode) {
-      if (scancode === 0xE0) {
-        // E0 prefix: record for the following make code, leave the program
-        // blocked. Waking the CPU now would let it run past the INT 21h stub
-        // with AL unset — the make code hasn't arrived yet.
-        this._injectE0Pending = true;
-        const e0Idx = this._pendingHwKeys.lastIndexOf(0xE0);
-        if (e0Idx >= 0) this._pendingHwKeys.splice(e0Idx, 1);
-        return;
-      }
-      const SCAN_TO_ASCII: (number|undefined)[] = [
-        undefined,0x1B,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x30,0x2D,0x3D,0x08,0x09,
-        0x71,0x77,0x65,0x72,0x74,0x79,0x75,0x69,0x6F,0x70,0x5B,0x5D,0x0D,undefined,0x61,0x73,
-        0x64,0x66,0x67,0x68,0x6A,0x6B,0x6C,0x3B,0x27,0x60,undefined,0x5C,0x7A,0x78,0x63,0x76,
-        0x62,0x6E,0x6D,0x2C,0x2E,0x2F,undefined,0x2A,undefined,0x20,
-      ];
-      const isExtended = this._injectE0Pending || scancode >= 0x3B;
-      const ascii = isExtended ? 0 : (browserChar ?? SCAN_TO_ASCII[scancode] ?? 0);
-      if (this.dosKeyBuffer.length < 16) {
-        this.dosKeyBuffer.push({ ascii, scan: scancode });
-      }
-      // Remove this scancode (and E0 prefix if present) from _pendingHwKeys
-      // so that INT 09h does not fire and write a duplicate to BDA.
-      if (this._injectE0Pending) {
-        const e0Idx = this._pendingHwKeys.lastIndexOf(0xE0);
-        if (e0Idx >= 0) this._pendingHwKeys.splice(e0Idx, 1);
-      }
-      const scIdx = this._pendingHwKeys.lastIndexOf(scancode);
-      if (scIdx >= 0) this._pendingHwKeys.splice(scIdx, 1);
-      this._pendingHwKeyChars.delete(scancode);
-      this._injectE0Pending = false;
-    }
-
-    // Wake promptly on keyboard input from INT 16h waits or DOS HLT idle.
-    if ((this.waitingForMessage || this._dosHalted) && this.running && !this.halted) {
-      this.waitingForMessage = false;
-      this._dosHalted = false;
-      requestAnimationFrame(this.tick);
-    }
+    this.wakeDos();
   }
+
+  /** Let a DOS program that waits in HLT see a new interrupt right away */
+  private wakeDos(): void {
+    if (!this._dosHalted || !this.running || this.halted) return;
+    this._dosHalted = false;
+    requestAnimationFrame(this.tick);
+  }
+
+  onDosMouseEvent(): void { this.wakeDos(); }
+
   _pendingHwKeys: number[] = [];
   _pendingHwKeyChars = new Map<number, number>();
   _currentHwKeyChar: number | undefined;
   _kbdE0Prefix = false;
-  _hwKeyDelay = 0;
   _lastHwKeyDeliverTime = 0; // performance.now() of last non-E0 scancode delivery
   _tickRunning = false; // reentrancy guard for tick()
-  _hwIntSavedSP = -1; // SP level saved before HW interrupt dispatch; -1 = no active handler
-  _hwIntSavedSS = -1; // SS selector saved alongside SP — PM ISRs switch stacks mid-handler
-  _dosLastTimerTickSteps = 0; // cpuSteps at last PIT IRQ0 dispatch, for cycle-gated timing
-  _hwIntPMActive = false; // true while a PM IDT-dispatched handler is running
-  /** Saved PM state when HW INT handler runs in RM (restored after IRET) */
-  _hwIntPMState: { cr0: number; cs: number; ss: number; ds: number; es: number; use32: boolean; segBases: Map<number, number> } | undefined;
-  _kbdDataReadsLeft = 0;
-  _kbdReplayPending = false;
-  _kbdReplayValue = 0xFF;
   _kbdCmd = 0; // pending 8042 command (0xD1 = write output port for A20 control)
   _cmosAddr = 0;                  // CMOS selected register (written via port 0x70)
   _cmosRegs: number[] = new Array(128).fill(0); // CMOS RAM (128 registers)
-  _int09ReturnCS = -1; // CS of return address for active INT 09h; -1 = not active
-  _int09ReturnIP = 0;
 
   // --- Typematic repeat (DOS subsystem implements its own key repeat) ---
   _typematicScan = -1;        // scancode of currently held key, -1 = none
@@ -2016,65 +1874,21 @@ export class Emulator {
     this.memory.writeU16(BDA + 0x1C, newTail);
   }
 
-  deliverDosKey(): void {
-    // Handle pending extended key scan code (second getch() call)
-    if (this._dosWaitingForKey && this._dosExtKeyPending !== undefined) {
-      this._dosWaitingForKey = false;
-      this.cpu.setReg8(0, this._dosExtKeyPending);
-      this._dosExtKeyPending = undefined;
-      this.waitingForMessage = false;
-      if (this.running && !this.halted) {
-        requestAnimationFrame(this.tick);
-      }
-      return;
-    }
-    if (this._dosWaitingForKey && this.dosKeyBuffer.length > 0) {
-      const mode = this._dosWaitingForKey;
-      this._dosWaitingForKey = false;
-      if (mode === 'peek') {
-        // AH=01/11: peek — don't consume, set ZF=false, put key in AX
-        const key = this.dosKeyBuffer[0];
-        this.cpu.setReg16(0, (key.scan << 8) | key.ascii);
-        this.cpu.setFlags(this.cpu.getFlags() & ~0x40); // clear ZF
-      } else {
-        // AH=00/10: read — consume key, put in AX
-        const key = this.dosKeyBuffer.shift()!;
-        // For INT 21h AH=07/08 path: only set AL (not full AX)
-        // and handle extended keys (ascii=0) by queueing scan for next call
-        if (this._dosWaitingForKey === false) {
-          // Already cleared above — this is the INT 21h path
-        }
-        let ascii = key.ascii === 0xE0 ? 0 : key.ascii;
-        this.cpu.setReg8(0, ascii); // Set AL only
-        if (ascii === 0) {
-          // Extended key: save scan code for the next INT 21h AH=07/08 call
-          this._dosExtKeyPending = key.scan;
-        }
-      }
-      this.waitingForMessage = false;
-      while (this._dosPendingSoftwareIret > 0) {
-        const ip = this.cpu.pop16();
-        const cs = this.cpu.pop16();
-        const savedFlags = this.cpu.pop16();
-        const curFlags = this.cpu.getFlags() & 0xFFFF;
-        const flags = (curFlags & ~0x0300) | (savedFlags & 0x0300);
-        this.cpu.cs = cs;
-        this.cpu.eip = this.cpu.segBase(cs) + ip;
-        this.cpu.setFlags((this.cpu.getFlags() & 0xFFFF0000) | (flags & 0xFFFF));
-        this._dosPendingSoftwareIret--;
-      }
-      if (this.running && !this.halted) {
-        requestAnimationFrame(this.tick);
-      }
-    }
-  }
-
   run(): void {
     console.log('[EMU] run() called');
     this.running = true;
     this.halted = false;
     this._crashFired = false;
     this.haltReason = '';
+    if (this._v86Runtime) {
+      // v86 drives its own run loop; just kick it off.
+      (this._v86Runtime as { run: () => Promise<void> }).run().catch(e => {
+        console.error('[v86] run threw:', e);
+        this.halted = true;
+        this.haltReason = String(e);
+      });
+      return;
+    }
     this.tick();
   }
 
@@ -2088,6 +1902,10 @@ export class Emulator {
   }
 
   tick = (): void => {
+    if (this._v86Runtime) {
+      (this._v86Runtime as KernelRuntime).step(this);
+      return;
+    }
     if (this.isARM) {
       emuTickARM(this);
     } else {

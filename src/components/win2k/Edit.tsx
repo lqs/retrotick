@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'preact/hooks';
+import { useRef, useEffect, useLayoutEffect } from 'preact/hooks';
 
 interface EditProps {
   text?: string;
@@ -59,8 +59,9 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
     }
   }, []);
 
-  // Expose DOM element to parent via onRef callback
-  useEffect(() => {
+  // Expose DOM element to parent via onRef callback. A layout effect, so that the
+  // cleanup of a replaced control runs before its successor reports its element
+  useLayoutEffect(() => {
     if (onRef) onRef(ref.current);
     return () => { if (onRef) onRef(null); };
   }, []);
@@ -77,13 +78,6 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
       onFocus={onFocus} onBlur={onBlur} style={commonStyle} />;
   }
 
-  return (
-    <input ref={inputRef}
-      type={password ? 'password' : 'text'}
-      readOnly={!editable}
-      onInput={onInput}
-      onFocus={onFocus} onBlur={onBlur}
-      style={commonStyle}
-    />
-  );
+  const inputProps = { ref: inputRef, readOnly: !editable, onInput, onFocus, onBlur, style: commonStyle };
+  return password ? <input type="password" {...inputProps} /> : <input type="text" {...inputProps} />;
 }

@@ -14,7 +14,7 @@ function rectsIntersect(a: Rect, b: Rect): boolean {
  * `didDrag` is true briefly after a drag ends, to suppress the click event.
  */
 export function useRubberBand(
-  containerRef: RefObject<HTMLElement>,
+  containerRef: RefObject<HTMLElement | null>,
   onSelectionChange: (names: Set<string>) => void,
 ) {
   const [rect, setRect] = useState<Rect | null>(null);

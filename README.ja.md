@@ -66,7 +66,7 @@ npx tsx tests/test-v86-kernel-hello.mjs
 
 依存パッケージはそれぞれのライセンスに従います。v86 は BSD 2-Clause、Preact、fflate、clsx は MIT です。
 
-`public/dos/CWSDPMI.EXE` は CWSDPMI r7（Copyright (C) 1995-2010 Charles W Sandmann）で、改変せずに配布しています。利用者にはソースコードとバイナリ更新を受け取る権利があり、どちらも [DJGPP アーカイブ](http://www.delorie.com/pub/djgpp/current/v2misc/)にあります（`csdpmi7s.zip`、`csdpmi7b.zip`）。
+`public/dos/cwsdpmi.bin` は CWSDPMI r7（Copyright (C) 1995-2010 Charles W Sandmann）で、改変せずに（gzip で圧縮して）配布しています。利用者にはソースコードとバイナリ更新を受け取る権利があり、どちらも [DJGPP アーカイブ](http://www.delorie.com/pub/djgpp/current/v2misc/)にあります（`csdpmi7s.zip`、`csdpmi7b.zip`）。
 
 `public/fonts/` の[フュージョンピクセルフォント](https://github.com/TakWolf/fusion-pixel-font)は SIL OFL 1.1 で、ビットマップに小さい文字を描くときに使います。
 

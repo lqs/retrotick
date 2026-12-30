@@ -64,7 +64,7 @@ Many of them expect programs in `examples/`, which is not in the repository.
 
 Dependencies keep their own licenses: v86 is BSD 2-Clause; Preact, fflate and clsx are MIT.
 
-`public/dos/CWSDPMI.EXE` is CWSDPMI r7, Copyright (C) 1995-2010 Charles W Sandmann, distributed unmodified. You have the right to receive its source code and binary updates; both are in the [DJGPP archive](http://www.delorie.com/pub/djgpp/current/v2misc/) (`csdpmi7s.zip`, `csdpmi7b.zip`).
+`public/dos/cwsdpmi.bin` is CWSDPMI r7, Copyright (C) 1995-2010 Charles W Sandmann, distributed unmodified (compressed with gzip). You have the right to receive its source code and binary updates; both are in the [DJGPP archive](http://www.delorie.com/pub/djgpp/current/v2misc/) (`csdpmi7s.zip`, `csdpmi7b.zip`).
 
 [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) in `public/fonts/` is under the SIL OFL 1.1. It draws small text on bitmaps.
 

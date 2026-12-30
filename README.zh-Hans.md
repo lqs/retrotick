@@ -66,7 +66,7 @@ npx tsx tests/test-v86-kernel-hello.mjs
 
 依赖沿用各自的许可证：v86 是 BSD 2-Clause，Preact、fflate 和 clsx 是 MIT。
 
-`public/dos/CWSDPMI.EXE` 是 CWSDPMI r7，Copyright (C) 1995-2010 Charles W Sandmann，未经修改。你有权获得它的源代码和二进制更新，两者都在 [DJGPP 归档](http://www.delorie.com/pub/djgpp/current/v2misc/)里（`csdpmi7s.zip`、`csdpmi7b.zip`）。
+`public/dos/cwsdpmi.bin` 是 CWSDPMI r7，Copyright (C) 1995-2010 Charles W Sandmann，未经修改（用 gzip 压缩）。你有权获得它的源代码和二进制更新，两者都在 [DJGPP 归档](http://www.delorie.com/pub/djgpp/current/v2misc/)里（`csdpmi7s.zip`、`csdpmi7b.zip`）。
 
 `public/fonts/` 里的[缝合像素字体](https://github.com/TakWolf/fusion-pixel-font)采用 SIL OFL 1.1，用来在位图上画小字号文字。
 

@@ -4,10 +4,13 @@
  * Drive mapping:
  *   C:\ = system DLLs (additionalFiles on Emulator, read-only from FileManager's perspective)
  *   D:\ = desktop files (IndexedDB-backed via callbacks)
+ *   Folders of C:\ that are not the system's are those of D:\, so that what a program
+ *   installs in C:\GAMES appears on the desktop
  *   Z:\ = browser file picker (external files)
  *   C:\TEMP, C:\WINDOWS\TEMP = temporary files, in memory only (kept with the external files)
  */
 
+import { longPath, matchesPattern } from './short-names';
 import { fetchSystemFile, findSystemFile } from './system-files';
 import { FILE_ATTRIBUTE_DIRECTORY } from './win32/types';
 
@@ -44,7 +47,8 @@ export interface FileManager {
   /** In-memory cache of virtual file contents (uppercase key) so the
    *  synchronous DOS file APIs can satisfy reads without re-fetching. */
   virtualFileCache: Map<string, ArrayBuffer>;
-  /** External files from browser file picker, mapped to Z:\ paths (uppercase key) */
+  /** Files from the browser's file picker (Z:\) and unsaved ones, by path in capitals.
+   *  A folder made in an unsaved place is an entry ending in a backslash. */
   externalFiles: Map<string, { data: Uint8Array; name: string }>;
   /** Current drive letter (uppercase, e.g. 'D') */
   currentDrive: string;
@@ -70,6 +74,9 @@ export interface FileManager {
   /** Async fetch file data. */
   fetchFileData(file: FileInfo, additionalFiles: Map<string, ArrayBuffer>, resolvedPath?: string): Promise<ArrayBuffer | null>;
 
+  /** What fetchFileData would give, when it is in memory already */
+  loadedData(file: FileInfo, additionalFiles: Map<string, ArrayBuffer>, resolvedPath: string): Uint8Array | null;
+
   /** Get WIN32 file attributes for a path. */
   getFileAttributes(pathStr: string, additionalFiles: Map<string, ArrayBuffer>): number;
 
@@ -82,6 +89,9 @@ export interface FileManager {
   deleteFile(resolved: string): boolean;
   createDirectory(resolved: string): boolean;
   removeDirectory(resolved: string): boolean;
+
+  /** Write a whole file, wherever files can be written; false for other places */
+  writeFile(resolved: string, data: Uint8Array): boolean;
 
   /** Save a file to D:\ (updates virtualFiles + triggers onFileSave). */
   saveVirtualFile(storeName: string, data: Uint8Array): void;
@@ -132,11 +142,24 @@ const KNOWN_FILES = new Map<string, { name: string; size: number }[]>([
   ]],
 ]);
 
-const TEMP_DIRS = ['C:\\TEMP\\', 'C:\\WINDOWS\\TEMP\\'];
+/** Where what is written lasts as long as the program and those it starts */
+const UNSAVED_DIRS = ['C:\\TEMP\\', 'C:\\WINDOWS\\'];
 
 /** Whether files at this path (uppercase) are kept in `externalFiles` */
 export function isMemoryPath(upper: string): boolean {
-  return upper.startsWith('Z:\\') || TEMP_DIRS.some(dir => upper.startsWith(dir));
+  return upper.startsWith('Z:\\') || UNSAVED_DIRS.some(dir => upper.startsWith(dir));
+}
+
+const SYSTEM_DIRS = /^C:\\(WINDOWS|TEMP)\\/i;
+
+/** The same path on D:\ when files there are stored with those of the desktop; otherwise the path itself */
+export function storedPath(path: string): string {
+  return /^C:\\[^\\]+\\[^\\]/i.test(path) && !SYSTEM_DIRS.test(path) ? 'D' + path.substring(1) : path;
+}
+
+/** Like storedPath, for a path known to be a directory */
+function storedDir(path: string): string {
+  return storedPath(path.endsWith('\\') ? path + '.' : path + '\\.').slice(0, path.length);
 }
 
 // ---- Default implementation ----
@@ -155,9 +178,10 @@ export class DefaultFileManager implements FileManager {
   onFileSaveExternal?: (name: string, data: ArrayBuffer) => void;
 
   persistOnClose(file: OpenFile): void {
+    const path = storedPath(file.path);
     // If file was modified and on D:\, update in-memory cache and save via callback
-    if (file.modified && file.data && file.path.startsWith('D:\\')) {
-      const relPath = file.path.substring(3);
+    if (file.modified && file.data && path.startsWith('D:\\')) {
+      const relPath = path.substring(3);
       const vf = this.virtualFiles.find(f => this.vfToRelPath(f.name) === relPath);
       const name = vf ? vf.name : relPath.replace(/\\/g, '/');
       // Trim data to actual file size (buffer may be over-allocated by _lwrite)
@@ -224,7 +248,7 @@ export class DefaultFileManager implements FileManager {
     if (resolved.includes('\\.') || resolved.includes('..')) {
       resolved = this.normalizePath(resolved);
     }
-    return resolved;
+    return longPath(this, resolved);
   }
 
   // ---- Helpers ----
@@ -242,7 +266,7 @@ export class DefaultFileManager implements FileManager {
   // ---- File lookup ----
 
   findFile(resolved: string, additionalFiles: Map<string, ArrayBuffer>): FileInfo | null {
-    const upper = resolved.toUpperCase();
+    let upper = resolved.toUpperCase();
     if (isMemoryPath(upper)) {
       const ext = this.externalFiles.get(upper);
       if (ext) return { name: ext.name, size: ext.data.length, source: 'external' };
@@ -253,6 +277,7 @@ export class DefaultFileManager implements FileManager {
       const nameNorm = name.toUpperCase().replace(/\//g, '\\');
       if (nameNorm === upper) return { name, size: data.byteLength, source: 'additional' };
     }
+    upper = storedPath(upper);
     if (upper.startsWith('D:\\')) {
       const relPath = upper.substring(3);
       if (relPath) {
@@ -316,13 +341,29 @@ export class DefaultFileManager implements FileManager {
     return Promise.resolve(null);
   }
 
+  loadedData(file: FileInfo, additionalFiles: Map<string, ArrayBuffer>, resolvedPath: string): Uint8Array | null {
+    if (file.source === 'external') return this.externalFiles.get(resolvedPath.toUpperCase())?.data ?? null;
+    const data = file.source === 'additional' ? additionalFiles.get(file.name) : this.virtualFileCache.get(file.name.toUpperCase());
+    return data ? new Uint8Array(data) : null;
+  }
+
   // ---- File attributes ----
+
+  /** Whether a folder of the desktop has this path (uppercase), on D:\ or on C:\ */
+  private isStoredFolder(path: string): boolean {
+    const stored = storedDir(path);
+    if (!stored.startsWith('D:\\') || stored.length <= 3) return false;
+    const prefix = stored.substring(3).replace(/\\/g, '/') + '/';
+    return this.virtualFiles.some(f => f.name.toUpperCase().startsWith(prefix));
+  }
 
   getFileAttributes(pathStr: string, additionalFiles: Map<string, ArrayBuffer>): number {
     let resolved = this.resolvePath(pathStr).toUpperCase();
     if (resolved.length > 3 && resolved.endsWith('\\')) resolved = resolved.slice(0, -1);
     if (/^[A-Z]:\\?$/.test(resolved)) return FILE_ATTRIBUTE_DIRECTORY;
-    if (KNOWN_DIRS.has(resolved)) return FILE_ATTRIBUTE_DIRECTORY;
+    if (KNOWN_DIRS.has(resolved) || this.externalFiles.has(resolved + '\\')) return FILE_ATTRIBUTE_DIRECTORY;
+    if (this.isStoredFolder(resolved)) return FILE_ATTRIBUTE_DIRECTORY;
+    resolved = storedPath(resolved);
     // Check synthetic files in KNOWN_FILES
     if (resolved.startsWith('C:\\')) {
       const lastBS = resolved.lastIndexOf('\\');
@@ -349,14 +390,6 @@ export class DefaultFileManager implements FileManager {
           if (idx < 0) break;
           sub = sub.substring(idx + 1);
         }
-        const folderStore = relPath.replace(/\\/g, '/') + '/';
-        if (this.virtualFiles.some(f => f.name.toUpperCase() === folderStore)) {
-          return FILE_ATTRIBUTE_DIRECTORY;
-        }
-        const dirPrefix = relPath.replace(/\\/g, '/') + '/';
-        if (this.virtualFiles.some(f => f.name.toUpperCase().startsWith(dirPrefix) && f.name.toUpperCase() !== dirPrefix)) {
-          return FILE_ATTRIBUTE_DIRECTORY;
-        }
         for (const vf of this.virtualFiles) {
           if (this.vfIsFolder(vf.name)) continue;
           if (this.vfToRelPath(vf.name) === relPath) return FILE_ATTRIBUTE_ARCHIVE;
@@ -378,17 +411,6 @@ export class DefaultFileManager implements FileManager {
 
   // ---- Directory listing ----
 
-  private matchesPattern(name: string, pattern: string): boolean {
-    const pat = pattern.toUpperCase();
-    const uName = name.toUpperCase();
-    if (pat === '*.*' || pat === '*') return true;
-    // Convert DOS wildcard pattern to regex: * = any chars, ? = any single char
-    const regexStr = pat.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*/g, '.*')
-      .replace(/\?/g, '.');
-    return new RegExp(`^${regexStr}$`).test(uName);
-  }
-
   getVirtualDirListing(pattern: string, additionalFiles: Map<string, ArrayBuffer>): DirEntry[] {
     const resolved = this.resolvePath(pattern).toUpperCase();
     const lastSlash = resolved.lastIndexOf('\\');
@@ -400,17 +422,20 @@ export class DefaultFileManager implements FileManager {
     // Files from the browser file picker, and temporary files
     if (isMemoryPath(dirPart)) {
       for (const [key, ext] of this.externalFiles) {
-        const keyDir = key.substring(0, key.lastIndexOf('\\') + 1);
+        const isDir = key.endsWith('\\');
+        const keyDir = key.substring(0, key.lastIndexOf('\\', key.length - (isDir ? 2 : 1)) + 1);
         if (keyDir !== dirPart) continue;
         const fileName = ext.name;
-        if (this.matchesPattern(fileName, filePat)) {
-          results.push({ name: fileName, size: ext.data.length, isDir: false });
+        if (matchesPattern(fileName, filePat)) {
+          results.push({ name: fileName, size: ext.data.length, isDir });
         }
       }
     }
 
-    if (dirPart.startsWith('D:\\')) {
-      const dirRel = dirPart.substring(3);
+    const isRootC = dirPart === 'C:\\';
+    const storedDirPart = isRootC ? 'D:\\' : storedDir(dirPart);
+    if (storedDirPart.startsWith('D:\\')) {
+      const dirRel = storedDirPart.substring(3);
       const storePrefix = dirRel.replace(/\\/g, '/');
 
       const seen = new Set<string>();
@@ -426,16 +451,16 @@ export class DefaultFileManager implements FileManager {
           if (trimmed.includes('/')) continue;
           if (seen.has(trimmed)) continue;
           seen.add(trimmed);
-          if (this.matchesPattern(trimmed, filePat)) {
+          if (matchesPattern(trimmed, filePat)) {
             results.push({ name: trimmed, size: 0, isDir: true });
           }
         } else {
-          if (rest.includes('/')) continue;
+          if (isRootC || rest.includes('/')) continue;
           const origRest = vf.name.replace(/\\/g, '/');
           const displayPart = origRest.substring(storePrefix.length);
           if (seen.has(rest)) continue;
           seen.add(rest);
-          if (this.matchesPattern(rest, filePat)) {
+          if (matchesPattern(rest, filePat)) {
             results.push({ name: displayPart, size: vf.size, isDir: false });
           }
         }
@@ -444,7 +469,7 @@ export class DefaultFileManager implements FileManager {
 
     if (dirPart === 'C:\\WINDOWS\\SYSTEM32\\' || dirPart === 'C:\\WINDOWS\\') {
       for (const [name, data] of additionalFiles) {
-        if (this.matchesPattern(name, filePat)) {
+        if (matchesPattern(name, filePat)) {
           results.push({ name, size: data.byteLength, isDir: false });
         }
       }
@@ -464,7 +489,7 @@ export class DefaultFileManager implements FileManager {
         if (fileDir !== dirRel.toUpperCase()) continue;
         if (seen.has(fileName)) continue;
         seen.add(fileName);
-        if (this.matchesPattern(fileName, filePat)) {
+        if (matchesPattern(fileName, filePat)) {
           const displayName = lastSep >= 0 ? name.substring(lastSep + 1) : name;
           results.push({ name: displayName, size: data.byteLength, isDir: false });
         }
@@ -484,7 +509,7 @@ export class DefaultFileManager implements FileManager {
         if (fileDir !== dirPart) continue;
         if (seen.has(fileName)) continue;
         seen.add(fileName);
-        if (this.matchesPattern(fileName, filePat)) {
+        if (matchesPattern(fileName, filePat)) {
           results.push({ name: name.replace(/\//g, '\\').substring(lastSep + 1), size: data.byteLength, isDir: false });
         }
       }
@@ -498,7 +523,7 @@ export class DefaultFileManager implements FileManager {
         const parent = kd.substring(0, kd.lastIndexOf('\\'));
         if (parent === dirNorm) {
           const childName = kd.substring(kd.lastIndexOf('\\') + 1);
-          if (childName && this.matchesPattern(childName, filePat)) {
+          if (childName && matchesPattern(childName, filePat)) {
             if (!results.some(e => e.name.toUpperCase() === childName.toUpperCase())) {
               results.push({ name: childName, size: 0, isDir: true });
             }
@@ -509,7 +534,7 @@ export class DefaultFileManager implements FileManager {
       const knownFiles = KNOWN_FILES.get(dirNorm);
       if (knownFiles) {
         for (const kf of knownFiles) {
-          if (this.matchesPattern(kf.name, filePat)) {
+          if (matchesPattern(kf.name, filePat)) {
             if (!results.some(e => e.name.toUpperCase() === kf.name.toUpperCase())) {
               results.push({ name: kf.name, size: kf.size, isDir: false });
             }
@@ -532,20 +557,24 @@ export class DefaultFileManager implements FileManager {
   // ---- File system mutations ----
 
   createEmptyFile(resolved: string): boolean {
+    return this.writeFile(resolved, new Uint8Array(0));
+  }
+
+  writeFile(resolved: string, data: Uint8Array): boolean {
     const upper = resolved.toUpperCase();
     if (isMemoryPath(upper)) {
-      this.externalFiles.set(upper, { data: new Uint8Array(0), name: resolved.substring(resolved.lastIndexOf('\\') + 1) });
+      this.externalFiles.set(upper, { data, name: resolved.substring(resolved.lastIndexOf('\\') + 1) });
       return true;
     }
-    if (!upper.startsWith('D:\\')) return false;
-    this.saveVirtualFile(resolved.substring(3).replace(/\\/g, '/'), new Uint8Array(0));
+    if (!storedPath(upper).startsWith('D:\\')) return false;
+    this.saveVirtualFile(resolved.substring(3).replace(/\\/g, '/'), data);
     return true;
   }
 
   deleteFile(resolved: string): boolean {
     const upper = resolved.toUpperCase();
     if (isMemoryPath(upper)) return this.externalFiles.delete(upper);
-    if (!upper.startsWith('D:\\')) return false;
+    if (!storedPath(upper).startsWith('D:\\')) return false;
     const relPath = upper.substring(3);
     if (!relPath) return false;
 
@@ -562,12 +591,18 @@ export class DefaultFileManager implements FileManager {
   createDirectory(resolved: string): boolean {
     let upper = resolved.toUpperCase();
     if (upper.endsWith('\\')) upper = upper.slice(0, -1);
-    if (!upper.startsWith('D:\\')) return true; // pretend success for other drives
+    if (isMemoryPath(upper)) {
+      if (KNOWN_DIRS.has(upper) || this.externalFiles.has(upper + '\\')) return false;
+      this.externalFiles.set(upper + '\\', { data: new Uint8Array(0), name: resolved.substring(upper.lastIndexOf('\\') + 1, upper.length) });
+      return true;
+    }
+    if (!storedDir(upper).startsWith('D:\\')) return true; // pretend success for other drives
     const relPath = upper.substring(3);
     if (!relPath) return false;
     const storeName = relPath.replace(/\\/g, '/') + '/';
     if (this.virtualFiles.some(f => f.name.toUpperCase() === storeName)) return false;
-    const name = storeName.toLowerCase();
+    const given = resolved.substring(3, 3 + relPath.length).replace(/\\/g, '/') + '/';
+    const name = given === storeName ? storeName.toLowerCase() : given; // names from DOS are all capitals
     this.virtualFiles.push({ name, size: 0 });
     // Persist folder marker to IndexedDB
     if (this.onFileSave) this.onFileSave(name, new ArrayBuffer(0));
@@ -577,7 +612,8 @@ export class DefaultFileManager implements FileManager {
   removeDirectory(resolved: string): boolean {
     let upper = resolved.toUpperCase();
     if (upper.endsWith('\\')) upper = upper.slice(0, -1);
-    if (!upper.startsWith('D:\\')) return true;
+    if (isMemoryPath(upper)) return this.externalFiles.delete(upper + '\\');
+    if (!storedDir(upper).startsWith('D:\\')) return true;
     const relPath = upper.substring(3);
     if (!relPath) return false;
     const storeName = relPath.replace(/\\/g, '/') + '/';

@@ -1,8 +1,12 @@
+import { REG_SZ } from './emu/win32/types';
+
 export interface RegistryValue {
-  type: number; // REG_SZ=1, REG_EXPAND_SZ=2, REG_BINARY=3, REG_DWORD=4, REG_MULTI_SZ=7
+  type: number; // REG_*
   data: Uint8Array;
   /** As it was written; the store looks names up in lower case */
   name?: string;
+  /** Whether a text is in UTF-16 or in the ANSI code page; unknown for values saved long ago */
+  wide?: boolean;
 }
 
 export interface RegistryKey {
@@ -11,7 +15,7 @@ export interface RegistryKey {
   subKeys: Set<string>;
 }
 
-type SavedValue = { type: number; data: number[]; name?: string };
+type SavedValue = { type: number; data: number[]; name?: string; wide?: boolean };
 
 // Predefined root key handles
 const HKEY_CLASSES_ROOT = 0x80000000;
@@ -34,6 +38,9 @@ const ROOT_HANDLES = new Map<number, string>([
 
 const REG_CREATED_NEW_KEY = 1;
 const REG_OPENED_EXISTING_KEY = 2;
+
+const WINDOWS_KEY = 'Software\\Microsoft\\Windows\\CurrentVersion';
+const WINDOWS_VALUES = { ProgramFilesDir: 'C:\\Program Files', CommonFilesDir: 'C:\\Program Files\\Common Files' };
 
 export class RegistryStore {
   private keys = new Map<string, RegistryKey>();
@@ -117,13 +124,13 @@ export class RegistryStore {
     this.handleToPath.delete(handle);
   }
 
-  setValue(handle: number, name: string, type: number, data: Uint8Array): boolean {
+  setValue(handle: number, name: string, type: number, data: Uint8Array, wide?: boolean): boolean {
     const path = this.resolveParent(handle);
     if (path === null) return false;
     const key = this.keys.get(path);
     if (!key) return false;
     const lower = name.toLowerCase();
-    key.values.set(lower, { type, data: new Uint8Array(data), name: key.values.get(lower)?.name ?? name });
+    key.values.set(lower, { type, data: new Uint8Array(data), name: key.values.get(lower)?.name ?? name, wide });
     this.onChange?.();
     return true;
   }
@@ -194,13 +201,23 @@ export class RegistryStore {
     return { name: val.name ?? name, type: val.type, data: val.data };
   }
 
+  /** Add the values that every Windows has, where they are missing */
+  addSystemValues(): void {
+    const key = this.createKey(HKEY_LOCAL_MACHINE, WINDOWS_KEY);
+    if (!key) return;
+    for (const [name, text] of Object.entries(WINDOWS_VALUES)) {
+      if (!this.queryValue(key.handle, name)) this.setValue(key.handle, name, REG_SZ, new TextEncoder().encode(text + '\0'), false);
+    }
+    this.closeKey(key.handle);
+  }
+
   // Serialization for IndexedDB persistence
   serialize(): object {
     const result: Record<string, { name?: string; values: [string, SavedValue][]; subKeys: string[] }> = {};
     for (const [path, key] of this.keys) {
       const values: [string, SavedValue][] = [];
       for (const [name, val] of key.values) {
-        values.push([name, { type: val.type, data: Array.from(val.data), name: val.name }]);
+        values.push([name, { type: val.type, data: Array.from(val.data), name: val.name, wide: val.wide }]);
       }
       result[path] = { name: key.name, values, subKeys: Array.from(key.subKeys) };
     }
@@ -214,7 +231,7 @@ export class RegistryStore {
       const values = new Map<string, RegistryValue>();
       if (Array.isArray(entry.values)) {
         for (const [name, val] of entry.values) {
-          values.set(name, { type: val.type, data: new Uint8Array(val.data), name: val.name });
+          values.set(name, { type: val.type, data: new Uint8Array(val.data), name: val.name, wide: val.wide });
         }
       }
       const subKeys = new Set<string>(entry.subKeys || []);

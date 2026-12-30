@@ -1,8 +1,9 @@
+import { encodeMBCS } from '../../memory';
 import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
 import { codePageOfCharset, colorToCSS, getDCFont, readTextA } from './_helpers';
 import { cellHeight } from './text-out';
-import { applyFont, getTextMetrics, lineAscent, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
+import { applyFont, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
 
 export function registerText(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -70,34 +71,6 @@ export function registerText(emu: Emulator): void {
       }
       emu.memory.writeU32(sizePtr + 4, fontSize);
     }
-    return 1;
-  });
-
-  gdi32.register('GetTextMetricsA', 2, () => {
-    const hdc = emu.readArg(0);
-    const ptr = emu.readArg(1);
-    const fontSize = getFontSize(hdc);
-    const dc = emu.getDC(hdc);
-    let aveCharWidth = Math.round(fontSize * 0.45);
-    let maxCharWidth = fontSize;
-    // Derive ascent/descent from the reported tmHeight so the sum matches
-    // what GDI guarantees (tmHeight = tmAscent + tmDescent). Pull just the
-    // character-width metrics from the shared library — those depend on
-    // the live font selection, not on our cell-height assumption.
-    const ascent = lineAscent(getDCFont(emu, hdc), fontSize);
-    const descent = fontSize - ascent;
-    if (dc) {
-      const tm = getTextMetrics(dc.ctx, getDCFont(emu, hdc));
-      aveCharWidth = tm.aveCharWidth;
-      maxCharWidth = tm.maxCharWidth;
-    }
-    emu.memory.writeU32(ptr, fontSize);      // tmHeight
-    emu.memory.writeU32(ptr + 4, ascent);    // tmAscent
-    emu.memory.writeU32(ptr + 8, descent);   // tmDescent
-    emu.memory.writeU32(ptr + 12, 0); // tmInternalLeading
-    emu.memory.writeU32(ptr + 16, 0); // tmExternalLeading
-    emu.memory.writeU32(ptr + 20, aveCharWidth); // tmAveCharWidth
-    emu.memory.writeU32(ptr + 24, maxCharWidth); // tmMaxCharWidth
     return 1;
   });
 
@@ -256,78 +229,37 @@ export function registerText(emu: Emulator): void {
   });
 
   gdi32.register('SetTextCharacterExtra', 2, () => 0); // return previous spacing
+  gdi32.register('GetTextCharacterExtra', 1, () => 0);
   gdi32.register('SetTextJustification', 3, () => 1);
   gdi32.register('GetNearestColor', 2, () => emu.readArg(1)); // return the color as-is
   gdi32.register('TranslateCharsetInfo', 3, () => 0); // fail
   gdi32.register('GetFontAssocStatus', 1, () => 0); // no font association
 
 
-  gdi32.register('GetTextFaceW', 3, () => {
-    const _hdc = emu.readArg(0);
-    const nCount = emu.readArg(1);
-    const bufPtr = emu.readArg(2);
-    const faceName = 'Tahoma';
-    if (bufPtr && nCount > 0) {
-      const len = Math.min(faceName.length, nCount - 1);
-      for (let i = 0; i < len; i++) emu.memory.writeU16(bufPtr + i * 2, faceName.charCodeAt(i));
-      emu.memory.writeU16(bufPtr + len * 2, 0);
-      return len;
-    }
-    return faceName.length;
+  gdi32.register('GetTextFaceA', 3, () => { // (hdc, size, buffer); the length includes the final zero
+    const size = emu.readArg(1), buffer = emu.readArg(2), name = encodeMBCS(getDCFont(emu, emu.readArg(0)).faceName);
+    if (!buffer) return name.length + 1;
+    if (size <= 0) return 0;
+    const part = name.subarray(0, size - 1);
+    emu.memory.copyFrom(buffer, Uint8Array.of(...part, 0));
+    return part.length + 1;
   });
-
-  gdi32.register('GetTextMetricsW', 2, () => {
-    const _hdc = emu.readArg(0);
-    const ptr = emu.readArg(1);
-    if (ptr) {
-      // Fill TEXTMETRICW (60 bytes) with reasonable defaults
-      emu.memory.writeU32(ptr + 0, 16);  // tmHeight
-      emu.memory.writeU32(ptr + 4, 13);  // tmAscent
-      emu.memory.writeU32(ptr + 8, 3);   // tmDescent
-      emu.memory.writeU32(ptr + 12, 0);  // tmInternalLeading
-      emu.memory.writeU32(ptr + 16, 0);  // tmExternalLeading
-      emu.memory.writeU32(ptr + 20, 7);  // tmAveCharWidth
-      emu.memory.writeU32(ptr + 24, 14); // tmMaxCharWidth
-      emu.memory.writeU32(ptr + 28, 400);// tmWeight
-      emu.memory.writeU32(ptr + 32, 0);  // tmOverhang
-      emu.memory.writeU32(ptr + 36, 96); // tmDigitizedAspectX
-      emu.memory.writeU32(ptr + 40, 96); // tmDigitizedAspectY
-      emu.memory.writeU16(ptr + 44, 0x20); // tmFirstChar
-      emu.memory.writeU16(ptr + 46, 0xFF); // tmLastChar
-      emu.memory.writeU16(ptr + 48, 0x3F); // tmDefaultChar
-      emu.memory.writeU16(ptr + 50, 0x20); // tmBreakChar
-      emu.memory.writeU8(ptr + 52, 0);   // tmItalic
-      emu.memory.writeU8(ptr + 53, 0);   // tmUnderlined
-      emu.memory.writeU8(ptr + 54, 0);   // tmStruckOut
-      emu.memory.writeU8(ptr + 55, 0);   // tmPitchAndFamily
-      emu.memory.writeU8(ptr + 56, 0);   // tmCharSet (ANSI)
-    }
+  gdi32.register('GetRasterizerCaps', 2, () => { // RASTERIZER_STATUS: size, flags, language
+    const at = emu.readArg(0), TT_AVAILABLE = 1, TT_ENABLED = 2, LANG_ENGLISH_US = 0x409;
+    emu.memory.writeU16(at, 6);
+    emu.memory.writeU16(at + 2, TT_AVAILABLE | TT_ENABLED);
+    emu.memory.writeU16(at + 4, LANG_ENGLISH_US);
     return 1;
   });
 
-  // GetOutlineTextMetricsW(hdc, cbData, lpotm) — returns size of OUTLINETEXTMETRICW
-  const OUTLINETEXTMETRICW_SIZE = 212;
-  gdi32.register('GetOutlineTextMetricsW', 3, () => {
-    const _hdc = emu.readArg(0);
-    const cbData = emu.readArg(1);
-    const lpotm = emu.readArg(2);
-    if (cbData === 0 || !lpotm) return OUTLINETEXTMETRICW_SIZE;
-    // Zero-fill and populate key fields
-    for (let i = 0; i < Math.min(cbData, OUTLINETEXTMETRICW_SIZE); i++) emu.memory.writeU8(lpotm + i, 0);
-    emu.memory.writeU32(lpotm, OUTLINETEXTMETRICW_SIZE); // otmSize
-    // Embedded TEXTMETRICW at offset 4 (56 bytes)
-    const tm = lpotm + 4;
-    emu.memory.writeU32(tm + 0, 16);   // tmHeight
-    emu.memory.writeU32(tm + 4, 13);   // tmAscent
-    emu.memory.writeU32(tm + 8, 3);    // tmDescent
-    emu.memory.writeU32(tm + 20, 7);   // tmAveCharWidth
-    emu.memory.writeU32(tm + 24, 14);  // tmMaxCharWidth
-    emu.memory.writeU32(tm + 28, 400); // tmWeight
-    return OUTLINETEXTMETRICW_SIZE;
+  gdi32.register('GetTextFaceW', 3, () => {
+    const size = emu.readArg(1), buffer = emu.readArg(2), name = getDCFont(emu, emu.readArg(0)).faceName;
+    if (!buffer) return name.length + 1;
+    if (size <= 0) return 0;
+    emu.memory.writeUTF16String(buffer, name.slice(0, size - 1));
+    return Math.min(name.length + 1, size);
   });
 
-  gdi32.register('CreateDCA', 4, () => 0); // printer/display device, no DC available
-  gdi32.register('CreateDCW', 4, () => 0);
   gdi32.register('StartDocA', 2, () => 1);
   gdi32.register('StartDocW', 2, () => 1);
   gdi32.register('SetAbortProc', 2, () => 1);

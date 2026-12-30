@@ -1,5 +1,7 @@
 import type { Emulator } from '../emulator';
 import type { OpenFile } from '../file-manager';
+import { expandLz, expandedName } from '../win32/lz32';
+import { openFileApi } from './open-file';
 
 export function registerWin16Lzexpand(emu: Emulator): void {
   const lz = emu.registerModule16('LZEXPAND');
@@ -15,7 +17,7 @@ export function registerWin16Lzexpand(emu: Emulator): void {
     const dst = emu.handles.get<OpenFile>(hfDest);
     if (!src?.data) return LZERROR_BADINHANDLE;
     if (!dst) return LZERROR_BADOUTHANDLE;
-    const chunk = src.data.subarray(src.pos, src.size);
+    const chunk = expandLz(src.data.subarray(0, src.size)).subarray(src.pos);
     const end = dst.pos + chunk.length;
     const merged = new Uint8Array(Math.max(end, dst.size));
     if (dst.data) merged.set(dst.data.subarray(0, dst.size));
@@ -31,58 +33,16 @@ export function registerWin16Lzexpand(emu: Emulator): void {
   lz.register('CopyLZFile', 4, copy, 8);
 
   // Ordinal 2: LZOpenFile(lpFileName, lpReOpenBuf, wStyle) — 10 bytes (ptr+ptr+word)
-  // Opens a file (possibly compressed). Returns file handle or error.
-  lz.register('LZOpenFile', 10, () => {
-    const [lpFileName, lpReOpenBuf, wStyle] = emu.readPascalArgs16([4, 4, 2]);
-    const pathAddr = emu.resolveFarPtr(lpFileName);
-    const path = pathAddr ? emu.memory.readCString(pathAddr) : '';
-
-    // Write OFSTRUCT at lpReOpenBuf
-    const ofBuf = emu.resolveFarPtr(lpReOpenBuf);
-    if (ofBuf) {
-      emu.memory.writeU8(ofBuf, 136); // cBytes
-      emu.memory.writeU16(ofBuf + 2, 0); // nErrCode
-      const maxPath = Math.min(path.length, 127);
-      for (let i = 0; i < maxPath; i++) emu.memory.writeU8(ofBuf + 8 + i, path.charCodeAt(i));
-      emu.memory.writeU8(ofBuf + 8 + maxPath, 0);
-    }
-
-    // Try to open via the file system
-    const resolved = emu.resolvePath(path);
-    const existing = emu.fs.findFile(resolved, emu.additionalFiles);
-    if (!existing) {
-      if (ofBuf) emu.memory.writeU16(ofBuf + 2, 2); // file not found
-      return LZERROR_BADINHANDLE;
-    }
-
-    // Allocate a file handle
-    let syncData: Uint8Array | null = null;
-    const upper = resolved.toUpperCase();
-    if (existing.source === 'external') {
-      syncData = emu.fs.externalFiles.get(upper)?.data ?? null;
-    } else if (existing.source === 'additional') {
-      const ab = emu.additionalFiles.get(existing.name);
-      if (ab) syncData = new Uint8Array(ab);
-    }
-    return emu.handles.alloc('file', {
-      path: upper, access: 0, pos: 0,
-      data: syncData, size: existing.size, modified: false,
-    });
-  }, 2);
+  lz.register('LZOpenFile', 10, () => openFileApi(emu, expandLz), 2);
 
   // Ordinal 10: GetExpandedName(lpszSource, lpszBuffer) — 8 bytes (ptr+ptr)
-  // Gets the original name of a compressed file.
   lz.register('GetExpandedName', 8, () => {
-    const [lpszSource, lpszBuffer] = emu.readPascalArgs16([4, 4]);
-    const srcAddr = emu.resolveFarPtr(lpszSource);
-    const dstAddr = emu.resolveFarPtr(lpszBuffer);
-    const name = srcAddr ? emu.memory.readCString(srcAddr) : '';
-    // Just copy the source name as-is (no decompression)
-    if (dstAddr) {
-      for (let i = 0; i < name.length; i++) emu.memory.writeU8(dstAddr + i, name.charCodeAt(i));
-      emu.memory.writeU8(dstAddr + name.length, 0);
-    }
-    return 1;
+    const [source, buffer] = emu.readPascalArgs16([4, 4]);
+    const name = emu.memory.readCString(emu.resolveFarPtr(source));
+    return expandedName(emu, name, original => {
+      emu.memory.writeCString(emu.resolveFarPtr(buffer), original);
+      return 1;
+    });
   }, 10);
 
   // Ordinal 4: LZSeek(hFile, lOffset, iOrigin) — 8 bytes (word+long+word)
@@ -113,11 +73,19 @@ export function registerWin16Lzexpand(emu: Emulator): void {
   }, 5);
 
   // Ordinal 3: LZInit(hfSrc) — 2 bytes; an uncompressed file keeps its own handle
-  lz.register('LZInit', 2, () => emu.readArg16(0), 3);
+  lz.register('LZInit', 2, () => {
+    const handle = emu.readArg16(0), file = emu.handles.get<OpenFile>(handle);
+    if (!file?.data) return LZERROR_BADINHANDLE;
+    const data = expandLz(file.data.subarray(0, file.size));
+    if (data.length === file.size) return handle;
+    return emu.handles.alloc('file', { ...file, data, size: data.length, pos: 0, modified: false } satisfies OpenFile);
+  }, 3);
 
   // Ordinal 6: LZClose(hFile) — 2 bytes
   lz.register('LZClose', 2, () => {
-    emu.handles.free(emu.readArg16(0));
+    const handle = emu.readArg16(0), file = emu.handles.get<OpenFile>(handle);
+    if (file) emu.fs.persistOnClose(file);
+    emu.handles.free(handle);
     return 0;
   }, 6);
 

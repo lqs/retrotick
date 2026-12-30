@@ -58,9 +58,17 @@ export function fontPixelSize(font: GdiFont): number {
 const faceMetrics = new Map<string, { ascent: number; descent: number }>();
 export function setFaceMetrics(faceName: string, metrics: { ascent: number; descent: number }): void { faceMetrics.set(faceName.toLowerCase(), metrics); }
 
+/** The East Asian fonts of Windows leave no room between lines: these are as high as the characters */
+const FULL_CELL_FACE = /^@?(宋体|新宋体|n?simsun|黑体|simhei|仿宋.*|fangsong.*|楷体.*|kaiti.*|p?mingliu|新?細明體|標楷體|dfkai-sb|ms p?(gothic|mincho)|ms ui gothic|ＭＳ Ｐ?(ゴシック|明朝)|(gulim|dotum|batang|gungsuh)(che)?|(굴림|돋움|바탕|궁서)체?)$/i;
+const FULL_CELL_ASCENT = 220 / 256;
+
 /** Height and ascent of a line, and the size of its characters; null when the metrics of the font are not known */
 export function knownCell(font: GdiFont): { size: number; height: number; ascent: number } | null {
-  const metrics = faceMetrics.get(font.faceName.trim().toLowerCase());
+  const face = font.faceName.trim(), metrics = faceMetrics.get(face.toLowerCase());
+  if (!metrics && FULL_CELL_FACE.test(face)) {
+    const size = fontPixelSize(font);
+    return { size, height: size, ascent: Math.round(size * FULL_CELL_ASCENT) };
+  }
   if (!metrics) return null;
   const wanted = fontPixelSize(font), line = metrics.ascent + metrics.descent;
   const size = font.height > 0 ? wanted / line : wanted, height = font.height > 0 ? wanted : Math.round(wanted * line);

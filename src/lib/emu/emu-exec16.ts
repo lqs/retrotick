@@ -28,7 +28,7 @@ export function emuCompleteThunk16(emu: Emulator, retVal: number, stackBytes: nu
   emu.cpu.eip = (emu.cpu.segBase(cs)) + ip;
 }
 
-export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
+export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, message: number, wParam: number, lParam: number, last = false): number | undefined {
   if (!wndProc) return 0;
 
   emu.wndProcDepth++;
@@ -93,9 +93,9 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
   };
 
   const targetDepth = emu.wndProcDepth - 1;
-  // Only the outermost call may yield to the browser. Nested calls (from handlers
-  // that send messages) must finish because their JS callers need the result.
-  const canYield = targetDepth === 0;
+  // Only the outermost call may yield to the browser, and only as the last step of an
+  // API handler: others go on at once, and would run the program on top of this call.
+  const canYield = last && targetDepth === 0;
   const startTime = performance.now();
   let timedOut = false;
 
@@ -208,16 +208,21 @@ export function emuTick16(emu: Emulator): void {
   }
 }
 
+/** PeekMessage lets other programs run: one that only polls gives up the rest of its time */
+const IDLE_POLLS_PER_SLICE = 100;
+
 /** Run until the program waits, exits or has used up its time slice */
 function runSlice(emu: Emulator): void {
   const start = performance.now();
   let calls = 0;
+  emu.idlePolls = 0;
   while (!emu.halted && !emu.waitingForMessage) {
     const eip = emu.cpu.eip >>> 0;
     const thunk = emu.thunkPages.has(eip >>> 12) ? emu.thunkToApi.get(eip) : undefined;
     if (thunk) {
       emu._lastThunkTick = emu._tickCount;
       if (!dispatchThunk(emu, thunk)) break;
+      if (emu.idlePolls >= IDLE_POLLS_PER_SLICE) break;
       if (++calls % CALLS_PER_TIME_CHECK) continue;
     } else {
       if (eip >= THUNK_LINEAR_BASE && eip < THUNK_LINEAR_BASE + TILE_SIZE) {

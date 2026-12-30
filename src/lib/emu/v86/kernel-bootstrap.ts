@@ -26,10 +26,14 @@ const USER_SHIM_VA_BOOT = USER_SHIM_VA + 0x20;
 // the DllMain boot stub (offset 0x20), all within the one mapped shim page.
 const SEH_RET_SHIM_VA = USER_SHIM_VA + 0x10;
 // Address space layout: images load low (commonly below 0x10000000), sibling DLLs
-// from 0x10000000; the heap and VirtualAlloc regions stay clear of both.
+// from 0x10000000; the heap and VirtualAlloc regions stay clear of both. A region
+// that the program itself is linked into begins after it (see regionStart).
 const FIRST_DLL_BASE = 0x10000000;
 const DEFAULT_HEAP_BASE = 0x20000000;
 const DEFAULT_VIRTUAL_BASE = 0x50000000;
+const REGION_ALIGNMENT = 0x01000000;
+/** Room for the import stubs and the stack, which follow the image */
+const AFTER_IMAGE = 0x00200000;
 const IDOK = 1; // default result for modal dialogs that can't block in a nested callback
 import type { PEInfo } from '../../pe/types';
 
@@ -37,6 +41,9 @@ import { registerKernel32 } from '../win32/kernel32/index';
 import { registerUser32 } from '../win32/user32/index';
 import { registerGdi32 } from '../win32/gdi32/index';
 import { registerAdvapi32 } from '../win32/advapi32';
+import { registerUnsupported } from '../win32/unsupported';
+import { registerLz32 } from '../win32/lz32';
+import { registerHhctrl } from '../win32/hhctrl';
 import { registerComctl32 } from '../win32/comctl32';
 import { registerComdlg32 } from '../win32/comdlg32';
 import { registerMsvcrt } from '../win32/msvcrt';
@@ -93,9 +100,9 @@ export interface BootstrappedKernel {
     loaded: ReturnType<typeof loadPEIntoAddressSpace>;
 }
 
-function registerAllDlls(emu: Emulator): void {
+export function registerAllDlls(emu: Emulator): void {
     registerKernel32(emu); registerUser32(emu); registerGdi32(emu); registerAdvapi32(emu);
-    registerComctl32(emu); registerComdlg32(emu); registerMsvcrt(emu); registerShell32(emu);
+    registerComctl32(emu); registerHhctrl(emu); registerLz32(emu); registerComdlg32(emu); registerMsvcrt(emu); registerShell32(emu);
     registerShlwapi(emu); registerVersion(emu); registerWinmm(emu); registerPsapi(emu);
     registerOleaut32(emu); registerOle32(emu); registerNtdll(emu); registerWs2_32(emu);
     registerOpengl32(emu); registerGlu32(emu); registerDdraw(emu);
@@ -105,6 +112,7 @@ function registerAllDlls(emu: Emulator): void {
     registerImm32(emu); registerMsimg32(emu); registerVdmdbg(emu); registerWinsta(emu);
     registerUtildll(emu); registerNetapi32(emu); registerRpcrt4(emu); registerWininet(emu);
     registerAvifil32(emu); registerD3d9(emu);
+    registerUnsupported(emu); // last: only what is still missing
 }
 
 /** Set up TEB at the real 0x7FFDE000 and PEB at 0x7FFDF000 (mapped lazily on
@@ -175,6 +183,13 @@ function initKernelTEB(emu: Emulator, stackTop: number, stackSize: number, image
     return teb;
 }
 
+/** Where a region of the address space can begin, given the place of the program's image */
+function regionStart(region: number, next: number, ab: ArrayBuffer): number {
+    const header = new DataView(ab), optional = header.getUint32(0x3C, true) + 24;
+    const image = header.getUint32(optional + 28, true), end = image + header.getUint32(optional + 56, true) + AFTER_IMAGE;
+    return end > region && image < next ? Math.ceil(end / REGION_ALIGNMENT) * REGION_ALIGNMENT : region;
+}
+
 /** Create and fully set up one process on an existing KernelRuntime: its own
  *  Emulator view, Win32 handlers, address space + PE image, and TEB/PEB. Leaves
  *  the process in state 'new' (the scheduler launches it); the caller decides
@@ -192,9 +207,9 @@ export function createProcessOnKernel(
     emu._v86Runtime = rt as unknown;
     emu.peInfo = peInfo;
     emu.arrayBuffer = ab;
-    emu.heapBase = options.heapBase ?? DEFAULT_HEAP_BASE;
+    emu.heapBase = options.heapBase ?? regionStart(DEFAULT_HEAP_BASE, DEFAULT_VIRTUAL_BASE, ab);
     emu.heapPtr = emu.heapBase;
-    emu.virtualBase = options.virtualBase ?? DEFAULT_VIRTUAL_BASE;
+    emu.virtualBase = options.virtualBase ?? regionStart(DEFAULT_VIRTUAL_BASE, USER_SHIM_VA, ab);
     emu.virtualPtr = emu.virtualBase;
     if (options.exeName) emu.exeName = options.exeName;
     if (options.commandLine) emu.commandLine = options.commandLine;
@@ -245,8 +260,11 @@ export function createProcessOnKernel(
     };
     const dataExportCell = (name: string): number | null => {
         if (dataCells.has(name)) return dataCells.get(name)!;
+        // CRTDLL.DLL has some of them under names with an ending
+        const plain = name.replace(/_dll$/, '');
+        if (emu.crtData.has(plain)) return emu.crtData.get(plain)!;
         let cell: number | null = null;
-        switch (name) {
+        switch (plain) {
             case '_acmdln': cell = strCell(cmdLine, false); break;
             case '_wcmdln': cell = strCell(cmdLine, true); break;
             case '_pgmptr': cell = strCell(exePath, false); break;
@@ -281,7 +299,7 @@ export function createProcessOnKernel(
             if (!stubLog.has(key)) { stubLog.add(key); console.warn(`[kernel] no handler for ${key}`); }
             return 0;
         }
-        if (emu.traceApi) console.log(`[kernel-api] ${key}`);
+        if (emu.traceApi) console.log(`[kernel-api] ${key} from ${(emu.readArg(-1) >>> 0).toString(16)}(${[0, 1, 2, 3].map(i => (emu.readArg(i) >>> 0).toString(16))})`);
         emu._currentThunkStackBytes = stackBytes;
         const ret = def.handler(emu);
         if (emu.halted) { rt.requestStop(); emu.halted = false; return undefined; }
@@ -344,7 +362,7 @@ export function createProcessOnKernel(
     // calls to make are added to `starts`, those of the DLLs it depends on first; the
     // caller makes them — at bootstrap in the boot stub, at runtime in LoadLibrary.
     const dllDone = new Set<string>();
-    let nextDllBase = FIRST_DLL_BASE;
+    let nextDllBase = regionStart(FIRST_DLL_BASE, DEFAULT_HEAP_BASE, ab);
     const dllPaths = new Map<string, string>(); // relative to the program's folder
     const findDllBytes = (upperName: string): ArrayBuffer | undefined => {
         for (const [fname, data] of emu.additionalFiles) {
@@ -452,7 +470,7 @@ export function createProcessOnKernel(
             // Find a registered handler for this name under the given DLL, else any DLL.
             let key = `${norm.dll}:${norm.name}`;
             let def = emu.apiDefs.get(key);
-            if (!def) {
+            if (!def && !(dll && name.startsWith('ord_'))) {
                 for (const k of emu.apiDefs.keys()) {
                     if (k.slice(k.indexOf(':') + 1) === norm.name) { key = k; def = emu.apiDefs.get(k); break; }
                 }
@@ -508,7 +526,8 @@ export function createProcessOnKernel(
         if (emu._handleBuiltinMessage) {
             const mkBwp = (wide: boolean) => emu._kernelMakeComThunk!(`BUILTIN_WNDPROC_${wide ? 'W' : 'A'}`, 16, () => {
                 const hwnd = emu.readArg(0), message = emu.readArg(1), wParam = emu.readArg(2), lParam = emu.readArg(3);
-                return emu._handleBuiltinMessage!(hwnd, message, wParam, lParam, wide) ?? 0;
+                const answer = emu._handleBuiltinMessage!(hwnd, message, wParam, lParam, wide);
+                return answer === null ? 0 : answer; // undefined: goes on in the program
             });
             emu._builtinWndProcA = mkBwp(false);
             emu._builtinWndProcW = mkBwp(true);
@@ -522,6 +541,9 @@ export function createProcessOnKernel(
         resourceRva: resourceDir?.virtualAddress ?? 0, resourceSize: resourceDir?.size ?? 0,
         sections: loaded.sections,
     };
+
+    // A program may look up functions that it exports itself
+    emu.loadedDllExports.set(emu.exeName.toLowerCase(), { base: loaded.imageBase, exports: extractExports(peInfo, ab)?.functions ?? [] });
 
     emu.threads.push(proc.thread);
     emu.currentThread = proc.thread;
@@ -555,6 +577,11 @@ export function createProcessOnKernel(
             b.push(0xB8); d(dm.entryVA);   // mov eax, DllMain
             b.push(0xFF, 0xD0);            // call eax (stdcall, pops 12)
         }
+        const started = emu._kernelMakeComThunk!('libraries started', 0, () => {
+            emu.startedLibraries.push(...dllMainCalls);
+            return 0;
+        });
+        b.push(0xB8); d(started); b.push(0xFF, 0xD0); // mov eax, started; call eax
         if (cplCode) b.push(...cplCode);
         else { b.push(0xB8); d(loaded.entryVA); b.push(0xFF, 0xE0); } // mov eax, realEntry; jmp eax
         proc.as.writeBytes(USER_SHIM_VA_BOOT, new Uint8Array(b));

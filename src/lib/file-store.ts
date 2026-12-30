@@ -194,63 +194,9 @@ export async function renameEntry(oldName: string, newName: string): Promise<voi
 }
 
 export async function getRootItems(): Promise<StoredFile[]> {
-  const all = await getAllFiles();
-  return all.filter(f => {
-    if (isFolder(f.name)) {
-      // Root folder: exactly one slash at the end, e.g. "myfolder/"
-      return f.name.indexOf('/') === f.name.length - 1;
-    }
-    // Root file: no slash at all
-    return !f.name.includes('/');
-  });
-}
-
-/** Read all files from a dropped DataTransfer, traversing folders recursively via webkitGetAsEntry. */
-export async function readDroppedItems(dataTransfer: DataTransfer, prefix: string = ''): Promise<{ path: string; data: ArrayBuffer }[]> {
-  const results: { path: string; data: ArrayBuffer }[] = [];
-  const items = dataTransfer.items;
-  if (!items) return results;
-
-  function readEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
-    return new Promise((resolve, reject) => reader.readEntries(resolve, reject));
-  }
-
-  async function traverse(entry: FileSystemEntry, pathPrefix: string): Promise<void> {
-    if (entry.isFile) {
-      const file = await new Promise<File>((resolve, reject) =>
-        (entry as FileSystemFileEntry).file(resolve, reject));
-      results.push({ path: pathPrefix + file.name, data: await file.arrayBuffer() });
-    } else if (entry.isDirectory) {
-      const dirReader = (entry as FileSystemDirectoryEntry).createReader();
-      const folderPath = pathPrefix + entry.name + '/';
-      // Add folder marker
-      results.push({ path: folderPath, data: new ArrayBuffer(0) });
-      // Read all entries (readEntries may return partial results)
-      let entries: FileSystemEntry[] = [];
-      for (;;) {
-        const batch = await readEntries(dirReader);
-        if (batch.length === 0) break;
-        entries = entries.concat(batch);
-      }
-      for (const child of entries) {
-        await traverse(child, folderPath);
-      }
-    }
-  }
-
-  for (let i = 0; i < items.length; i++) {
-    const entry = items[i].webkitGetAsEntry?.();
-    if (entry) {
-      await traverse(entry, prefix);
-    } else {
-      // Fallback for browsers without webkitGetAsEntry
-      const file = items[i].getAsFile();
-      if (file) {
-        results.push({ path: prefix + file.name, data: await file.arrayBuffer() });
-      }
-    }
-  }
-  return results;
+  // A folder's only slash is at the end; a file has none
+  const root = (await listFileMetadata()).filter(m => !m.name.slice(0, -1).includes('/'));
+  return Promise.all(root.map(async m => ({ name: m.name, addedAt: m.addedAt, data: await getFile(m.name) ?? new ArrayBuffer(0) })));
 }
 
 export async function copyEntry(sourceName: string, destName: string): Promise<void> {

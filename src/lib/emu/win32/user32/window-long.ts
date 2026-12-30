@@ -3,6 +3,7 @@ import type { WindowInfo } from './types';
 import { getClientSize } from './_helpers';
 import { refreshSecondaryWindow } from './top-level';
 
+const GWL_WNDPROC = -4;
 const GWL_HWNDPARENT = -8;
 
 export function registerWindowLong(emu: Emulator): void {
@@ -17,7 +18,7 @@ export function registerWindowLong(emu: Emulator): void {
     if (index === -16) return wnd.style; // GWL_STYLE
     if (index === -20) return wnd.exStyle; // GWL_EXSTYLE
     if (index === -21) return wnd.userData; // GWL_USERDATA
-    if (index === -4) return wnd.wndProc; // GWL_WNDPROC
+    if (index === GWL_WNDPROC) return wnd.wndProc || emu._builtinWndProcA;
     if (index === GWL_HWNDPARENT) return wnd.parent;
     if (index === -12) return wnd.controlId ?? 0; // GWL_ID
     if (index === -6) return wnd.classInfo?.hInstance ?? emu.pe?.imageBase ?? 0; // GWL_HINSTANCE
@@ -30,6 +31,15 @@ export function registerWindowLong(emu: Emulator): void {
     return 0;
   });
 
+  // The 16-bit words exist for the extra bytes alone
+  const wordAt = (bytes: Uint8Array | undefined, index: number) => (bytes && index >= 0 && index + 2 <= bytes.length ? bytes[index] | (bytes[index + 1] << 8) : 0);
+  user32.register('GetWindowWord', 2, () => wordAt(emu.handles.get<WindowInfo>(emu.readArg(0))?.extraBytes, emu.readArg(1) | 0));
+  user32.register('SetWindowWord', 3, () => {
+    const bytes = emu.handles.get<WindowInfo>(emu.readArg(0))?.extraBytes, index = emu.readArg(1) | 0, old = wordAt(bytes, index);
+    if (bytes && index >= 0 && index + 2 <= bytes.length) bytes.set([emu.readArg(2) & 0xFF, (emu.readArg(2) >>> 8) & 0xFF], index);
+    return old;
+  });
+
   user32.register('SetWindowLongA', 3, () => {
     const hwnd = emu.readArg(0);
     const index = emu.readArg(1) | 0;
@@ -38,7 +48,10 @@ export function registerWindowLong(emu: Emulator): void {
     if (!wnd) return 0;
 
     let old = 0;
-    if (index === -4) { old = wnd.wndProc; wnd.wndProc = value; } // GWL_WNDPROC
+    if (index === GWL_WNDPROC) {
+      old = wnd.wndProc || emu._builtinWndProcA;
+      wnd.wndProc = value === emu._builtinWndProcA || value === emu._builtinWndProcW ? 0 : value;
+    }
     else if (index === -16) {
       old = wnd.style; wnd.style = value;
       if (hwnd === emu.mainWindow) {

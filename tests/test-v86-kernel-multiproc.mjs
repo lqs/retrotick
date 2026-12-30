@@ -3,6 +3,7 @@
 // Proves per-process page directories, CR3 switching on schedule, isolated
 // Emulator state, and cooperative multi-process scheduling.
 
+import { installSoftCanvas } from './soft-canvas.mjs';
 import fs from 'node:fs';
 import { parsePE } from '../src/lib/pe/parse.ts';
 import { bootstrapKernelPE, createProcessOnKernel } from '../src/lib/emu/v86/kernel-bootstrap.ts';
@@ -11,11 +12,11 @@ const wasmBytes = fs.readFileSync(new URL('../node_modules/v86/build/v86.wasm', 
 const load = (name) => { const b = fs.readFileSync(new URL('../examples/' + name, import.meta.url)); const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); return { ab, pe: parsePE(ab) }; };
 const calc = load('calc.exe');
 const hello = load('hello.exe');
-const mockCtx = { fillRect(){},fillText(){},measureText(){return{width:8}},getImageData(){return{data:new Uint8ClampedArray(4)}},putImageData(){},drawImage(){},save(){},restore(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},clearRect(){},setTransform(){},translate(){},fillStyle:'',strokeStyle:'',font:'',createImageData(){return{data:new Uint8ClampedArray(4)}} };
 
 // Process 1: calc (first-launch).
 const { rt, emu: calcEmu } = await bootstrapKernelPE(calc.ab, calc.pe, { wasmBytes });
-calcEmu.canvas = { width:300, height:300, getContext: () => mockCtx }; calcEmu.canvasCtx = mockCtx;
+const canvas = installSoftCanvas(300, 300);
+calcEmu.canvas = canvas; calcEmu.canvasCtx = canvas.getContext('2d');
 
 // Process 2: hello (added to the same kernel; scheduler launches it).
 const { emu: helloEmu, proc: helloProc } = createProcessOnKernel(rt, hello.ab, hello.pe, {});

@@ -3,16 +3,20 @@ import { decodeDib } from '../../pe/decode-dib';
 import { rvaToFileOffset } from '../../pe/read';
 import { getClientSize } from './user32/_helpers';
 import type { BitmapInfo } from './gdi32/types';
+import { registerImageList } from './image-list';
+import { TB_SETBITMAPSIZE, TB_SETBUTTONSIZE } from './toolbar-constants';
+import { WS_CHILD, WS_VISIBLE } from './types';
+import { addToolbarBitmap, placeToolbar, readToolbarButtons, toolbarState } from './user32/toolbar';
 import type { WindowInfo } from './user32/types';
+import { registerPropertySheet } from './property-sheet';
 
 export function registerComctl32(emu: Emulator): void {
   const comctl32 = emu.registerDll('COMCTL32.DLL');
 
   comctl32.register('InitCommonControlsEx', 1, () => 1);
   comctl32.register('InitCommonControls', 0, () => 0);
+  comctl32.register('ord_17', 0, () => 0); // InitCommonControls
 
-  // ImageList_LoadImageW(hI, lpbmp, cx, cGrow, crMask, uType, uFlags) — return NULL (not supported)
-  comctl32.register('ImageList_LoadImageW', 7, () => 0);
 
   // GetEffectiveClientRect(hWnd, lprc, lpInfo) - adjusts client rect for toolbar/status bar
   // Returns client rect minus space taken by toolbars/status bars listed in lpInfo
@@ -104,145 +108,33 @@ export function registerComctl32(emu: Emulator): void {
     }
   });
 
-  // ImageList stubs
-  comctl32.register('ImageList_Create', 5, () => {
-    const _cx = emu.readArg(0);
-    const _cy = emu.readArg(1);
-    return emu.handles.alloc('imagelist', { images: [] as (string | undefined)[] });
-  });
-  comctl32.register('ImageList_Destroy', 1, () => 1);
-  comctl32.register('ImageList_GetImageCount', 1, () => {
-    const himl = emu.readArg(0);
-    const il = emu.handles.get<{ images: (string | undefined)[] }>(himl);
-    return il?.images?.length ?? 0;
-  });
-  comctl32.register('ImageList_Add', 3, () => 0);
-  comctl32.register('ImageList_ReplaceIcon', 3, () => {
-    const himl = emu.readArg(0);
-    const i = emu.readArg(1) | 0; // -1 = append
-    const hIcon = emu.readArg(2);
-    const il = emu.handles.get<{ images: (string | undefined)[] }>(himl);
-    const icon = emu.handles.get<{ dataUrl?: string }>(hIcon);
-    const dataUrl = icon?.dataUrl;
-    if (il?.images) {
-      if (i === -1) {
-        il.images.push(dataUrl);
-        return il.images.length - 1;
-      }
-      il.images[i] = dataUrl;
-      return i;
-    }
-    return i === -1 ? 0 : i;
-  });
-  comctl32.register('ImageList_Replace', 4, () => 1);
-  comctl32.register('ImageList_SetBkColor', 2, () => 0);
-  comctl32.register('ImageList_GetBkColor', 1, () => 0);
-  comctl32.register('ImageList_Draw', 6, () => 1);
-  comctl32.register('ImageList_DrawEx', 10, () => 1);
-  comctl32.register('ImageList_AddMasked', 3, () => 0);
-  comctl32.register('ImageList_Remove', 2, () => 1);
-  comctl32.register('ImageList_BeginDrag', 4, () => 1);
-  comctl32.register('ImageList_EndDrag', 0, () => 0);
-  comctl32.register('ImageList_DragEnter', 3, () => 1);
-  comctl32.register('ImageList_DragLeave', 1, () => 1);
-  comctl32.register('ImageList_DragMove', 2, () => 1);
-  comctl32.register('ImageList_SetDragCursorImage', 4, () => 1);
-  comctl32.register('ImageList_DragShowNolock', 1, () => 1);
-  comctl32.register('ImageList_GetDragImage', 2, () => 0);
-  comctl32.register('ImageList_GetIconSize', 3, () => {
-    const cxPtr = emu.readArg(1);
-    const cyPtr = emu.readArg(2);
-    if (cxPtr) emu.memory.writeU32(cxPtr, 16);
-    if (cyPtr) emu.memory.writeU32(cyPtr, 16);
-    return 1;
-  });
-  comctl32.register('ImageList_SetIconSize', 3, () => 1);
-  comctl32.register('ImageList_GetImageInfo', 3, () => 0);
-  comctl32.register('ImageList_Write', 2, () => 0);
-  comctl32.register('ImageList_Read', 1, () => 0);
+  registerImageList(emu);
+  registerPropertySheet(emu);
 
-  // PropertySheetA/W — stub: return 0 (user cancelled)
-  comctl32.register('PropertySheetA', 1, () => 0);
-  comctl32.register('PropertySheetW', 1, () => 0);
-
-  // CreateToolbarEx(hwnd, ws, wID, nBitmaps, hBMInst, wBMID, lpButtons, iNumButtons,
-  //                 dxButton, dyButton, dxBitmap, dyBitmap, uStructSize) → HWND
-  // Creates a toolbar window and adds buttons to it
+  // (parent, style, id, pictures, instance, bitmap, buttons, count, button size, bitmap size, size of a TBBUTTON)
   comctl32.register('CreateToolbarEx', 13, () => {
-    const hwndParent = emu.readArg(0);
-    const ws = emu.readArg(1);
-    const wID = emu.readArg(2);
-    const nBitmaps = emu.readArg(3);
-    const hBMInst = emu.readArg(4);
-    const wBMID = emu.readArg(5);
-    const lpButtons = emu.readArg(6);
-    const iNumButtons = emu.readArg(7);
-    const dxButton = emu.readArg(8);
-    const dyButton = emu.readArg(9);
-    const dxBitmap = emu.readArg(10);
-    const dyBitmap = emu.readArg(11);
-    const uStructSize = emu.readArg(12);
-
-    const parentWnd = emu.handles.get<WindowInfo>(hwndParent);
-    const parentWidth = parentWnd?.width || 320;
-    const btnW = dxButton || 24;
-    const btnH = dyButton || 22;
-    const toolbarH = btnH + 6; // button height + padding
-
-    // Read TBBUTTON array (each struct is uStructSize bytes, minimum 20)
-    const structSize = uStructSize || 20;
-    const buttons: { iBitmap: number; idCommand: number; fsState: number; fsStyle: number }[] = [];
-    if (lpButtons && iNumButtons > 0) {
-      for (let i = 0; i < iNumButtons; i++) {
-        const base = lpButtons + i * structSize;
-        const iBitmap = emu.memory.readU32(base) | 0;
-        const idCommand = emu.memory.readU32(base + 4) | 0;
-        const fsState = emu.memory.readU8(base + 8);
-        const fsStyle = emu.memory.readU8(base + 9);
-        buttons.push({ iBitmap, idCommand, fsState, fsStyle });
-      }
-    }
-
-    // Load toolbar bitmap from resource if hBMInst is not HINST_COMMCTRL (-1)
-    const HINST_COMMCTRL = 0xFFFFFFFF;
-    let toolbarBitmap: BitmapInfo | null = null;
-    if (hBMInst !== HINST_COMMCTRL && wBMID) {
-      const entry = emu.findResourceEntry(2, wBMID); // RT_BITMAP = 2
-      if (entry) {
-        try {
-          let fileOffset: number;
-          try {
-            fileOffset = rvaToFileOffset(entry.dataRva, emu.peInfo.sections);
-          } catch {
-            fileOffset = entry.dataRva;
-          }
-          const dibData = new Uint8Array(emu.arrayBuffer, fileOffset, entry.dataSize);
-          const decoded = decodeDib(dibData);
-          toolbarBitmap = { width: decoded.width, height: decoded.height, canvas: decoded.canvas, ctx: decoded.ctx };
-        } catch (e: unknown) {
-          console.warn(`[COMCTL32] CreateToolbarEx: failed to load bitmap ${wBMID}: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      }
-    }
-
-    const WS_VISIBLE = 0x10000000;
+    const [parent, style, id, , instance, bitmap, buttons, count, dxButton, dyButton, dxBitmap, dyBitmap, structSize] = Array.from({ length: 13 }, (_, i) => emu.readArg(i));
+    const parentWnd = emu.handles.get<WindowInfo>(parent);
     const wnd: WindowInfo = {
       hwnd: 0,
       classInfo: { className: 'ToolbarWindow32', style: 0, wndProc: 0, cbClsExtra: 0, cbWndExtra: 0, hInstance: 0, hIcon: 0, hCursor: 0, hbrBackground: 0, menuName: 0 },
-      wndProc: 0, parent: hwndParent,
-      x: 0, y: 0, width: parentWidth, height: toolbarH,
-      style: ws | 0x40000000, exStyle: 0, title: '', visible: !!(ws & WS_VISIBLE),
-      hMenu: 0, extraBytes: new Uint8Array(8), userData: 0, controlId: wID,
+      wndProc: emu._builtinWndProcA!, parent,
+      x: 0, y: 0, width: 0, height: 0,
+      style: (style | WS_CHILD) >>> 0, exStyle: 0, title: '', visible: !!(style & WS_VISIBLE),
+      hMenu: 0, extraBytes: new Uint8Array(8), userData: 0, controlId: id, ownerThreadId: emu.currentThread?.id,
     };
-    const hwnd = emu.handles.alloc('window', wnd);
-    wnd.hwnd = hwnd;
+    const hwnd = wnd.hwnd = emu.handles.alloc('window', wnd);
     if (parentWnd) {
-      if (!parentWnd.children) parentWnd.children = new Map();
-      parentWnd.children.set(wID, hwnd);
-      if (!parentWnd.childList) parentWnd.childList = [];
-      parentWnd.childList.push(hwnd);
+      (parentWnd.children ??= new Map()).set(id, hwnd);
+      (parentWnd.childList ??= []).unshift(hwnd);
     }
-    console.log(`[COMCTL32] CreateToolbarEx: ${iNumButtons} buttons, ${btnW}x${btnH}, bitmap=${wBMID} → handle 0x${hwnd.toString(16)}`);
+    const bar = toolbarState(wnd), send = (message: number, wParam: number, lParam: number) => emu._handleBuiltinMessage!(hwnd, message, wParam, lParam);
+    if (structSize) bar.structSize = structSize;
+    if (dxBitmap && dyBitmap) send(TB_SETBITMAPSIZE, 0, dyBitmap << 16 | dxBitmap);
+    if (dxButton && dyButton) send(TB_SETBUTTONSIZE, 0, dyButton << 16 | dxButton);
+    addToolbarBitmap(emu, wnd, instance, bitmap);
+    if (buttons) bar.buttons = readToolbarButtons(emu, wnd, buttons, count, false);
+    placeToolbar(emu, wnd);
     return hwnd;
   });
 
@@ -265,6 +157,7 @@ export function registerComctl32(emu: Emulator): void {
       hMenu: 0, extraBytes: new Uint8Array(0), userData: 0, controlId: wID,
       statusTexts: text ? [text] : [],
     };
+    wnd.ownerThreadId = emu.currentThread?.id;
     const hwnd = emu.handles.alloc('window', wnd);
     wnd.hwnd = hwnd;
     if (parentWnd) {
@@ -289,10 +182,4 @@ export function registerComctl32(emu: Emulator): void {
 
   // _TrackMouseEvent(lpEventTrack) → BOOL
   comctl32.register('_TrackMouseEvent', 1, () => 1);
-
-  // Additional ImageList stubs
-  comctl32.register('ImageList_SetImageCount', 2, () => 1);
-  comctl32.register('ImageList_Copy', 5, () => 1);
-  comctl32.register('ImageList_GetIcon', 3, () => 0); // return NULL icon
-  comctl32.register('ImageList_SetOverlayImage', 3, () => 1);
 }

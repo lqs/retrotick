@@ -65,16 +65,26 @@ export function registerFindWindow(emu: Emulator): void {
     });
   }
 
+  const enumerate = (windows: number[], callback: number, parameter: number): number => {
+    if (!callback) return 0;
+    for (const hwnd of windows) {
+      if (!isWindow(emu, hwnd)) continue; // destroyed by an earlier callback
+      if (!emu.callCallback(callback, [hwnd, parameter])) break;
+    }
+    return 1;
+  };
+
   user32.register('EnumChildWindows', 3, () => {
     const parent = emu.readArg(0);
     const callback = emu.readArg(1);
     const lParam = emu.readArg(2);
-    if (!callback) return 0;
-    for (const hwnd of parent ? descendantsOf(emu, parent) : childrenOf(emu, 0)) {
-      if (!isWindow(emu, hwnd)) continue; // destroyed by an earlier callback
-      if (!emu.callCallback(callback, [hwnd, lParam])) break;
-    }
-    return 1;
+    return enumerate(parent ? descendantsOf(emu, parent) : childrenOf(emu, 0), callback, lParam);
+  });
+
+  user32.register('EnumThreadWindows', 3, () => { // (thread, callback, parameter)
+    const [thread, callback, parameter] = [0, 1, 2].map(i => emu.readArg(i));
+    const ofThread = (hwnd: number) => emu.handles.get<WindowInfo>(hwnd)?.ownerThreadId === thread;
+    return enumerate(childrenOf(emu, 0).filter(ofThread), callback, parameter);
   });
 
   user32.register('IsWindow', 1, () => isWindow(emu, emu.readArg(0)) ? 1 : 0);

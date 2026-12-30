@@ -1,5 +1,7 @@
 import type { Emulator } from '../../emulator';
 
+const PROCESSOR_INTEL_PENTIUM = 586, PROCESSOR_LEVEL = 6; // the family that CPUID reports
+
 export function registerSysinfo(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
@@ -12,6 +14,7 @@ export function registerSysinfo(emu: Emulator): void {
     emu.memory.writeU32(ptr + 8, v.minor);
     emu.memory.writeU32(ptr + 12, v.build);
     emu.memory.writeU32(ptr + 16, v.platformId);
+    emu.memory.writeU16(ptr + 20, 0); // szCSDVersion
     return 1;
   });
 
@@ -23,6 +26,7 @@ export function registerSysinfo(emu: Emulator): void {
     emu.memory.writeU32(ptr + 8, v.minor);
     emu.memory.writeU32(ptr + 12, v.build);
     emu.memory.writeU32(ptr + 16, v.platformId);
+    emu.memory.writeU16(ptr + 20, 0); // szCSDVersion
     return 1;
   });
 
@@ -45,7 +49,11 @@ export function registerSysinfo(emu: Emulator): void {
     emu.memory.writeU32(ptr + 4, 4096); // dwPageSize
     emu.memory.writeU32(ptr + 8, 0x10000); // lpMinimumApplicationAddress
     emu.memory.writeU32(ptr + 12, 0x7FFEFFFF); // lpMaximumApplicationAddress
+    emu.memory.writeU32(ptr + 16, 1); // dwActiveProcessorMask
     emu.memory.writeU32(ptr + 20, 1); // dwNumberOfProcessors
+    emu.memory.writeU32(ptr + 24, PROCESSOR_INTEL_PENTIUM);
+    emu.memory.writeU32(ptr + 28, 0x10000); // dwAllocationGranularity
+    emu.memory.writeU16(ptr + 32, PROCESSOR_LEVEL);
     return 0;
   });
 

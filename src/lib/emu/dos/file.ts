@@ -3,7 +3,7 @@ import { readConsoleLine, waitForInterrupt } from './console-input';
 import { toFarPointer } from './far-pointer';
 import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
-import type { DirEntry, FileInfo, FileManager, OpenFile } from '../file-manager';
+import { storedPath, type DirEntry, type FileInfo, type FileManager, type OpenFile } from '../file-manager';
 import { dosResolvePath, isDosValidDrive } from './path';
 import { teletypeOutput } from './video';
 
@@ -17,13 +17,7 @@ const CF = 0x001;
 function readDsDxString(cpu: CPU, maxLen = 128): string {
   const dsBase = cpu.segBase(cpu.ds);
   const dx = cpu.getReg16(EDX);
-  let s = '';
-  for (let i = 0; i < maxLen; i++) {
-    const ch = cpu.mem.readU8(dsBase + dx + i);
-    if (ch === 0) break;
-    s += String.fromCharCode(ch);
-  }
-  return s;
+  return cpu.mem.readCString(dsBase + dx, maxLen);
 }
 
 /** Allocate the lowest available DOS file handle (recycles closed handles). */
@@ -70,7 +64,7 @@ export function dosCreateFile(cpu: CPU, emu: Emulator): void {
   emu._dosFiles.set(handle, { data: emptyData, pos: 0, name });
   // Register in virtual FS so the file is visible
   const fs = emu.fs;
-  if (resolved.toUpperCase().startsWith('D:\\')) {
+  if (storedPath(resolved.toUpperCase()).startsWith('D:\\')) {
     const storeName = resolved.substring(3).replace(/\\/g, '/');
     fs.saveVirtualFile(storeName, emptyData);
   }
@@ -501,7 +495,7 @@ export function dosFindFirst(cpu: CPU, emu: Emulator): void {
   }
   const resolvedSpec = dosResolvePath(emu, spec);
   const attrMask = cpu.getReg16(ECX);
-  const allEntries = emu.fs.getVirtualDirListing(resolvedSpec, emu.additionalFiles);
+  const allEntries = emu.shortListing(resolvedSpec);
   // DOS FindFirst attribute filtering:
   // Normal files (attr 0x00/0x20) always match. Directory (0x10), hidden (0x02),
   // system (0x04) entries only match if the corresponding bit is set in CX.
@@ -545,12 +539,7 @@ export function dosRenameFile(cpu: CPU, emu: Emulator): void {
   const oldName = readDsDxString(cpu);
   const esBase = cpu.segBase(cpu.es);
   const di = cpu.getReg16(EDI);
-  let newName = '';
-  for (let i = 0; i < 128; i++) {
-    const ch = cpu.mem.readU8(esBase + di + i);
-    if (ch === 0) break;
-    newName += String.fromCharCode(ch);
-  }
+  const newName = cpu.mem.readCString(esBase + di, 128);
   const oldResolved = dosResolvePath(emu, oldName);
   const newResolved = dosResolvePath(emu, newName);
   const fs = emu.fs;
@@ -559,7 +548,7 @@ export function dosRenameFile(cpu: CPU, emu: Emulator): void {
   if (fileInfo && fileInfo.source === 'virtual') {
     // Read old data, save under new name, delete old
     fs.fetchFileData(fileInfo, emu.additionalFiles, oldResolved).then((buf) => {
-      if (buf && newResolved.toUpperCase().startsWith('D:\\')) {
+      if (buf && storedPath(newResolved.toUpperCase()).startsWith('D:\\')) {
         const newStoreName = newResolved.substring(3).replace(/\\/g, '/');
         fs.saveVirtualFile(newStoreName, new Uint8Array(buf));
       }
@@ -607,26 +596,18 @@ export function dosRmdir(cpu: CPU, emu: Emulator): void {
 export function dosCreateTempFile(cpu: CPU, emu: Emulator): void {
   const dsBase = cpu.segBase(cpu.ds);
   const prefixAddr = dsBase + cpu.getReg16(EDX);
-  let prefix = '';
-  for (let i = 0; i < 128; i++) {
-    const ch = cpu.mem.readU8(prefixAddr + i);
-    if (ch === 0) break;
-    prefix += String.fromCharCode(ch);
-  }
+  const prefix = cpu.mem.readCString(prefixAddr, 128);
   const tmpName = prefix + 'TMP' + ((Date.now() & 0xFFFF).toString(16)).toUpperCase() + '.TMP';
   const resolved = dosResolvePath(emu, tmpName);
   const handle = allocDosHandle(emu);
   const emptyData = new Uint8Array(0);
   emu.handles.set(handle, 'file', { path: resolved, access: 0x40000000, pos: 0, data: emptyData, size: 0, modified: true } as OpenFile);
   emu._dosFiles.set(handle, { data: emptyData, pos: 0, name: tmpName });
-  if (resolved.toUpperCase().startsWith('D:\\')) {
+  if (storedPath(resolved.toUpperCase()).startsWith('D:\\')) {
     const storeName = resolved.substring(3).replace(/\\/g, '/');
     emu.fs.saveVirtualFile(storeName, emptyData);
   }
-  for (let i = 0; i < tmpName.length; i++) {
-    cpu.mem.writeU8(prefixAddr + i, tmpName.charCodeAt(i));
-  }
-  cpu.mem.writeU8(prefixAddr + tmpName.length, 0);
+  cpu.mem.writeCString(prefixAddr, tmpName);
   cpu.setReg16(EAX, handle);
   cpu.setFlag(CF, false);
 }
@@ -644,7 +625,7 @@ export function dosCreateNewFile(cpu: CPU, emu: Emulator): void {
     const emptyData = new Uint8Array(0);
     emu.handles.set(handle, 'file', { path: resolved, access: 0x40000000, pos: 0, data: emptyData, size: 0, modified: true } as OpenFile);
     emu._dosFiles.set(handle, { data: emptyData, pos: 0, name });
-    if (resolved.toUpperCase().startsWith('D:\\')) {
+    if (storedPath(resolved.toUpperCase()).startsWith('D:\\')) {
       const storeName = resolved.substring(3).replace(/\\/g, '/');
       emu.fs.saveVirtualFile(storeName, emptyData);
     }
@@ -677,12 +658,7 @@ export function dosFlushBuffer(cpu: CPU, emu: Emulator): void {
 export function dosExtendedOpen(cpu: CPU, emu: Emulator): void {
   const dsBase = cpu.segBase(cpu.ds);
   const nameAddr = dsBase + cpu.getReg16(ESI);
-  let name = '';
-  for (let i = 0; i < 128; i++) {
-    const ch = cpu.mem.readU8(nameAddr + i);
-    if (ch === 0) break;
-    name += String.fromCharCode(ch);
-  }
+  const name = cpu.mem.readCString(nameAddr, 128);
   const resolved = dosResolvePath(emu, name);
   const action = cpu.getReg16(EDX);
   const existing = emu.fs.findFile(resolved, emu.additionalFiles);
@@ -713,7 +689,7 @@ export function dosExtendedOpen(cpu: CPU, emu: Emulator): void {
       const emptyData = new Uint8Array(0);
       emu.handles.set(handle, 'file', { path: resolved, access: cpu.getReg16(EBX) & 0xFF, pos: 0, data: emptyData, size: 0, modified: true } as OpenFile);
       emu._dosFiles.set(handle, { data: emptyData, pos: 0, name });
-      if (resolved.toUpperCase().startsWith('D:\\')) {
+      if (storedPath(resolved.toUpperCase()).startsWith('D:\\')) {
         const storeName = resolved.substring(3).replace(/\\/g, '/');
         emu.fs.saveVirtualFile(storeName, emptyData);
       }
@@ -742,9 +718,6 @@ function writeDtaEntry(_cpu: CPU, emu: Emulator, entry: DirEntry): void {
   const DOS_DATE_2000 = ((2000 - 1980) << 9) | (1 << 5) | 1;
   mem.writeU16(dta + 0x18, DOS_DATE_2000);
   mem.writeU32(dta + 0x1A, entry.size);
-  const name = entry.name.toUpperCase().substring(0, 12);
-  for (let i = 0; i < name.length; i++) {
-    mem.writeU8(dta + 0x1E + i, name.charCodeAt(i));
-  }
-  mem.writeU8(dta + 0x1E + name.length, 0);
+  const DTA_NAME = 0x1E, DTA_NAME_SIZE = 13;
+  mem.writeAnsi(dta + DTA_NAME, entry.name.toUpperCase(), DTA_NAME_SIZE);
 }

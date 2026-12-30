@@ -4,6 +4,7 @@
 // wndproc running at ring3, which draws its buttons via GDI), then GetMessageW
 // parks the CPU on the kernel HALT block.
 
+import { installSoftCanvas } from './soft-canvas.mjs';
 import fs from 'node:fs';
 import { parsePE } from '../src/lib/pe/parse.ts';
 import { bootstrapKernelPE } from '../src/lib/emu/v86/kernel-bootstrap.ts';
@@ -13,14 +14,10 @@ const peBytes = fs.readFileSync(new URL('../examples/calc.exe', import.meta.url)
 const ab = peBytes.buffer.slice(peBytes.byteOffset, peBytes.byteOffset + peBytes.byteLength);
 const peInfo = parsePE(ab);
 
-const mockCtx = {
-    fillRect(){}, fillText(){}, measureText(){return {width:8};}, getImageData(){return {data:new Uint8ClampedArray(4)};},
-    putImageData(){}, drawImage(){}, save(){}, restore(){}, beginPath(){}, moveTo(){}, lineTo(){}, stroke(){}, fill(){},
-    clearRect(){}, setTransform(){}, translate(){}, fillStyle:'', strokeStyle:'', font:'', createImageData(){return {data:new Uint8ClampedArray(4)};},
-};
 const { emu, rt, loaded } = await bootstrapKernelPE(ab, peInfo, { wasmBytes });
-emu.canvas = { width: 300, height: 300, getContext: () => mockCtx };
-emu.canvasCtx = mockCtx;
+const canvas = installSoftCanvas(300, 300);
+emu.canvas = canvas;
+emu.canvasCtx = canvas.getContext('2d');
 
 console.log(`[test] calc entry=0x${loaded.entryVA.toString(16)} imports=${loaded.imports.length}`);
 

@@ -1,10 +1,11 @@
 import { useState, useCallback, useRef, useEffect } from 'preact/hooks';
 import {
   addFolder, deleteFolder, deleteFile, renameEntry,
-  isFolder, displayName, addFile, listFileMetadata, readDroppedItems,
+  isFolder, displayName, listFileMetadata,
   dispatchDesktopFilesChanged,
   type StoredFile,
 } from '../lib/file-store';
+import { storeDroppedItems } from '../lib/dropped-files';
 import { extractFirstIconUrlFromParsed, classifyExe } from '../lib/file-utils';
 import { parsePE, parseCOM } from '../lib/pe';
 import { t } from '../lib/regional-settings';
@@ -217,8 +218,7 @@ export function useFolderTools(prefix: string, fetchItems: () => Promise<StoredF
   async function handleExternalDropOnFolder(folderName: string, e: DragEvent) {
     if (!e.dataTransfer) return;
     const folderPrefix = folderName.endsWith('/') ? folderName : folderName + '/';
-    const droppedItems = await readDroppedItems(e.dataTransfer, folderPrefix);
-    for (const item of droppedItems) await addFile(item.path, item.data);
+    await storeDroppedItems(e.dataTransfer, folderPrefix);
     await loadItems();
   }
 

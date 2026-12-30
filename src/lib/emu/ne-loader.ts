@@ -50,7 +50,7 @@ export interface LoadedNE {
 const NE_SEGMENT_DATA = 0x0001;
 
 /** Value returned by GetWinFlags and exported as __WINFLAGS */
-export const WIN_FLAGS = 0x0413; // WF_PMODE | WF_CPU286 | WF_STANDARD | WF_80x87
+export const WIN_FLAGS = 0x4429; // WF_WINNT | WF_80x87 | WF_ENHANCED | WF_CPU486 | WF_PMODE
 
 /**
  * KERNEL exports that are absolute values rather than functions, by ordinal.

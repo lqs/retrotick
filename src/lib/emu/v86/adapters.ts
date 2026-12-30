@@ -5,7 +5,7 @@
 import type { IMemory } from '../backend';
 import type { Memory } from '../memory';
 import type { X86Cpu } from '../backend';
-import { encodeMBCS, decodeMBCS } from '../memory';
+import { decodeMBCS, encodeMBCS, fitMBCS } from '../memory';
 import type { V86Runtime } from './runtime';
 
 // Identity-mapped range: the first 16 MB of VA = PA. Used as a fast path so
@@ -126,18 +126,18 @@ export class V86Memory implements IMemory {
     writeI16(addr: number, val: number): void { this.writeU16(addr, val); }
     writeI32(addr: number, val: number): void { this.writeU32(addr, val); }
 
-    readCString(addr: number): string {
+    readCString(addr: number, maxLength = 0x10000): string {
         this.ensureFresh();
         const start = addr >>> 0;
         if (start < IDENTITY_LIMIT) {
             // Fast path: scan mem8 directly.
             let end = start;
-            const max = Math.min(start + 0x10000, IDENTITY_LIMIT);
+            const max = Math.min(start + maxLength, IDENTITY_LIMIT);
             while (end < max && this.mem8[end] !== 0) end++;
             return decodeMBCS(this.mem8.subarray(start, end));
         }
         const bytes: number[] = [];
-        for (let i = 0; ; i++) {
+        for (let i = 0; i < maxLength; i++) {
             const ch = this.readU8(addr + i);
             if (ch === 0) break;
             bytes.push(ch);
@@ -151,6 +151,18 @@ export class V86Memory implements IMemory {
             return decodeMBCS(this.mem8.subarray(va, va + count));
         }
         return decodeMBCS(this.rt.vm.vmRead(va, count));
+    }
+    writeAnsi(addr: number, text: string, size: number): number {
+        if (!addr || size <= 0) return 0;
+        const bytes = fitMBCS(text, size - 1), full = new Uint8Array(bytes.length + 1);
+        full.set(bytes);
+        this.copyFrom(addr, full);
+        return bytes.length;
+    }
+    cStringLength(addr: number): number {
+        let length = 0;
+        while (this.readU8(addr + length) !== 0) length++;
+        return length;
     }
     writeCString(addr: number, s: string): number {
         this.ensureFresh();

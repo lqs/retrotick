@@ -1,10 +1,12 @@
 import type { PEInfo } from '../pe/types';
 import { loadPixelFonts } from '../gdi';
 import { extractStrings } from '../pe/extract-string';
+import { encodingOfTexts } from './text-encoding';
 import { getAnsiCodePage, getAnsiEncoding, guessEncodingFromBytes, setAnsiCodePage, setAnsiCodePageFromCP, setAnsiEncoding } from './memory';
 
 const WINDOWS_1252 = 1252, LATIN_ENCODING = 'windows-1252';
 const SCANNED_BYTES = 0x10000;
+const IMAGE_SCN_MEM_EXECUTE = 0x20000000;
 
 const languagesOf = (peInfo: PEInfo) => (peInfo.resources ?? []).flatMap(r => r.entries.flatMap(e => e.languages));
 
@@ -25,6 +27,8 @@ export function detectCodePage(peInfo: PEInfo, arrayBuffer: ArrayBuffer): void {
   const language = languages.find(l => l.languageId);
   if (language) return setAnsiCodePage(language.languageId);
 
+  if (peInfo.neEncoding && peInfo.neEncoding !== LATIN_ENCODING) return setAnsiEncoding(peInfo.neEncoding); // named in the version resource
+
   const data = new Uint8Array(arrayBuffer);
   for (const { pointerToRawData: start, sizeOfRawData: size } of peInfo.sections ?? []) {
     if (!start || size <= 0) continue;
@@ -33,12 +37,25 @@ export function detectCodePage(peInfo: PEInfo, arrayBuffer: ArrayBuffer): void {
   }
 }
 
+/** Pictures among the resources, and machine code, can look like text */
+function encodingOfData(peInfo: PEInfo, arrayBuffer: ArrayBuffer): string | null {
+  const data = new Uint8Array(arrayBuffer);
+  for (const { name, characteristics, pointerToRawData: start, sizeOfRawData: size } of peInfo.sections ?? []) {
+    const encoding = characteristics & IMAGE_SCN_MEM_EXECUTE || name === '.rsrc' ? null : encodingOfTexts(data.subarray(start, start + size));
+    if (encoding) return encoding;
+  }
+  return null;
+}
+
 /** Translated programs often keep their texts in a DLL while the program itself is still marked as English */
 export function detectCodePageOfDll(peInfo: PEInfo, arrayBuffer: ArrayBuffer): void {
   if (getAnsiEncoding() !== LATIN_ENCODING || !peInfo.resources) return;
-  const text = extractStrings(peInfo, arrayBuffer).map(s => s.string).join('');
-  const encoding = encodingOfText(text);
-  if (!encoding) return;
-  setAnsiEncoding(encoding);
+  const languages = new Set(languagesOf(peInfo).map(language => language.languageId));
+  if (languages.size === 1) setAnsiCodePage([...languages][0]);
+  if (getAnsiEncoding() === LATIN_ENCODING) {
+    const encoding = encodingOfText(extractStrings(peInfo, arrayBuffer).map(s => s.string).join('')) ?? encodingOfData(peInfo, arrayBuffer);
+    if (!encoding) return;
+    setAnsiEncoding(encoding);
+  }
   void loadPixelFonts(getAnsiCodePage());
 }

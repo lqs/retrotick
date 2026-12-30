@@ -1,6 +1,6 @@
 import type { Emulator } from '../emulator';
 import { emuCompleteThunk16 } from '../emu-exec16';
-import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS } from '../win32/types';
+import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, REG_SZ } from '../win32/types';
 
 // Win16 SHELL module — API stubs by ordinal
 // Reference: https://github.com/wine-mirror/wine/blob/master/dlls/shell.dll16/shell.dll16.spec
@@ -76,7 +76,6 @@ export function registerWin16Shell(emu: Emulator): void {
     if (s) {
       const r = s.createKey(hKey, subKey);
       if (r) {
-        const REG_SZ = 1;
         const data = new Uint8Array(actualLen + 1);
         for (let i = 0; i < actualLen; i++) data[i] = emu.memory.readU8(lpData + i);
         data[actualLen] = 0;

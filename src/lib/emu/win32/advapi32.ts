@@ -1,6 +1,14 @@
+import { registerSid } from './sid';
 import { registerTextUnicode } from './text-unicode';
 import type { Emulator } from '../emulator';
-import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS } from './types';
+import type { RegistryValue } from '../../registry-store';
+import { decodeMBCS, encodeMBCS } from '../memory';
+import {
+  ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+  REG_NONE, REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ,
+} from './types';
+
+const TEXT_TYPES = new Set([REG_SZ, REG_EXPAND_SZ, REG_MULTI_SZ]);
 
 export function registerAdvapi32(emu: Emulator): void {
   const advapi32 = emu.registerDll('ADVAPI32.DLL');
@@ -19,17 +27,27 @@ export function registerAdvapi32(emu: Emulator): void {
 
   const store = () => emu.registryStore;
 
-  const REG_TYPE_NAMES: Record<number, string> = { 0: 'REG_NONE', 1: 'REG_SZ', 2: 'REG_EXPAND_SZ', 3: 'REG_BINARY', 4: 'REG_DWORD', 7: 'REG_MULTI_SZ' };
+  const REG_TYPE_NAMES: Record<number, string> = {
+    [REG_NONE]: 'REG_NONE', [REG_SZ]: 'REG_SZ', [REG_EXPAND_SZ]: 'REG_EXPAND_SZ',
+    [REG_BINARY]: 'REG_BINARY', [REG_DWORD]: 'REG_DWORD', [REG_MULTI_SZ]: 'REG_MULTI_SZ',
+  };
   const fmtType = (t: number) => REG_TYPE_NAMES[t] || `type=${t}`;
   const fmtData = (type: number, data: Uint8Array): string => {
-    if (type === 4 && data.length >= 4) return `0x${(data[0] | (data[1] << 8) | (data[2] << 16) | ((data[3] << 24) >>> 0)).toString(16)}`;
-    if ((type === 1 || type === 2) && data.length > 0) {
+    if (type === REG_DWORD && data.length >= 4) return `0x${(data[0] | (data[1] << 8) | (data[2] << 16) | ((data[3] << 24) >>> 0)).toString(16)}`;
+    if ((type === REG_SZ || type === REG_EXPAND_SZ) && data.length > 0) {
       let s = '';
       for (let i = 0; i < data.length - 1; i++) s += String.fromCharCode(data[i]);
       return `"${s}"`;
     }
     if (data.length <= 16) return `[${Array.from(data).map(b => b.toString(16).padStart(2, '0')).join(' ')}]`;
     return `[${data.length} bytes]`;
+  };
+
+  /** A value as the A or the W functions give it, whichever of them set it */
+  const inCharset = (value: RegistryValue | null, wide: boolean): RegistryValue | null => {
+    if (!value || value.wide === undefined || value.wide === wide || !TEXT_TYPES.has(value.type)) return value;
+    if (!wide) return { ...value, data: encodeMBCS(String.fromCharCode(...new Uint16Array(value.data.slice(0, value.data.length & ~1).buffer))) };
+    return { ...value, data: new Uint8Array(Uint16Array.from(decodeMBCS(value.data), char => char.charCodeAt(0)).buffer) };
   };
 
   // --- RegCreateKeyExA ---
@@ -117,7 +135,6 @@ export function registerAdvapi32(emu: Emulator): void {
   });
 
   // Default DWORD values returned when no registry store is available
-  const REG_DWORD = 4;
   const DEFAULT_DWORD_VALUES: Record<string, number> = {
     'enableextensions': 1,
     'delayedexpansion': 0,
@@ -161,7 +178,7 @@ export function registerAdvapi32(emu: Emulator): void {
     const cbDataPtr = emu.readArg(5);
     const s = store();
     if (s) {
-      const val = s.queryValue(hKey, valueName);
+      const val = inCharset(s.queryValue(hKey, valueName), false);
       if (!val) {
         console.log(`[REG] RegQueryValueExA(${hkeyName(hKey)}, "${valueName}") => NOT_FOUND`);
         return ERROR_FILE_NOT_FOUND;
@@ -269,7 +286,7 @@ export function registerAdvapi32(emu: Emulator): void {
     const cbDataPtr = emu.readArg(5);
     const s = store();
     if (s) {
-      const val = s.queryValue(hKey, valueName);
+      const val = inCharset(s.queryValue(hKey, valueName), true);
       if (!val) {
         console.log(`[REG] RegQueryValueExW(${hkeyName(hKey)}, "${valueName}") => NOT_FOUND`);
         return ERROR_FILE_NOT_FOUND;
@@ -350,7 +367,7 @@ export function registerAdvapi32(emu: Emulator): void {
     if (s && dataPtr) {
       const data = new Uint8Array(cbData);
       for (let i = 0; i < cbData; i++) data[i] = emu.memory.readU8(dataPtr + i);
-      s.setValue(hKey, valueName, type, data);
+      s.setValue(hKey, valueName, type, data, false);
       console.log(`[REG] RegSetValueExA(${hkeyName(hKey)}, "${valueName}", ${fmtType(type)}, ${fmtData(type, data)})`);
     }
     return ERROR_SUCCESS;
@@ -410,7 +427,7 @@ export function registerAdvapi32(emu: Emulator): void {
     if (s && dataPtr) {
       const data = new Uint8Array(cbData);
       for (let i = 0; i < cbData; i++) data[i] = emu.memory.readU8(dataPtr + i);
-      s.setValue(hKey, valueName, type, data);
+      s.setValue(hKey, valueName, type, data, true);
       console.log(`[REG] RegSetValueExW(${hkeyName(hKey)}, "${valueName}", ${fmtType(type)}, ${fmtData(type, data)})`);
     }
     return ERROR_SUCCESS;
@@ -713,9 +730,8 @@ export function registerAdvapi32(emu: Emulator): void {
     return 0;
   });
 
-  advapi32.register('CopySid', 3, () => 1);
-  advapi32.register('EqualSid', 2, () => 0);
   registerTextUnicode(emu);
+  registerSid(emu);
 
   // Security stubs
   advapi32.register('OpenProcessToken', 3, () => {
@@ -733,19 +749,6 @@ export function registerAdvapi32(emu: Emulator): void {
   advapi32.register('ImpersonateSelf', 1, () => 1);
   advapi32.register('RevertToSelf', 0, () => 1);
   advapi32.register('SetThreadToken', 2, () => 1); // no-op, always succeed
-
-  advapi32.register('AllocateAndInitializeSid', 11, () => {
-    const sidPtr = emu.readArg(10);
-    if (sidPtr) {
-      const fakeSid = emu.allocHeap(28);
-      emu.memory.writeU32(fakeSid, 0x01010000);
-      emu.memory.writeU32(sidPtr, fakeSid);
-    }
-    return 1;
-  });
-
-  advapi32.register('FreeSid', 1, () => 0);
-  advapi32.register('GetLengthSid', 1, () => 28);
 
   advapi32.register('InitializeSecurityDescriptor', 2, () => 1);
   advapi32.register('SetSecurityDescriptorDacl', 4, () => 1);
@@ -783,9 +786,8 @@ export function registerAdvapi32(emu: Emulator): void {
   advapi32.register('ControlService', 3, () => 1);
   advapi32.register('DeleteService', 1, () => 1);
   advapi32.register('CloseServiceHandle', 1, () => 1);
-  advapi32.register('GetSecurityInfoExW', 8, () => 0);
+  advapi32.register('GetSecurityInfoExW', 9, () => 0);
   advapi32.register('GetSiteSidFromToken', 2, () => 1);
-  advapi32.register('IsValidSid', 1, () => 1);
   advapi32.register('IsTokenRestricted', 1, () => 0);
 
   advapi32.register('LookupAccountSidW', 7, () => {

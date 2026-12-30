@@ -1,0 +1,70 @@
+import type { Emulator } from './emulator';
+import { WS_CHILD } from './win32/types';
+import type { WindowInfo } from './win32/user32/types';
+import { intersect, isEmpty, type Box } from './rect-list';
+import { clientSize, shownHeight } from './win32/user32/_helpers';
+import { combine, inEither, inFirstOnly, shapeOf, type Shape } from './win32/gdi32/region-shape';
+
+const client = (wnd: WindowInfo): Shape => {
+  const { cw, ch } = clientSize(wnd);
+  return shapeOf([[0, 0, cw, ch]]);
+};
+
+/** Mark a window to be painted, all of it or only the given area of its client area */
+export function invalidate(wnd: WindowInfo, area: Shape | null = null, erase = false): void {
+  if (!area) wnd.invalid = undefined;
+  else if (!wnd.needsPaint) wnd.invalid = area;
+  else if (wnd.invalid) wnd.invalid = combine(wnd.invalid, area, inEither);
+  if (!area || area.length || wnd.needsPaint) wnd.needsPaint = true;
+  if (erase) wnd.needsErase = true;
+}
+
+/** The area still to be painted, including what the WM_PAINT being handled is for */
+export function updateArea(wnd: WindowInfo): Shape {
+  const pending = wnd.needsPaint ? wnd.invalid ?? client(wnd) : [];
+  const all = wnd.due ? combine(wnd.due, pending, inEither) : pending;
+  const { cw, ch } = clientSize(wnd);
+  return all.map((box): Box => intersect(box, [0, 0, cw, ch])).filter(box => !isEmpty(box));
+}
+
+/** WM_PAINT is on its way: it is sent once, whether or not the program validates the window */
+export function takePaint(wnd: WindowInfo): void {
+  wnd.due = updateArea(wnd);
+  wnd.needsPaint = false;
+  wnd.invalid = undefined;
+}
+
+export function validate(wnd: WindowInfo, area: Shape | null = null): void {
+  const left = area ? combine(updateArea(wnd), area, inFirstOnly) : [];
+  const waiting = wnd.needsPaint;
+  wnd.due = !waiting && left.length ? left : undefined;
+  wnd.needsPaint = waiting && left.length > 0;
+  wnd.invalid = wnd.needsPaint ? left : undefined;
+  if (!left.length) wnd.needsErase = false;
+}
+
+/** A window came to light, or to another place: paint it and all that is in it */
+export function invalidateTree(emu: Emulator, wnd: WindowInfo): void {
+  invalidate(wnd, null, true);
+  for (const hwnd of wnd.childList ?? []) {
+    const child = emu.handles.get<WindowInfo>(hwnd);
+    if (child?.visible) invalidateTree(emu, child);
+  }
+}
+
+/** Where a window is in its parent, to be told to `uncover` when it goes away from there */
+export const placeOf = (wnd: WindowInfo): Box | null =>
+  (wnd.visible && wnd.style & WS_CHILD ? [wnd.x, wnd.y, wnd.x + wnd.width, wnd.y + shownHeight(wnd)] : null);
+
+/** Paint what a child window was in front of */
+export function uncover(emu: Emulator, wnd: WindowInfo, place: Box | null): void {
+  const parent = place && wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null;
+  if (!parent || !place) return;
+  invalidate(parent, shapeOf([place]), true);
+  for (const hwnd of parent.childList ?? []) {
+    const sibling = hwnd !== wnd.hwnd && emu.handles.get<WindowInfo>(hwnd);
+    if (!sibling || !sibling.visible) continue;
+    const part = intersect(place, [sibling.x, sibling.y, sibling.x + sibling.width, sibling.y + shownHeight(sibling)]);
+    if (!isEmpty(part)) invalidateTree(emu, sibling);
+  }
+}

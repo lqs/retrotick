@@ -1,17 +1,19 @@
+import { isMdiClient, sendTo } from './mdi-client';
+import { invalidate, invalidateTree, placeOf, uncover } from '../../update-area';
+import { restack, SWP_NOZORDER } from './stacking';
 import type { Emulator } from '../../emulator';
+import type { ChildProcessHandle } from '../../start-program';
 import type { WindowInfo } from './types';
 import { getClientSize, clampToMinTrackSize, clientOrigin } from './_helpers';
 import { launchHelpFile } from '../../help-launcher';
 import {
-  SM_CXSCREEN, SM_CYSCREEN, SM_CYMENU, SM_CYCAPTION, SM_CXBORDER, SM_CYBORDER,
-  SM_CXFRAME, SM_CYFRAME, SM_CXEDGE, SM_CYEDGE, SM_CXFIXEDFRAME, SM_CYFIXEDFRAME,
-  SM_CXSIZE, SM_CYSIZE,
-  SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-  SYS_COLORS, PRIMARY_MONITOR,
+  INFINITE, PRIMARY_MONITOR, SYS_COLORS, WAIT_TIMEOUT,
 } from '../types';
 
-interface DeferWindowPosEntry { hWnd: number; x: number; y: number; cx: number; cy: number; uFlags: number }
+interface DeferWindowPosEntry { hWnd: number; hWndInsertAfter: number; x: number; y: number; cx: number; cy: number; uFlags: number }
 interface DeferWindowPosInfo { entries: DeferWindowPosEntry[] }
+
+const HWND_BROADCAST = 0xFFFF;
 
 export function registerMisc(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -24,26 +26,6 @@ export function registerMisc(emu: Emulator): void {
 
   // DragObject(hwndParent, hwndFrom, wFmt, dwData, hcur) — 5 args
   user32.register('DragObject', 5, () => 0);
-
-  // System metrics
-  user32.register('GetSystemMetrics', 1, () => {
-    const idx = emu.readArg(0);
-    switch (idx) {
-      case SM_CXSCREEN: return emu.screenWidth;
-      case SM_CYSCREEN: return emu.screenHeight;
-      case SM_CYMENU: return 19;
-      case SM_CYCAPTION: return 18;
-      case SM_CXBORDER: case SM_CYBORDER: return 1;
-      case SM_CXEDGE: case SM_CYEDGE: return 2;
-      case SM_CXFRAME: case SM_CYFRAME: return 4;
-      case SM_CXFIXEDFRAME: case SM_CYFIXEDFRAME: return 3;
-      case SM_CXSIZE: case SM_CYSIZE: return 18;
-      case SM_XVIRTUALSCREEN: case SM_YVIRTUALSCREEN: return 0;
-      case SM_CXVIRTUALSCREEN: return emu.screenWidth;
-      case SM_CYVIRTUALSCREEN: return emu.screenHeight;
-      default: return 0;
-    }
-  });
 
   // GetDialogBaseUnits: low word = avg char width, high word = char height
   user32.register('GetDialogBaseUnits', 0, () => (13 << 16) | 7);
@@ -71,7 +53,7 @@ export function registerMisc(emu: Emulator): void {
     const caption = captionPtr ? emu.memory.readCString(captionPtr) : '';
     console.log(`[MessageBoxA] "${caption}": ${text} (type=0x${type.toString(16)})`);
 
-    const complete = emu.suspendCall();
+    const complete = emu.suspendCall(true);
     emu.showMessageBox(caption, text, type, result => {
       complete(() => result);
     });
@@ -89,7 +71,7 @@ export function registerMisc(emu: Emulator): void {
     const caption = captionPtr ? emu.memory.readUTF16String(captionPtr) : '';
     console.log(`[MessageBoxW] "${caption}": ${text} (type=0x${type.toString(16)})`);
 
-    const complete = emu.suspendCall();
+    const complete = emu.suspendCall(true);
     emu.showMessageBox(caption, text, type, result => {
       complete(() => result);
     });
@@ -185,7 +167,16 @@ export function registerMisc(emu: Emulator): void {
   });
   user32.register('ShowOwnedPopups', 2, () => 1);
   user32.register('GetLastActivePopup', 1, () => emu.readArg(0));
-  user32.register('WaitForInputIdle', 2, () => 0);
+  user32.register('WaitForInputIdle', 2, () => { // (process, milliseconds)
+    const ready = emu.handles.get<Partial<ChildProcessHandle>>(emu.readArg(0))?.ready;
+    if (!ready) return 0;
+    const timeout = emu.readArg(1), complete = emu.suspendCall();
+    void Promise.race([
+      ready.then(() => 0),
+      new Promise<number>(resolve => { if (timeout !== INFINITE) setTimeout(() => resolve(WAIT_TIMEOUT), timeout); }),
+    ]).then(result => complete(() => result));
+    return undefined;
+  });
   user32.register('SetProcessDefaultLayout', 1, () => 1);
   user32.register('GetProcessDefaultLayout', 1, () => {
     const ptr = emu.readArg(0);
@@ -214,8 +205,6 @@ export function registerMisc(emu: Emulator): void {
   // SetMessageQueue(cMessagesMax) → BOOL — obsolete Win16 holdover, just succeed
   user32.register('SetMessageQueue', 1, () => 1);
 
-  // GetMenuCheckMarkDimensions: low=width, high=height of checkmark bitmap (13x13 typical)
-  user32.register('GetMenuCheckMarkDimensions', 0, () => (13 << 16) | 13);
   user32.register('GetTopWindow', 1, () => {
     const hwnd = emu.readArg(0);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
@@ -243,7 +232,7 @@ export function registerMisc(emu: Emulator): void {
   user32.register('DeferWindowPos', 8, () => {
     const hWinPosInfo = emu.readArg(0);
     const hWnd = emu.readArg(1);
-    const _hWndInsertAfter = emu.readArg(2);
+    const hWndInsertAfter = emu.readArg(2);
     const x = emu.readArg(3) | 0;
     const y = emu.readArg(4) | 0;
     const cx = emu.readArg(5);
@@ -251,7 +240,7 @@ export function registerMisc(emu: Emulator): void {
     const uFlags = emu.readArg(7);
     const dwp = emu.handles.get<DeferWindowPosInfo>(hWinPosInfo);
     if (dwp && dwp.entries) {
-      dwp.entries.push({ hWnd, x, y, cx, cy, uFlags });
+      dwp.entries.push({ hWnd, hWndInsertAfter, x, y, cx, cy, uFlags });
     }
     return hWinPosInfo;
   });
@@ -266,6 +255,8 @@ export function registerMisc(emu: Emulator): void {
         const wnd = emu.handles.get<WindowInfo>(e.hWnd);
         if (!wnd) continue;
         let sizeChanged = false;
+        const place = placeOf(wnd);
+        if (!(e.uFlags & SWP_NOZORDER)) restack(emu, e.hWnd, e.hWndInsertAfter);
         if (!(e.uFlags & SWP_NOMOVE)) {
           wnd.x = e.x; wnd.y = e.y;
         }
@@ -274,15 +265,15 @@ export function registerMisc(emu: Emulator): void {
           if (wnd.width !== clamped.w || wnd.height !== clamped.h) sizeChanged = true;
           wnd.width = clamped.w; wnd.height = clamped.h;
         }
-        if (sizeChanged && wnd.wndProc) {
+        if (sizeChanged && (wnd.wndProc || isMdiClient(wnd))) {
           const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
           const lParam = ((ch & 0xFFFF) << 16) | (cw & 0xFFFF);
-          emu.callWndProc(wnd.wndProc, e.hWnd, 0x0005, 0, lParam); // WM_SIZE
+          sendTo(emu, e.hWnd, 0x0005, 0, lParam); // WM_SIZE
         }
         if (e.uFlags & SWP_SHOWWINDOW) wnd.visible = true;
         if (e.uFlags & SWP_HIDEWINDOW) wnd.visible = false;
-        wnd.needsPaint = true;
-        wnd.needsErase = true;
+        if (wnd.visible) invalidateTree(emu, wnd);
+        if (place && placeOf(wnd)?.every((edge, side) => edge === place[side]) !== true) uncover(emu, wnd, place);
       }
       emu.notifyControlOverlays();
       // Fix up MFC dock bars that have 0 size but visible children.
@@ -372,7 +363,7 @@ export function registerMisc(emu: Emulator): void {
       // Also mark main window for repaint
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       if (mainWnd) {
-        mainWnd.needsPaint = true;
+        invalidate(mainWnd);
       }
     }
     emu.handles.free(hWinPosInfo);
@@ -499,16 +490,17 @@ export function registerMisc(emu: Emulator): void {
   user32.register('CountClipboardFormats', 0, () => 0);
   user32.register('SetWindowContextHelpId', 2, () => 1);
 
-  user32.register('SendMessageTimeoutA', 6, () => {
-    // Simplified: just call SendMessageA logic — return 1 (success)
-    const _hwnd = emu.readArg(0);
-    const _msg = emu.readArg(1);
-    const _wParam = emu.readArg(2);
-    const _lParam = emu.readArg(3);
-    const _fuFlags = emu.readArg(4);
-    const _uTimeout = emu.readArg(5);
-    return 1; // LRESULT nonzero = success
-  });
+  const sendMessageTimeout = () => { // (hwnd, message, wParam, lParam, flags, timeout, result)
+    const [hwnd, message, wParam, lParam] = [0, 1, 2, 3].map(i => emu.readArg(i)), result = emu.readArg(6);
+    const finish = (answer: number) => { if (result) emu.memory.writeU32(result, answer >>> 0); return 1; };
+    if (hwnd === HWND_BROADCAST) return finish(0);
+    const wnd = emu.handles.get<WindowInfo>(hwnd);
+    if (!wnd) return 0;
+    if (wnd.wndProc) return emu.tailCallWndProc(wnd.wndProc, hwnd, message, wParam, lParam, finish);
+    return finish(emu._handleBuiltinMessage?.(hwnd, message, wParam, lParam, false) ?? 0);
+  };
+  user32.register('SendMessageTimeoutA', 7, sendMessageTimeout);
+  user32.register('SendMessageTimeoutW', 7, sendMessageTimeout);
 
   // CharUpperBuffA(lpsz, cchLength) → DWORD
   user32.register('CharUpperBuffA', 2, () => {
@@ -621,19 +613,9 @@ export function registerMisc(emu: Emulator): void {
 
   // GetMenuItemInfoW — moved to menu.ts
 
-  // GetUpdateRgn(hwnd, hRgn, bErase) → int
-  user32.register('GetUpdateRgn', 3, () => 1); // NULLREGION
-
   // SendMessageTimeoutW(hwnd, Msg, wParam, lParam, fuFlags, uTimeout) → LRESULT
-  user32.register('SendMessageTimeoutW', 6, () => 1);
-
   // AllowSetForegroundWindow(dwProcessId) → BOOL
   user32.register('AllowSetForegroundWindow', 1, () => 1);
-
-  // CreateAcceleratorTableW: return a fake handle
-  user32.register('CreateAcceleratorTableW', 2, () => {
-    return emu.handles.alloc('accel', {});
-  });
 
   // RegisterHotKey: return TRUE (success)
   user32.register('RegisterHotKey', 4, () => 1);
@@ -709,7 +691,7 @@ export function registerMisc(emu: Emulator): void {
   user32.register('ExitWindowsEx', 2, () => 1);
 
   // DDEML stubs
-  user32.register('DdeInitializeA', 3, () => {
+  user32.register('DdeInitializeA', 4, () => {
     // Return DMLERR_SYS_ERROR (0x400F) — DDE not available
     const pidInstPtr = emu.readArg(0);
     if (pidInstPtr) emu.memory.writeU32(pidInstPtr, 0);

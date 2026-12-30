@@ -1,3 +1,4 @@
+import { invalidate, updateArea, validate } from './update-area';
 import { decodeDibRow, encodeDibRow, strideOf } from './win32/gdi32/dib-pixels';
 import type { Emulator } from './emulator';
 import type { DCInfo, BitmapInfo, BrushInfo, PenInfo } from './win32/gdi32/index';
@@ -8,8 +9,9 @@ import { rvaToFileOffset } from '../pe/read';
 import { renderChildControls } from './emu-render';
 import { getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
 import { emuFindResourceEntryForModule } from './emu-load';
-import { resetWindowDC } from './win32/gdi32/dc-state';
-import { isSecondaryWindow, topLevelOf } from './win32/user32/top-level';
+import { getWin32WindowDC, releaseWin32DC, updateWindowDC } from './win32/gdi32/window-dc';
+import { resetSurface } from './window-surface';
+import { isSecondaryWindow, isModalDialog, topLevelOf } from './win32/user32/top-level';
 
 // Track DCs that have canvas state saved (child window translate)
 const childDCSet = new Set<number>();
@@ -19,7 +21,9 @@ const clipChildrenDCSet = new Set<number>();
 // A special thunk for SEH handler dispatch return
 
 export function getDC(emu: Emulator, hdc: number): DCInfo | null {
-  return emu.handles.get<DCInfo>(hdc);
+  const dc = emu.handles.get<DCInfo>(hdc);
+  if (dc && !emu.isNE && emu.windowDCs.get(dc.hwnd) === hdc) updateWindowDC(emu, dc);
+  return dc;
 }
 
 export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo): void {
@@ -28,7 +32,7 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
   console.log(`[WND] Main window promoted to 0x${hwnd.toString(16)} class="${wnd.classInfo.className}" title="${wnd.title}" (prev=0x${prevMain.toString(16)})`);
 
   // Clear the old cached DC for this hwnd so getWindowDC will create a new one with the real canvas
-  const oldDC = emu.windowDCs.get(hwnd);
+  const oldDC = emu.isNE ? emu.windowDCs.get(hwnd) : undefined;
   if (oldDC) {
     emu.handles.free(oldDC);
     emu.windowDCs.delete(hwnd);
@@ -42,6 +46,7 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
 
     // Fill canvas with background color: dialogs use COLOR_BTNFACE, others use class brush
     if (emu.canvasCtx) {
+      resetSurface(emu.canvasCtx);
       const isDialog = wnd.classInfo.className === '#32770' || !!wnd.dlgProc;
       let bgColor: number | null = null;
       if (isDialog) {
@@ -68,6 +73,7 @@ export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   // Preserve existing content across resize (canvas.width= clears it)
   const oldW = emu.canvas.width;
   const oldH = emu.canvas.height;
+  resetSurface(emu.canvasCtx);
   let saved: ImageData | null = null;
   if (oldW > 0 && oldH > 0 && emu.canvasCtx) {
     try { saved = emu.canvasCtx.getImageData(0, 0, oldW, oldH); } catch {}
@@ -88,7 +94,8 @@ export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   const oldDC = emu.windowDCs.get(emu.mainWindow);
   if (oldDC) {
     const dc = emu.handles.get<DCInfo>(oldDC);
-    if (dc) {
+    if (dc && !emu.isNE) updateWindowDC(emu, dc);
+    else if (dc) {
       dc.canvas = emu.canvas;
       dc.ctx = emu.canvasCtx;
     }
@@ -137,7 +144,7 @@ function popupHost(emu: Emulator, hwnd: number): WindowInfo | null {
 function isOffMainCanvas(emu: Emulator, hwnd: number): boolean {
   const top = topLevelOf(emu, hwnd);
   if (!top || top.hwnd === emu.mainWindow) return false;
-  return isSecondaryWindow(emu, top.hwnd, top) || (top.hwnd !== hwnd && !top.visible);
+  return isSecondaryWindow(emu, top.hwnd, top) || isModalDialog(emu, top.hwnd) || (top.hwnd !== hwnd && !top.visible);
 }
 
 /** Client-area position of a window inside the client area of its top-level ancestor */
@@ -153,6 +160,7 @@ function originInHost(emu: Emulator, hwnd: number, host: WindowInfo): { x: numbe
 }
 
 export function getWindowDC(emu: Emulator, hwnd: number): number {
+  if (!emu.isNE) return getWin32WindowDC(emu, hwnd);
   const wnd = emu.handles.get<WindowInfo>(hwnd);
   const hasDomCanvas = wnd?.domCanvas != null;
   const host = hasDomCanvas ? null : popupHost(emu, hwnd);
@@ -282,7 +290,8 @@ export function getWindowDC(emu: Emulator, hwnd: number): number {
 const WS_CLIPCHILDREN = 0x02000000;
 
 function applyClipChildren(emu: Emulator, hwnd: number, wnd: WindowInfo | null, hdc: number): void {
-  if (!wnd || !(wnd.style & WS_CLIPCHILDREN) || !wnd.childList || hwnd !== emu.mainWindow) return;
+  // Win32 DCs always leave the children out
+  if (!emu.isNE || !wnd || !(wnd.style & WS_CLIPCHILDREN) || !wnd.childList || hwnd !== emu.mainWindow) return;
   const dc = getDC(emu, hdc);
   if (!dc) return;
 
@@ -315,10 +324,16 @@ function applyClipChildren(emu: Emulator, hwnd: number, wnd: WindowInfo | null, 
   dc.ctx.clip('evenodd');
 }
 
-export function beginPaint(emu: Emulator, hwnd: number): number {
+/** `erase`: whether to fill the window with the background of its class */
+export function beginPaint(emu: Emulator, hwnd: number, erase = true): number {
+  const wnd = emu.handles.get<WindowInfo>(hwnd);
+  if (wnd && !emu.isNE) {
+    const area = updateArea(wnd);
+    wnd.paintArea = area.length ? area : undefined;
+    validate(wnd);
+  }
   const hdc = getWindowDC(emu, hwnd);
   // Validate the region — clear needsPaint to prevent infinite WM_PAINT loop
-  const wnd = emu.handles.get<WindowInfo>(hwnd);
   if (wnd) { wnd.needsPaint = false; wnd.needsErase = false; wnd.painting = true; }
   // Signal to DispatchMessage that BeginPaint was called (so it doesn't duplicate overlay notifications)
   emu._dispatchPaintUsedBeginPaint = true;
@@ -329,7 +344,7 @@ export function beginPaint(emu: Emulator, hwnd: number): number {
 
   // Erase background: for dialogs, use COLOR_BTNFACE (WM_CTLCOLORDLG default);
   // for regular windows, use the class brush
-  if (wnd) {
+  if (wnd && erase) {
     const dc = getDC(emu, hdc);
     if (dc) {
       const isDialog = wnd.classInfo.className === '#32770' || !!wnd.dlgProc;
@@ -353,13 +368,12 @@ export function beginPaint(emu: Emulator, hwnd: number): number {
 
 export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
+  if (wnd) wnd.paintArea = undefined;
 
   // Restore WS_CLIPCHILDREN clip before rendering children
   const hdc = emu.windowDCs.get(hwnd);
   if (hdc && clipChildrenDCSet.has(hdc)) {
     const dc = getDC(emu, hdc);
-    // What the program left saved or clipped lies on top of that clip
-    if (dc && !emu.isNE) resetWindowDC(dc);
     if (dc) dc.ctx.restore();
     clipChildrenDCSet.delete(hdc);
   }
@@ -376,15 +390,14 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
   if (hwnd === emu.mainWindow) {
     for (const [h, w] of emu.handles.findByType('window') as [number, WindowInfo][]) {
       if (w && w.visible && h !== emu.mainWindow && !isDescendantOfMain(emu, h) && w.wndProc) {
-        w.needsPaint = true;
+        invalidate(w);
       }
     }
   }
 }
 
 export function releaseChildDC(emu: Emulator, hdc: number): void {
-  const released = emu.isNE ? null : getDC(emu, hdc);
-  if (released && emu.windowDCs.get(released.hwnd) === hdc) resetWindowDC(released);
+  if (!emu.isNE) { releaseWin32DC(emu, hdc); return; }
   if (childDCSet.has(hdc)) {
     const dc = getDC(emu, hdc);
     if (dc) {

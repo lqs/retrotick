@@ -81,7 +81,7 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     emu.initConsoleBuffer();
     const cpu = await attachDosMachine(emu);
 
-    const mz = loadCOM(arrayBuffer, emu.memory, emu.exePath, {
+    const mz = loadCOM(arrayBuffer, emu.memory, emu.shortPath(emu.exePath), {
       soundBlaster: emu.dosEnableSoundBlaster, gus: emu.dosEnableGus,
     }, emu.commandLine);
     setupDosEnvironment(emu, cpu, mz);
@@ -103,7 +103,7 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
       emu.additionalFiles.set(exeName, arrayBuffer);
     }
 
-    const mz = loadMZ(arrayBuffer, emu.memory, emu.exePath, {
+    const mz = loadMZ(arrayBuffer, emu.memory, emu.shortPath(emu.exePath), {
       soundBlaster: emu.dosEnableSoundBlaster, gus: emu.dosEnableGus,
     }, emu.commandLine);
     setupDosEnvironment(emu, cpu, mz);

@@ -1,6 +1,9 @@
+import type { Box } from './rect-list';
+import { invalidate } from './update-area';
 import { RawInput } from './raw-input';
 import { WM_COMMAND } from './win32/types';
-import { Memory } from './memory';
+import { decodeMBCS, Memory } from './memory';
+import { shortListing, shortPath, type ShortEntry } from './short-names';
 import type { X86Cpu } from './backend';
 import type { DosMemory } from './machine/dos-machine';
 import { ArmCPU, SP as ARM_SP, LR as ARM_LR, PC as ARM_PC } from './arm/cpu';
@@ -10,7 +13,7 @@ import type { LoadedNE, NEResourceEntry } from './ne-loader';
 import { HandleTable } from './win32/handles';
 import type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './win32/gdi32/index';
 import type { WindowInfo, WndClassInfo } from './win32/user32/index';
-import type { TreeViewItem, ListViewColumn, ListViewItem } from './win32/user32/types';
+import type { AnimationState, TreeViewItem, ListViewColumn, ListViewItem } from './win32/user32/types';
 import type { PEInfo, MenuItem } from '../pe/types';
 import type { GL1Context } from './win32/gl-context';
 import type { RegistryStore } from '../registry-store';
@@ -22,6 +25,10 @@ import { DosAudio } from './dos/audio';
 import { createDosMouseState } from './dos/mouse';
 import type { FileManager } from './file-manager';
 import { renderChildControls as _renderChildControls, notifyControlOverlays as _notifyControlOverlays } from './emu-render';
+import type { ScrollBarView } from './win32/user32/scroll-bars';
+import { initMenuPopup } from './win32/user32/menu-bar';
+import { menuItems } from './win32/user32/menu-data';
+import { shownHeight, clientInset, isTransparentToMouse } from './win32/user32/_helpers';
 import { getDC as _getDC, getWindowDC as _getWindowDC, promoteToMainWindow as _promoteToMainWindow, setupCanvasSize as _setupCanvasSize, beginPaint as _beginPaint, endPaint as _endPaint, syncDCToCanvas as _syncDCToCanvas, releaseChildDC as _releaseChildDC, dispatchToSehHandler as _dispatchToSehHandler, getBrush as _getBrush, getPen as _getPen, loadBitmapResource as _loadBitmapResource, loadBitmapResourceFromModule as _loadBitmapResourceFromModule, loadBitmapResourceByName as _loadBitmapResourceByName, loadStringResource as _loadStringResource, loadIconResource as _loadIconResource } from './emu-window';
 import { emuLoad, emuFindResourceEntry } from './emu-load';
 import { raiseSehException as _raiseSehException } from './win32/kernel32/process';
@@ -29,8 +36,9 @@ import { allocNeHeap } from './ne-heap';
 import { emuCallWndProc16 } from './emu-exec16';
 import { emuTick, emuCallWndProc, emuCallCallback, emuCompleteThunk } from './emu-exec';
 import { emuTickARM, emuCallWndProcARM } from './emu-exec-arm';
-import { Thread, type WndProcFrame } from './thread';
-import type { ChildProcess } from './win32/kernel32/create-process';
+import { Thread, type SentMessage, type WndProcFrame } from './thread';
+import type { ChildProcess } from './start-program';
+import { WS_CHILD } from './win32/types';
 import type { KernelRuntime } from './v86/kernel-runtime';
 
 export { fillTextBitmap } from './emu-render';
@@ -105,8 +113,12 @@ export interface ControlOverlay {
   statusTexts?: string[];
   statusParts?: number[];
   tabItems?: { text: string }[];
+  animation?: AnimationState;
+  scroll?: ScrollBarView;
   tabSelectedIndex?: number;
   bgColor?: string;
+  /** The program draws the content, on the canvas below */
+  selfPainted?: boolean;
   /** True if this is an MDI child window (should render with title bar/frame) */
   isMdiChild?: boolean;
   /** True if this MDI child is the active (focused) one */
@@ -119,6 +131,19 @@ export interface ControlOverlay {
   mdiChildren?: ControlOverlay[];
   /** MDICLIENT clip rect for MDI children (absolute canvas coords) */
   mdiClientRect?: { x: number; y: number; w: number; h: number };
+  /** The parts of a Win32 MDI child that show, relative to its corner */
+  mdiVisible?: Box[];
+  /** The parts that dialogs in front of it leave, relative to its corner; unset when it is not covered */
+  uncovered?: Box[];
+}
+
+export interface PopupMenu {
+  items: MenuItem[];
+  x: number;
+  y: number;
+  /** Another menu opens out of this one */
+  onOpen: (handle: number) => void;
+  onDone: (id: number) => void;
 }
 
 export interface PopupWindow {
@@ -240,6 +265,16 @@ export class ProcessRegistry {
       result.push(entry);
     }
     return result;
+  }
+
+  /** The first top-level window of the programs other than `caller` that `matches` */
+  findWindow(caller: Emulator, matches: (wnd: WindowInfo) => boolean): { emu: Emulator; hwnd: number } | null {
+    for (const emu of this.emulators.values()) {
+      if (emu === caller) continue;
+      const found = emu.handles.findByType<WindowInfo>('window').find(([, wnd]) => !(wnd.style & WS_CHILD) && matches(wnd));
+      if (found) return { emu, hwnd: found[0] };
+    }
+    return null;
   }
 
   /** Get all visible top-level windows across all emulators */
@@ -502,6 +537,10 @@ export class Emulator {
   currentDrive = 'D';
   /** Per-process current directory per drive. Win32 + DOS both use this. */
   currentDirs = new Map<string, string>([['C', 'C:\\WINDOWS\\SYSTEM32'], ['D', 'D:\\']]);
+  /** The 8.3 form of a full path, as DOS and Win16 programs see it */
+  shortPath(path: string): string { return shortPath(this.fs, path, this.additionalFiles); }
+  /** Files that fit a full path with a pattern, under their 8.3 names */
+  shortListing(spec: string): ShortEntry[] { return shortListing(this.fs, spec, this.additionalFiles); }
   /** Resolve a path using per-process current drive/directory, then delegate to fs. */
   resolvePath(input: string): string {
     // Temporarily sync emu→fs so fs.resolvePath uses our per-process state
@@ -598,6 +637,9 @@ export class Emulator {
 
   // Threading
   threads: Thread[] = [];
+  /** Libraries whose DllMain hears of new threads, and those that asked not to */
+  startedLibraries: DllStart[] = [];
+  quietLibraries = new Set<number>();
   currentThread: Thread | null = null;
   // Compatibility getters/setters that delegate to currentThread
   private _fallbackWaitingForMessage = false;
@@ -605,6 +647,10 @@ export class Emulator {
     return this.currentThread ? this.currentThread.waitingForMessage : this._fallbackWaitingForMessage;
   }
   set waitingForMessage(v: boolean) {
+    if (v && this.mainWindow && this.onReady) {
+      this.onReady();
+      this.onReady = undefined;
+    }
     if (this.currentThread) this.currentThread.waitingForMessage = v;
     else this._fallbackWaitingForMessage = v;
   }
@@ -668,11 +714,16 @@ export class Emulator {
   findState?: { term: string; lastIndex: number };
   // Exposed from wndproc.ts for RegisterWindowMessage dedup
   registerWindowMessage?: (name: string) => number;
+  /** Write a pointer to the IMalloc of the program */
+  taskAllocator!: (result: number) => number;
+  windowMessageName!: (atom: number) => string | undefined;
   // Exposed from message.ts: built-in control message handler + callable
   // wndProc thunks for built-in classes (superclassing via GetClassInfo)
   /** DispatchMessage; `after` turns the window procedure's result into the API's */
   _dispatchMessage?: (msg: WinMsg, after?: (ret: number) => number | undefined) => number | undefined;
-  _handleBuiltinMessage?: (hwnd: number, message: number, wParam: number, lParam: number, wide?: boolean) => number | null;
+  /** What DefWindowProc does with a message */
+  defWindowProc?: (wide: boolean, hwnd: number, message: number, wParam: number, lParam: number) => number | undefined;
+  _handleBuiltinMessage?: (hwnd: number, message: number, wParam: number, lParam: number, wide?: boolean) => number | null | undefined;
   _builtinWndProcA = 0;
   _builtinWndProcW = 0;
   // Per-tick budget for synthesized WM_PAINT messages (animation busy-loops
@@ -830,6 +881,8 @@ export class Emulator {
   /** Top-level windows other than the main one, bottom to top */
   onPopupsChanged?: (popups: PopupWindow[]) => void;
   onMenuChanged?: () => void;
+  /** Show a context menu at a place on the screen; `onDone` takes the chosen command, or 0 */
+  onPopupMenu?: (popup: PopupMenu) => void;
   /** The program has drawn on the frame of its main window */
   onFramePaint?: () => void;
   onCrash?: (eip: string, description: string) => void;
@@ -837,9 +890,19 @@ export class Emulator {
   onReboot?: () => void;
   /** DLL modules requested by the executable but not found during loading */
   missingDlls: string[] = [];
+  /** Addresses of the variables that the C runtime exports */
+  crtData = new Map<string, number>();
+  /** Write what is still in the buffers of the C runtime's streams */
+  crtFlush?: () => void;
+  /** What a program set with SetErrorMode */
+  errorMode = 0;
   /** Callback when a DLL is discovered missing at runtime (LoadLibrary) */
   onMissingDll?: (dllName: string) => void;
   onCreateProcess?: (child: ChildProcess) => void;
+  /** How often a Win16 program has asked for messages in vain in this time slice */
+  idlePolls = 0;
+  /** Called once, when the program has a window and waits for the first time */
+  onReady?: () => void;
   /** Like onCreateProcess, for a console program that shares the console of this one */
   onCreateChildConsole?: (child: ChildProcess) => void;
   nextChildPid = 0x200;
@@ -1159,6 +1222,10 @@ export class Emulator {
   reallocHeap(oldAddr: number, newSize: number): number {
     if (oldAddr === 0) return this.allocHeap(newSize);
     const oldSize = this.heapAllocSizes.get(oldAddr) || 0;
+    if (newSize <= oldSize) { // a block that shrinks never moves
+      this.heapAllocSizes.set(oldAddr, newSize);
+      return oldAddr;
+    }
     const newAddr = this.allocHeap(newSize);
     if (oldSize > 0) {
       const copyLen = Math.min(oldSize, newSize);
@@ -1188,8 +1255,17 @@ export class Emulator {
     return addr >>> 0;
   }
 
+  private apiArgs: number[] | null = null;
+  /** Calls an API that returns at once, such as 'GDI32.DLL:LineTo'; pointers are addresses of the program */
+  callApi(name: string, ...args: number[]): number {
+    const outer = this.apiArgs;
+    this.apiArgs = args;
+    try { return (this.apiDefs.get(name)?.handler(this) ?? 0) >>> 0; } finally { this.apiArgs = outer; }
+  }
+
   // Read stdcall argument from stack (x86) or registers/stack (ARM)
   readArg(index: number): number {
+    if (this.apiArgs) return (this.apiArgs[index] ?? 0) >>> 0;
     if (this.isARM && this.armCpu) {
       // ARM calling convention: R0-R3 for first 4 args, then stack
       if (index < 4) return this.armCpu.reg[index] >>> 0;
@@ -1227,11 +1303,7 @@ export class Emulator {
 
   /** Write a NUL-terminated string truncated to a buffer of `size` bytes; returns the length copied */
   writeString16(addr: number, text: string, size: number): number {
-    if (!addr || size <= 0) return 0;
-    const len = Math.min(text.length, size - 1);
-    for (let i = 0; i < len; i++) this.memory.writeU8(addr + i, text.charCodeAt(i) & 0xFF);
-    this.memory.writeU8(addr + len, 0);
-    return len;
+    return this.memory.writeAnsi(addr, text, size);
   }
 
   readPascalArgs16(sizes: number[]): number[] {
@@ -1262,19 +1334,24 @@ export class Emulator {
     }
     if (off >= data.length) return '';
     const len = data[off];
-    let str = '';
-    for (let j = 0; j < len && off + 1 + j < data.length; j++) {
-      str += String.fromCharCode(data[off + 1 + j]);
-    }
-    return str;
+    return decodeMBCS(data.subarray(off + 1, off + 1 + len));
   }
 
-  postMessage(hwnd: number, message: number, wParam: number, lParam: number): void {
+  /** Whether the current thread created a window */
+  isOwnWindow(wnd: { ownerThreadId?: number }): boolean { return !this.otherOwner(wnd); }
+  /** The thread that created a window, unless it is the current one */
+  private otherOwner(wnd: { ownerThreadId?: number } | null | undefined): Thread | null {
+    if (!wnd?.ownerThreadId || this.threads.length < 2 || !this.currentThread || wnd.ownerThreadId === this.currentThread.id) return null;
+    return this.threads.find(({ id }) => id === wnd.ownerThreadId) ?? null;
+  }
+
+  /** `thread`: receiver of a message for no window, the current thread by default */
+  postMessage(hwnd: number, message: number, wParam: number, lParam: number, thread = this.currentThread): void {
     // Route to the thread that owns the target window. Windows delivers
     // window messages to the creating (UI) thread's queue — never to whichever
     // thread happens to be scheduled. Windows without a recorded owner belong
     // to the main (first) thread.
-    let targetThread = this.currentThread;
+    let targetThread = thread;
     if (hwnd && this.threads.length > 1) {
       const wnd = this.handles.get<WindowInfo>(hwnd);
       const ownerThread = wnd?.ownerThreadId
@@ -1284,7 +1361,6 @@ export class Emulator {
     }
 
     const queue = targetThread ? targetThread.messageQueue : this.messageQueue;
-    const onAvail = targetThread ? targetThread._onMessageAvailable : this._onMessageAvailable;
 
     if (message === 0x0113) { // WM_TIMER
       if (queue.some(m => m.message === 0x0113 && m.hwnd === hwnd && m.wParam === wParam)) {
@@ -1292,6 +1368,12 @@ export class Emulator {
       }
     }
     queue.push({ hwnd, message, wParam, lParam });
+    this.wakeForMessage(targetThread);
+  }
+
+  /** Go on with a thread that waits in GetMessage or a similar call */
+  private wakeForMessage(targetThread: Thread | null): void {
+    const onAvail = targetThread ? targetThread._onMessageAvailable : this._onMessageAvailable;
     if (onAvail) {
       // Only resume immediately when the target thread is parked at its
       // suspension point. If it is executing a nested callback (JS-initiated
@@ -1312,7 +1394,7 @@ export class Emulator {
   flushPendingMessage(): void {
     const t = this.currentThread;
     const cb = t ? t._onMessageAvailable : null;
-    if (cb && this.waitingForMessage && this.messageQueue.length > 0 && this.wndProcDepth === 0) {
+    if (cb && this.waitingForMessage && (this.messageQueue.length > 0 || t?.sent.length) && this.wndProcDepth === 0) {
       if (t) t._onMessageAvailable = null;
       cb();
     }
@@ -1342,11 +1424,13 @@ export class Emulator {
 
   /**
    * Let the thread that calls an API wait. The returned function goes on with that thread, whichever
-   * one runs by then; the API returns what `finish` gives.
+   * one runs by then; the API returns what `finish` gives. `takesSent`: see parkThen.
    */
-  suspendCall(): (finish: () => number) => void {
+  suspendCall(takesSent = false): (finish: () => number) => void {
     const stackBytes = this._currentThunkStackBytes;
     let finish = (): number => 0;
+    const wake = takesSent ? this.parkThen(() => finish(), stackBytes, true) : null;
+    if (wake) return f => { finish = f; wake(); };
     this.waitingForMessage = true;
     const resume = this.captureThreadResume(() => {
       this.waitingForMessage = false;
@@ -1361,6 +1445,8 @@ export class Emulator {
     this.timers.set(`${hwnd}:${id}`, jsTimer);
   }
 
+  hasWin32Timer(hwnd: number, id: number): boolean { return this.timers.has(`${hwnd}:${id}`); }
+
   clearWin32Timer(hwnd: number, id: number): void {
     const key = `${hwnd}:${id}`;
     const timer = this.timers.get(key);
@@ -1371,7 +1457,7 @@ export class Emulator {
   }
 
   /** Run `fn` with the per-thread state of `thread` selected */
-  private runInThread(thread: Thread, fn: () => void): void {
+  runInThread(thread: Thread, fn: () => void): void {
     const before = this.currentThread;
     this.currentThread = thread;
     fn();
@@ -1384,7 +1470,7 @@ export class Emulator {
   promoteToMainWindow(hwnd: number, wnd: WindowInfo): void { _promoteToMainWindow(this, hwnd, wnd); }
   setupCanvasSize(cw: number, ch: number): void { _setupCanvasSize(this, cw, ch); }
   getWindowDC(hwnd: number): number { return _getWindowDC(this, hwnd); }
-  beginPaint(hwnd: number): number { return _beginPaint(this, hwnd); }
+  beginPaint(hwnd: number, erase = true): number { return _beginPaint(this, hwnd, erase); }
   endPaint(hwnd: number, hdc: number): void { _endPaint(this, hwnd, hdc); }
   renderChildControls(hwnd: number): void { _renderChildControls(this, hwnd); }
   private _repaintingChildren = false;
@@ -1398,7 +1484,7 @@ export class Emulator {
     for (const childHwnd of wnd.childList) {
       const child = this.handles.get<WindowInfo>(childHwnd);
       if (!child || !child.visible || !child.wndProc) continue;
-      child.needsPaint = true;
+      invalidate(child);
       if (this.isNE) {
         this.callWndProc16(child.wndProc, childHwnd, WM_PAINT, 0, 0);
       } else {
@@ -1417,21 +1503,16 @@ export class Emulator {
     const findChild = (parentHwnd: number, cx: number, cy: number): { hwnd: number; x: number; y: number } => {
       const parent = this.handles.get<WindowInfo>(parentHwnd);
       if (!parent?.childList) return { hwnd: parentHwnd, x: cx, y: cy };
-      // Walk children in reverse (last = topmost in z-order)
-      for (let i = parent.childList.length - 1; i >= 0; i--) {
+      // Win32 keeps the topmost child first, Win16 here last
+      const inset = this.isNE ? { x: 0, y: 0 } : clientInset(parent);
+      if (parentHwnd !== main) { cx -= inset.x; cy -= inset.y; }
+      for (let n = 0; n < parent.childList.length; n++) {
+        const i = this.isNE ? parent.childList.length - 1 - n : n;
         const childHwnd = parent.childList[i];
         const child = this.handles.get<WindowInfo>(childHwnd);
-        if (!child || !child.visible) continue;
-        // CBS_DROPDOWN/CBS_DROPDOWNLIST combobox: when closed, only the edit
-        // portion (~20px) is visible; the full height includes the dropdown list.
-        let hitH = child.height;
-        const CBS_DROPDOWN = 0x0002, CBS_DROPDOWNLIST = 0x0003;
-        if (child.classInfo?.className?.toUpperCase() === 'COMBOBOX' &&
-            (child.style & 0xF) >= CBS_DROPDOWN) {
-          hitH = Math.min(hitH, 24); // edit portion height
-        }
+        if (!child || !child.visible || (!this.isNE && isTransparentToMouse(child))) continue;
         if (cx >= child.x && cy >= child.y &&
-            cx < child.x + child.width && cy < child.y + hitH) {
+            cx < child.x + child.width && cy < child.y + shownHeight(child)) {
           return findChild(childHwnd, cx - child.x, cy - child.y);
         }
       }
@@ -1440,6 +1521,9 @@ export class Emulator {
 
     return findChild(main, px, py);
   }
+  /** What the menu bar of a Win32 window shows */
+  menuBarOf(hwnd: number): MenuItem[] { return menuItems(this, this.handles.get<WindowInfo>(hwnd)?.hMenu ?? 0); }
+  initMenuPopup(hwnd: number, menu: number, index: number, bar = 0): void { initMenuPopup(this, hwnd, menu, index, bar); }
   notifyControlOverlays(): void { _notifyControlOverlays(this); }
   syncDCToCanvas(hdc: number): void { _syncDCToCanvas(this, hdc); }
   releaseChildDC(hdc: number): void { _releaseChildDC(this, hdc); }
@@ -1467,6 +1551,8 @@ export class Emulator {
    */
   tailCallWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number,
     after?: (ret: number) => number | undefined): number | undefined {
+    const owner = this.otherOwner(this.handles.get<WindowInfo>(hwnd));
+    if (owner && this.sendTo(owner, wndProc, [hwnd, message, wParam, lParam], after)) return undefined;
     if (this.redirectTo(wndProc, [hwnd, message, wParam, lParam], after)) return undefined;
     const ret = this.callWndProc(wndProc, hwnd, message, wParam, lParam);
     return ret === undefined || !after ? ret : after(ret);
@@ -1486,26 +1572,71 @@ export class Emulator {
   /**
    * Suspend the current API call as its handler's last step, and go on with `resume`
    * after the returned function was called. Null when the call cannot wait.
+   * `takesSent`: messages that other threads send meanwhile are handled, as in all waits of USER32.
    */
-  parkThen(resume: () => number | undefined, stackBytes: number): (() => void) | null {
+  parkThen(resume: () => number | undefined, stackBytes: number, takesSent = false): (() => void) | null {
     const rt = this._v86Runtime as { parkThen?: (resume: () => number | undefined) => boolean } | null;
-    const inGuest = !!rt?.parkThen;
-    if (inGuest && !rt!.parkThen!(resume)) return null;
-    this.waitingForMessage = true;
-    return this.captureThreadResume(() => {
-      this.waitingForMessage = false;
-      const ret = inGuest ? 0 : resume();
-      if (ret !== undefined) emuCompleteThunk(this, ret, stackBytes);
-      if (this.running && !this.halted) requestAnimationFrame(this.tick);
+    const inGuest = !!rt?.parkThen, thread = takesSent ? this.currentThread : null;
+    let due = !thread, goOn: (() => void) | null = null;
+    const run = (): number | undefined => {
+      if (thread) thread.wakeForSent = null;
+      if (thread?.sent.length) return this.runSent(again);
+      return again();
+    };
+    const again = (): number | undefined => (due ? resume() : park() ? undefined : 0);
+    const park = (): boolean => {
+      if (inGuest && !rt!.parkThen!(run)) return false;
+      this.waitingForMessage = true;
+      const wake = goOn = this.captureThreadResume(() => {
+        this.waitingForMessage = false;
+        const ret = inGuest ? 0 : run();
+        if (ret !== undefined) emuCompleteThunk(this, ret, stackBytes);
+        if (this.running && !this.halted) requestAnimationFrame(this.tick);
+      });
+      if (thread) {
+        thread.wakeForSent = wake;
+        if (thread.sent.length) setTimeout(wake, 0);
+      }
+      return true;
+    };
+    return park() ? () => { due = true; goOn!(); } : null;
+  }
+
+  /** Whether another thread sent a message that the current one has not handled yet */
+  get sentWaiting(): boolean { return !!this.currentThread?.sent.length; }
+  /** Handles such a message as the last step of an API handler, which goes on with `then` */
+  runSent(then: () => number | undefined): number | undefined {
+    const thread = this.currentThread!, sent = thread.sent.shift()!;
+    thread.sentDepth++;
+    return this.tailCall(sent.wndProc, sent.args, ret => {
+      thread.sentDepth--;
+      sent.reply(ret);
+      return then();
     });
   }
+  /** Lets the thread of a window call its procedure while this one waits; false when it cannot wait */
+  private sendTo(owner: Thread, wndProc: number, args: SentMessage['args'], after: (ret: number) => number | undefined = ret => ret): boolean {
+    let answer = 0, wake: (() => void) | null = null;
+    const sent: SentMessage = { wndProc, args, reply: ret => { answer = ret; wake?.(); } };
+    owner.sent.push(sent);
+    if (owner.wakeForSent) owner.wakeForSent(); else this.wakeForMessage(owner);
+    wake = this.parkThen(() => after(answer), this._currentThunkStackBytes, true);
+    if (!wake) owner.sent.splice(owner.sent.indexOf(sent), 1);
+    return !!wake;
+  }
+
   callWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
     if (this.isARM) return emuCallWndProcARM(this, wndProc, hwnd, message, wParam, lParam);
-    return emuCallWndProc(this, wndProc, hwnd, message, wParam, lParam);
+    return emuCallWndProc(this, wndProc, hwnd, message, wParam, lParam, this.otherOwner(this.handles.get<WindowInfo>(hwnd)));
   }
 
   callWndProc16(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
     return emuCallWndProc16(this, wndProc, hwnd, message, wParam, lParam);
+  }
+
+  /** Like callWndProc16, as the last step of an API handler, which returns the result */
+  tailCallWndProc16(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
+    return emuCallWndProc16(this, wndProc, hwnd, message, wParam, lParam, true);
   }
 
   callNative(addr: number): number | undefined {

@@ -2,9 +2,12 @@ import type { ComponentChildren } from 'preact';
 import { useCallback } from 'preact/hooks';
 import type { Emulator, ControlOverlay } from '../lib/emu/emulator';
 import { selectComboItem } from '../lib/emu/win32/user32/_helpers';
+import { scrollByUser } from '../lib/emu/win32/user32/scroll-bars';
+import { COMBO_BOX_HEIGHT } from '../lib/emu/win32/user32/_helpers';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import type { TreeViewItem, ListViewItem, ListViewColumn } from '../lib/emu/win32/user32/types';
 import { WM_COMMAND, WS_BORDER, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
+import { boxesPath } from '../lib/emu/rect-list';
 import { encodeMBCS } from '../lib/emu/memory';
 import { Button } from './win2k/Button';
 import { Checkbox } from './win2k/Checkbox';
@@ -13,6 +16,9 @@ import { GroupBox } from './win2k/GroupBox';
 import { Edit } from './win2k/Edit';
 import { RichEdit } from './win2k/RichEdit';
 import { Trackbar } from './win2k/Trackbar';
+import { ScrollBar } from './win2k/ScrollBar';
+import { Progress } from './win2k/Progress';
+import { Animation } from './win2k/Animation';
 import { TabControl } from './win2k/TabControl';
 import { Static } from './win2k/Static';
 import { formatMnemonic } from '../lib/format';
@@ -90,7 +96,11 @@ export function renderControlOverlay(
     width: `${ctrl.width}px`,
     height: `${ctrl.height}px`,
     zIndex: 100, // above MDI children (z-index 15+) so toolbar/statusbar aren't covered
+    clipPath: ctrl.uncovered && boxesPath(ctrl.uncovered),
   };
+
+  /** The window that hears of the control, which may be a dialog inside another */
+  const parentOf = (emu: Emulator) => emu.handles.get<WindowInfo>(ctrl.childHwnd)?.parent ?? 0;
 
   const postCommand = () => {
     const emu = emuRef.current;
@@ -156,7 +166,7 @@ export function renderControlOverlay(
     const ds = emu.dialogState;
     if (ds && !ds.ended && ds.wake) {
       emu.waitingForMessage = savedWaiting;
-      emu.postMessage(ds.hwnd, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
+      emu.postMessage(parentOf(emu) || ds.hwnd, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
     } else if (ds && !ds.ended) {
       const dlgWnd = emu.handles.get<WindowInfo>(ds.hwnd);
       const wndProc = dlgWnd?.wndProc || ds.dlgProc;
@@ -183,7 +193,7 @@ export function renderControlOverlay(
       // Restore waitingForMessage BEFORE posting so the onMessageAvailable
       // callback (triggered by postMessage) can properly transition from waiting→running.
       emu.waitingForMessage = savedWaiting;
-      emu.postMessage(emu.mainWindow, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
+      emu.postMessage(parentOf(emu) || emu.mainWindow, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
     }
 
     // Resume AudioContext if suspended (user gesture)
@@ -306,6 +316,16 @@ export function renderControlOverlay(
       <div key={ctrl.childHwnd} style={{ ...posStyle, cursor: 'var(--win2k-cursor)', pointerEvents: isDisabled ? 'none' : 'auto' }} onClick={postCommand}>
         <Button fontCSS={ctrlFont(ctrl)} isDefault={bsType === 1} disabled={isDisabled}>{formatMnemonic(ctrl.title)}</Button>
         <CompanionCanvas ctrl={ctrl} emuRef={emuRef} />
+      </div>
+    );
+  }
+
+  if (ctrl.scroll) {
+    const { bar, vertical, ...state } = ctrl.scroll;
+    return (
+      <div key={`${ctrl.childHwnd}:${bar}`} style={posStyle}>
+        <ScrollBar isVert={vertical} {...state} length={vertical ? ctrl.height : ctrl.width}
+          onScroll={(code, position) => emuRef.current && scrollByUser(emuRef.current, ctrl.childHwnd, bar, code, position)} />
       </div>
     );
   }
@@ -611,6 +631,14 @@ export function renderControlOverlay(
     };
 
     const CBS_DROPDOWNLIST = 0x0003;
+    // What is typed belongs to the text field inside the combo box
+    const onInputRef = (input: HTMLInputElement | null) => {
+      const windows = emuRef.current?.handles, combo = windows?.get<WindowInfo>(ctrl.childHwnd);
+      const edit = combo?.comboEdit ? windows?.get<WindowInfo>(combo.comboEdit) : null;
+      if (!edit) return;
+      edit.domInput = input ?? undefined;
+      if (input) input.dataset.hwnd = String(edit.hwnd);
+    };
     const onEditChange = (text: string) => {
       const wnd = emuRef.current?.handles.get<WindowInfo>(ctrl.childHwnd);
       if (!wnd) return;
@@ -622,7 +650,7 @@ export function renderControlOverlay(
     };
 
     // ComboBox display height is always one row; the full height is for the dropdown.
-    const cbStyle = { ...posStyle, height: 21 };
+    const cbStyle = { ...posStyle, height: COMBO_BOX_HEIGHT };
 
     return (
       <div key={ctrl.childHwnd} style={{ ...cbStyle, boxSizing: 'border-box' }}>
@@ -635,6 +663,8 @@ export function renderControlOverlay(
           disabled={isDisabled}
           text={ctrl.title}
           onTextChange={(ctrl.style & CBS_DROPDOWNLIST) === CBS_DROPDOWNLIST ? undefined : onEditChange}
+          onInputRef={onInputRef}
+          clear={ctrl.selfPainted}
         />
       </div>
     );
@@ -1033,14 +1063,14 @@ export function renderControlOverlay(
 
       // Send TCN_SELCHANGING — if wndproc returns TRUE, cancel the switch
       emu.memory.writeU32(nmhdr + 8, TCN_SELCHANGING & 0xFFFFFFFF);
-      emu.postMessage(emu.mainWindow, WM_NOTIFY, ctrl.controlId, nmhdr);
+      emu.postMessage(wnd.parent, WM_NOTIFY, ctrl.controlId, nmhdr);
 
       // Update the selected index on the control
       wnd.tabSelectedIndex = index;
 
       // Send TCN_SELCHANGE
       emu.memory.writeU32(nmhdr + 8, TCN_SELCHANGE & 0xFFFFFFFF);
-      emu.postMessage(emu.mainWindow, WM_NOTIFY, ctrl.controlId, nmhdr);
+      emu.postMessage(wnd.parent, WM_NOTIFY, ctrl.controlId, nmhdr);
 
       // Trigger repaint
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
@@ -1101,6 +1131,15 @@ export function renderControlOverlay(
         )}
       </div>
     );
+  }
+
+  if (effectiveClass(ctrl) === 'MSCTLS_PROGRESS32') {
+    const range = ctrl.trackMax - ctrl.trackMin;
+    return <div key={ctrl.childHwnd} style={posStyle}><Progress percent={range > 0 ? (ctrl.trackPos - ctrl.trackMin) / range * 100 : 0} /></div>;
+  }
+
+  if (effectiveClass(ctrl) === 'SYSANIMATE32') {
+    return <div key={ctrl.childHwnd} style={posStyle}>{ctrl.animation && <Animation animation={ctrl.animation} style={ctrl.style} />}</div>;
   }
 
   if (effectiveClass(ctrl) === 'MSCTLS_TRACKBAR32') {

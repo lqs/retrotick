@@ -1,6 +1,8 @@
+import { activateMdiChildAt } from '../lib/emu/win32/user32/mdi-client';
 import type { Emulator } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import { WM_MOUSEMOVE, WS_DISABLED } from '../lib/emu/win32/types';
+import { clientInset } from '../lib/emu/win32/user32/_helpers';
 import { secondaryWindows, topLevelOf } from '../lib/emu/win32/user32/top-level';
 
 const MK_LBUTTON = 0x0001, MK_RBUTTON = 0x0002, MK_SHIFT = 0x0004, MK_CONTROL = 0x0008, MK_MBUTTON = 0x0010;
@@ -30,7 +32,8 @@ function offsetInRoot(emu: Emulator, hwnd: number, root: number): { x: number; y
   while (hwnd && hwnd !== root) {
     const w = emu.handles.get<WindowInfo>(hwnd);
     if (!w) break;
-    x += w.x; y += w.y;
+    const inset = emu.isNE ? { x: 0, y: 0 } : clientInset(w);
+    x += w.x + inset.x; y += w.y + inset.y;
     hwnd = w.parent;
   }
   return { x, y };
@@ -68,6 +71,7 @@ export function postPointerMessage(emu: Emulator, canvas: HTMLCanvasElement, e: 
     emu.postMessage(emu.capturedWindow, msg, wParam, makeLParam(cx, cy));
   } else {
     const hit = emu.windowFromPoint(x, y);
+    if (msg !== WM_MOUSEMOVE && !emu.isNE) activateMdiChildAt(emu, hit.hwnd);
     emu.postMessage(hit.hwnd, msg, wParam, makeLParam(hit.x, hit.y));
   }
 }

@@ -100,11 +100,11 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
 
   useLayoutEffect(() => {
     if (!measureRef.current) return;
-    const dlgRect = measureRef.current.getBoundingClientRect();
+    const dlgRect = (measureRef.current.firstElementChild ?? measureRef.current).getBoundingClientRect();
     const parentRect = parentRef?.current?.getBoundingClientRect();
     const cx = parentRect ? parentRect.left + parentRect.width / 2 : window.innerWidth / 2;
     const cy = parentRect ? parentRect.top + parentRect.height / 2 : window.innerHeight / 2;
-    setInitialPos({ x: cx - dlgRect.width / 2, y: cy - dlgRect.height / 2 });
+    setInitialPos({ x: Math.max(0, cx - dlgRect.width / 2), y: Math.max(0, cy - dlgRect.height / 2) });
   }, []);
 
   useEffect(() => {
@@ -112,7 +112,7 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
   }, [initialPos]);
 
   return (
-    <div ref={measureRef} style={{ visibility: visible ? 'visible' : 'hidden', position: 'absolute', font: FONT, minWidth: '280px', maxWidth: '450px' }}>
+    <div ref={measureRef} style={{ visibility: visible ? 'visible' : 'hidden', position: 'absolute', font: FONT, minWidth: '280px' }}>
       <Window
         title={caption}
         style={WS_CAPTION | WS_SYSMENU}
@@ -125,7 +125,7 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
         {/* Body */}
         <div style={{ padding: '12px 12px 8px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
           {icon ?? (type != null ? <MsgBoxIcon type={type} /> : null)}
-          <div style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{text}</div>
+          <div style={{ flex: 1, maxWidth: '420px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{text}</div>
         </div>
         {/* Buttons */}
         <div style={{ display: 'flex', justifyContent: 'center', gap: '6px', padding: '4px 12px 8px' }}>

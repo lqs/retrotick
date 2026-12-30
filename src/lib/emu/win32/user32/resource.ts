@@ -9,7 +9,7 @@ const RT_STRING = 6;
 const STRINGS_PER_BLOCK = 16;
 
 /** String `id` of a module: the program itself unless `instance` is one of its DLLs */
-function loadString(emu: Emulator, instance: number, id: number): string {
+export function loadString(emu: Emulator, instance: number, id: number): string {
   id &= 0xFFFF;
   if (![...emu.loadedModules.values()].some(m => m.base === instance)) return emu.loadStringResource(id) ?? '';
   const block = findResourceForModule(emu, instance, RT_STRING, Math.floor(id / STRINGS_PER_BLOCK) + 1);

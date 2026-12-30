@@ -1,6 +1,8 @@
+import { brushFill } from './brush-fill';
 import type { Emulator } from '../../emulator';
 import type { PaletteInfo, BitmapInfo, DCInfo } from './types';
-import { PS_NULL, OPAQUE } from '../types';
+import {
+  ALTERNATE, WINDING, PS_NULL, OPAQUE } from '../types';
 import { colorToCSS, isPaletteIndex, getPaletteIdx, resolveColor, ensurePalIndexBuf } from './_helpers';
 import { drawWithRop2, R2_COPYPEN } from '../../gdi-rop2';
 
@@ -37,6 +39,8 @@ function bresenhamLinePal(
     if (e2 < dx) { err += dx; y0 += sy; }
   }
 }
+
+const fillRule = (dc: DCInfo): CanvasFillRule => (dc.polyFillMode === WINDING ? 'nonzero' : 'evenodd');
 
 export function registerDraw(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -117,7 +121,7 @@ export function registerDraw(emu: Emulator): void {
 
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
-      dc.ctx.fillStyle = colorToCSS(brush.color);
+      dc.ctx.fillStyle = brushFill(dc, brush);
       dc.ctx.fillRect(left, top, right - left, bottom - top);
     }
 
@@ -311,8 +315,8 @@ export function registerDraw(emu: Emulator): void {
     dc.ctx.closePath();
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
-      dc.ctx.fillStyle = colorToCSS(brush.color);
-      dc.ctx.fill();
+      dc.ctx.fillStyle = brushFill(dc, brush);
+      dc.ctx.fill(fillRule(dc));
     }
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
@@ -333,11 +337,16 @@ export function registerDraw(emu: Emulator): void {
   });
   gdi32.register('SetStretchBltMode', 2, () => 1);
 
-  const ALTERNATE = 1;
   const AD_COUNTERCLOCKWISE = 1;
 
-  gdi32.register('SetPolyFillMode', 2, () => ALTERNATE);
-  gdi32.register('GetPolyFillMode', 1, () => ALTERNATE);
+  gdi32.register('SetPolyFillMode', 2, () => {
+    const dc = emu.getDC(emu.readArg(0)), mode = emu.readArg(1);
+    if (!dc || (mode !== ALTERNATE && mode !== WINDING)) return 0;
+    const old = dc.polyFillMode ?? ALTERNATE;
+    dc.polyFillMode = mode;
+    return old;
+  });
+  gdi32.register('GetPolyFillMode', 1, () => emu.getDC(emu.readArg(0))?.polyFillMode ?? ALTERNATE);
   gdi32.register('SetArcDirection', 2, () => AD_COUNTERCLOCKWISE);
 
   gdi32.register('GetStretchBltMode', 1, () => 1); // BLACKONWHITE
@@ -461,36 +470,30 @@ export function registerDraw(emu: Emulator): void {
     if (!dc || nPolys === 0) return 0;
     const brush = emu.getBrush(dc.selectedBrush);
     const pen = emu.getPen(dc.selectedPen);
-    let ptOff = 0;
-    for (let p = 0; p < nPolys; p++) {
-      const cnt = emu.memory.readU32(countsPtr + p * 4);
-      if (cnt < 2) { ptOff += cnt; continue; }
+    const polygons: { x: number; y: number }[][] = [];
+    for (let p = 0, at = ptsPtr; p < nPolys; p++) {
+      const count = emu.memory.readU32(countsPtr + p * 4);
+      polygons.push(Array.from({ length: count }, (_, i) => ({ x: emu.memory.readI32(at + i * 8), y: emu.memory.readI32(at + i * 8 + 4) })));
+      at += count * 8;
+    }
+    if (brush && !brush.isNull) {
+      // One path, so that a polygon inside another one is a hole
       dc.ctx.beginPath();
-      for (let i = 0; i < cnt; i++) {
-        const x = emu.memory.readI32(ptsPtr + (ptOff + i) * 8);
-        const y = emu.memory.readI32(ptsPtr + (ptOff + i) * 8 + 4);
-        if (i === 0) dc.ctx.moveTo(x, y); else dc.ctx.lineTo(x, y);
+      for (const points of polygons) {
+        points.forEach(({ x, y }, i) => (i ? dc.ctx.lineTo(x, y) : dc.ctx.moveTo(x, y)));
+        dc.ctx.closePath();
       }
-      dc.ctx.closePath();
-      if (brush && !brush.isNull) {
-        dc.ctx.fillStyle = colorToCSS(brush.color);
-        dc.ctx.fill();
+      dc.ctx.fillStyle = brushFill(dc, brush);
+      dc.ctx.fill(fillRule(dc));
+    }
+    if (pen && pen.style !== PS_NULL) {
+      dc.ctx.fillStyle = colorToCSS(pen.color);
+      for (const points of polygons) {
+        points.forEach(({ x, y }, i) => {
+          const next = points[(i + 1) % points.length];
+          bresenhamLine(dc.ctx, x, y, next.x, next.y);
+        });
       }
-      if (pen && pen.style !== PS_NULL) {
-        dc.ctx.fillStyle = colorToCSS(pen.color);
-        let prevX = emu.memory.readI32(ptsPtr + ptOff * 8);
-        let prevY = emu.memory.readI32(ptsPtr + ptOff * 8 + 4);
-        for (let i = 1; i < cnt; i++) {
-          const nx = emu.memory.readI32(ptsPtr + (ptOff + i) * 8);
-          const ny = emu.memory.readI32(ptsPtr + (ptOff + i) * 8 + 4);
-          bresenhamLine(dc.ctx, prevX, prevY, nx, ny);
-          prevX = nx; prevY = ny;
-        }
-        bresenhamLine(dc.ctx, prevX, prevY,
-          emu.memory.readI32(ptsPtr + ptOff * 8),
-          emu.memory.readI32(ptsPtr + ptOff * 8 + 4));
-      }
-      ptOff += cnt;
     }
     emu.syncDCToCanvas(hdc);
     return 1;
@@ -511,7 +514,7 @@ export function registerDraw(emu: Emulator): void {
     dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, 0, 2 * Math.PI);
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
-      dc.ctx.fillStyle = colorToCSS(brush.color);
+      dc.ctx.fillStyle = brushFill(dc, brush);
       dc.ctx.fill();
     }
     const pen = emu.getPen(dc.selectedPen);
@@ -550,7 +553,7 @@ export function registerDraw(emu: Emulator): void {
     ctx.closePath();
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
-      ctx.fillStyle = colorToCSS(brush.color);
+      ctx.fillStyle = brushFill(dc, brush);
       ctx.fill();
     }
     const pen = emu.getPen(dc.selectedPen);
@@ -645,7 +648,7 @@ export function registerDraw(emu: Emulator): void {
     dc.ctx.closePath();
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
-      dc.ctx.fillStyle = colorToCSS(brush.color);
+      dc.ctx.fillStyle = brushFill(dc, brush);
       dc.ctx.fill();
     }
     const pen = emu.getPen(dc.selectedPen);
@@ -676,7 +679,7 @@ export function registerDraw(emu: Emulator): void {
     dc.ctx.closePath();
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
-      dc.ctx.fillStyle = colorToCSS(brush.color);
+      dc.ctx.fillStyle = brushFill(dc, brush);
       dc.ctx.fill();
     }
     const pen = emu.getPen(dc.selectedPen);

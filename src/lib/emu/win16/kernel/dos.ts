@@ -6,6 +6,8 @@ import { TILE_SIZE, hwSelector } from '../../ne-selectors';
 import { getEnvironmentSelector } from './psp';
 
 const DOS_INT = 0x21;
+const WINDOWS_VERSION = 0x5F03; // 3.95, as Windows 95 and later tell 16-bit programs
+const DOS_VERSION = 0x0500; // 5.0
 const DOS_GET_VECTOR = 0x35;
 const BIOS_ROM_WINDOW = 0x1F;
 
@@ -27,7 +29,7 @@ export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: Ker
   const fs = emu.fs;
 
   // --- Ordinal 3: GetVersion() — 0 bytes ---
-  kernel.register('GetVersion', 0, () => 0x0A03, 3);
+  kernel.register('GetVersion', 0, () => (DOS_VERSION << 16) | WINDOWS_VERSION, 3);
 
   // --- Ordinal 39: GetTickCount() — 0 bytes ---
   kernel.register('GetTickCount', 0, () => Date.now() & 0xFFFFFFFF, 39);
@@ -66,13 +68,7 @@ export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: Ker
     const [lpBuffer, nSize] = emu.readPascalArgs16([4, 2]);
     const dir = 'C:\\WINDOWS';
     const buf = emu.resolveFarPtr(lpBuffer);
-    if (buf && nSize > 0) {
-      const maxCopy = Math.min(dir.length, nSize - 1);
-      for (let i = 0; i < maxCopy; i++) emu.memory.writeU8(buf + i, dir.charCodeAt(i));
-      emu.memory.writeU8(buf + maxCopy, 0);
-      return maxCopy;
-    }
-    return 0;
+    return emu.memory.writeAnsi(buf, dir, nSize);
   }, 134);
 
   // --- Ordinal 135: GetSystemDirectory(ptr word) — 6 bytes (ptr+word) ---
@@ -80,13 +76,7 @@ export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: Ker
     const [lpBuffer, nSize] = emu.readPascalArgs16([4, 2]);
     const dir = 'C:\\WINDOWS\\SYSTEM';
     const buf = emu.resolveFarPtr(lpBuffer);
-    if (buf && nSize > 0) {
-      const maxCopy = Math.min(dir.length, nSize - 1);
-      for (let i = 0; i < maxCopy; i++) emu.memory.writeU8(buf + i, dir.charCodeAt(i));
-      emu.memory.writeU8(buf + maxCopy, 0);
-      return maxCopy;
-    }
-    return 0;
+    return emu.memory.writeAnsi(buf, dir, nSize);
   }, 135);
 
   // --- Ordinal 136: GetDriveType(nDrive) — 2 bytes (word) ---

@@ -1,4 +1,4 @@
-import type { Memory } from './memory';
+import { encodeMBCS, type Memory } from './memory';
 
 export interface LoadedMZ {
   loadSegment: number;     // real-mode segment where PSP is loaded
@@ -97,8 +97,6 @@ function writeMcb(memory: Memory, seg: number, type: number, owner: number, para
   memory.writeU16(seg * PARAGRAPH + 3, paras);
 }
 
-const latin1 = (text: string) => Uint8Array.from(text, c => c.charCodeAt(0));
-
 /** Lay out the environment, the PSP and the memory block chain of the first program */
 function prepareProgram(memory: Memory, loadSeg: number, paras: number, exePath: string, commandLine: string, flags?: MZEnvFlags): void {
   writeMcb(memory, ENV_MCB_SEG, MCB_MIDDLE, loadSeg, loadSeg - 1 - ENV_SEG);
@@ -118,7 +116,7 @@ function prepareProgram(memory: Memory, loadSeg: number, paras: number, exePath:
   memory.writeU16(psp + 0x36, loadSeg);
   memory.copyFrom(psp + 0x50, new Uint8Array([0xCD, 0x21, 0xCB])); // INT 21h ; RETF
 
-  const tail = latin1(commandLine ? ` ${commandLine}`.slice(0, MAX_COMMAND_TAIL) : '');
+  const tail = encodeMBCS(commandLine && ` ${commandLine}`).subarray(0, MAX_COMMAND_TAIL);
   memory.writeU8(psp + 0x80, tail.length);
   memory.copyFrom(psp + 0x81, tail);
   memory.writeU8(psp + 0x81 + tail.length, 0x0D);
@@ -126,7 +124,7 @@ function prepareProgram(memory: Memory, loadSeg: number, paras: number, exePath:
   const variables = ['COMSPEC=C:\\COMMAND.COM', 'PATH=C:\\'];
   if (flags?.soundBlaster !== false) variables.push('BLASTER=A220 I7 D1 T4');
   if (flags?.gus !== false) variables.push('ULTRASND=240,1,1,5,5');
-  memory.copyFrom(ENV_SEG * PARAGRAPH, latin1(`${variables.join('\0')}\0\0\x01\0${exePath}\0`));
+  memory.copyFrom(ENV_SEG * PARAGRAPH, encodeMBCS(`${variables.join('\0')}\0\0\x01\0${exePath}\0`));
 }
 
 export function loadMZ(arrayBuffer: ArrayBuffer, memory: Memory, exePath: string, envFlags?: MZEnvFlags, commandLine = ''): LoadedMZ {

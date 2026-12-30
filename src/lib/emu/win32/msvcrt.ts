@@ -1,8 +1,14 @@
 import type { Emulator } from '../emulator';
-import { encodeMBCS } from '../memory';
+import { ansiLength, encodeMBCS } from '../memory';
 import { formatString, scanString, stackArgReader, vaListArgReader } from '../format';
 import { emuCompleteThunk } from '../emu-exec';
+import { registerCrtFileInfo } from './crt/file-info';
+import { registerCrtFiles } from './crt/files';
+import { registerCrtMisc } from './crt/misc';
+import { registerCrtTime } from './crt/time';
 import { raiseSehException } from './kernel32/process';
+
+const O_BINARY = 0x8000;
 
 export function registerMsvcrt(emu: Emulator): void {
   const msvcrt = emu.registerDll('MSVCRT.DLL');
@@ -114,6 +120,7 @@ export function registerMsvcrt(emu: Emulator): void {
   msvcrt.register('_commode', 0, () => commodeVar);
   const fmodeVar = emu.allocHeap(4);
   emu.memory.writeU32(fmodeVar, 0);
+  emu.crtData.set('_fmode', fmodeVar);
   msvcrt.register('__p__fmode', 0, () => fmodeVar);
   msvcrt.register('_fmode', 0, () => fmodeVar);
   // __p___argc / __p___argv return pointers to argc/argv globals
@@ -130,12 +137,11 @@ export function registerMsvcrt(emu: Emulator): void {
   // __p__acmdln — returns pointer to char* _acmdln (the command line string pointer)
   // Must include program name prefix, matching GetCommandLineA behavior
   const acmdlnVar = emu.allocHeap(4);
-  const cmdLineAddr = emu.allocHeap(260);
   const cmdArgs = emu.commandLine || '';
   const exeName = emu.exeName;
   const cmdStr = cmdArgs ? `${exeName} ${cmdArgs}` : exeName;
-  for (let i = 0; i < cmdStr.length; i++) emu.memory.writeU8(cmdLineAddr + i, cmdStr.charCodeAt(i));
-  emu.memory.writeU8(cmdLineAddr + cmdStr.length, 0);
+  const cmdLineAddr = emu.allocHeap(ansiLength(cmdStr) + 1);
+  emu.memory.writeCString(cmdLineAddr, cmdStr);
   emu.memory.writeU32(acmdlnVar, cmdLineAddr);
   msvcrt.register('__p__acmdln', 0, () => acmdlnVar);
 
@@ -154,11 +160,11 @@ export function registerMsvcrt(emu: Emulator): void {
     return 0; // success
   });
   msvcrt.register('_except_handler3', 0, () => 1); // ExceptionContinueSearch
-  msvcrt.register('_c_exit', 0, () => { emu.exitedNormally = true; emu.halted = true; return 0; });
-  msvcrt.register('_cexit', 0, () => { emu.exitedNormally = true; emu.halted = true; return 0; });
+  msvcrt.register('_c_exit', 0, () => { emu.crtFlush?.(); emu.exitedNormally = true; emu.halted = true; return 0; });
+  msvcrt.register('_cexit', 0, () => { emu.crtFlush?.(); emu.exitedNormally = true; emu.halted = true; return 0; });
   msvcrt.register('_exit', 0, () => { emu.exitedNormally = true; emu.halted = true; return 0; });
-  msvcrt.register('exit', 0, () => { emu.exitedNormally = true; emu.halted = true; return 0; });
-  msvcrt.register('_amsg_exit', 0, () => { emu.exitedNormally = true; emu.halted = true; return 0; });
+  msvcrt.register('exit', 0, () => { emu.crtFlush?.(); emu.exitedNormally = true; emu.halted = true; return 0; });
+  msvcrt.register('_amsg_exit', 0, () => { emu.crtFlush?.(); emu.exitedNormally = true; emu.halted = true; return 0; });
   // _acmdln is a data import (pointer to command line) — handled as thunk in emulator
   msvcrt.register('_acmdln', 0, () => {
     const cmdStr = emu.commandLine || '';
@@ -743,206 +749,6 @@ export function registerMsvcrt(emu: Emulator): void {
     return emu.heapSize(ptr) || 0;
   });
 
-  // Console/file handle mapping for MSVCRT
-  const STD_INPUT_HANDLE = 0xFFFFFFF6;
-  const STD_OUTPUT_HANDLE = 0xFFFFFFF5;
-  const STD_ERROR_HANDLE = 0xFFFFFFF4;
-
-  // CRT file descriptor ↔ OS handle mapping
-  let nextCrtFd = 3; // 0=stdin, 1=stdout, 2=stderr
-  const fdToHandle = new Map<number, number>([[0, STD_INPUT_HANDLE], [1, STD_OUTPUT_HANDLE], [2, STD_ERROR_HANDLE]]);
-  const handleToFd = new Map<number, number>([[STD_INPUT_HANDLE >>> 0, 0], [STD_OUTPUT_HANDLE >>> 0, 1], [STD_ERROR_HANDLE >>> 0, 2]]);
-
-  // _open_osfhandle(osfhandle, flags) → fd
-  msvcrt.register('_open_osfhandle', 0, () => {
-    const osfhandle = emu.readArg(0);
-    const existing = handleToFd.get(osfhandle >>> 0);
-    if (existing !== undefined) return existing;
-    const fd = nextCrtFd++;
-    fdToHandle.set(fd, osfhandle);
-    handleToFd.set(osfhandle >>> 0, fd);
-    return fd;
-  });
-
-  msvcrt.register('_get_osfhandle', 0, () => {
-    const fd = emu.readArg(0);
-    const h = fdToHandle.get(fd);
-    return h !== undefined ? h : 0xFFFFFFFF;
-  });
-
-  // _close(fd) → 0 on success, -1 on error
-  msvcrt.register('_close', 0, () => {
-    const fd = emu.readArg(0);
-    if (fd <= 2) return 0; // don't actually close std handles
-    const h = fdToHandle.get(fd);
-    if (h !== undefined) {
-      handleToFd.delete(h >>> 0);
-      fdToHandle.delete(fd);
-    }
-    return 0;
-  });
-
-  msvcrt.register('_setmode', 0, () => {
-    // _setmode(fd, mode) — return previous mode
-    return emu.readArg(1); // just return the new mode
-  });
-
-  // _open(filename, oflag, [pmode]) → fd or -1
-  msvcrt.register('_open', 0, () => {
-    const fnPtr = emu.readArg(0);
-    const oflag = emu.readArg(1);
-    if (!fnPtr) return -1;
-    const filename = emu.memory.readCString(fnPtr);
-    const O_RDONLY = 0x0000, O_WRONLY = 0x0001, O_RDWR = 0x0002;
-    const O_CREAT = 0x0100, O_TRUNC = 0x0200;
-    const GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000;
-
-    let access = 0;
-    if ((oflag & 3) === O_RDONLY) access = GENERIC_READ;
-    else if ((oflag & 3) === O_WRONLY) access = GENERIC_WRITE;
-    else if ((oflag & 3) === O_RDWR) access = GENERIC_READ | GENERIC_WRITE;
-
-    let creation = 3; // OPEN_EXISTING
-    if (oflag & O_CREAT) creation = (oflag & O_TRUNC) ? 2 : 4; // CREATE_ALWAYS or OPEN_ALWAYS
-
-    // Call CreateFileA internally
-    const resolved = emu.resolvePath(filename);
-    const upper = resolved.toUpperCase();
-    const fs = emu.fs;
-    const existing = fs.findFile(resolved, emu.additionalFiles);
-
-    if (creation === 3 /* OPEN_EXISTING */ && !existing) {
-      if (emu.traceApi) console.log(`[MSVCRT] _open("${filename}") → not found`);
-      return -1;
-    }
-
-    let syncData: Uint8Array | null = null;
-    let size = 0;
-    if (existing) {
-      if (existing.source === 'additional') {
-        const ab = emu.additionalFiles.get(existing.name);
-        if (ab) { syncData = new Uint8Array(ab); size = syncData.length; }
-      } else if (existing.source === 'external') {
-        const ext = fs.externalFiles.get(upper);
-        if (ext) { syncData = ext.data ?? null; size = ext.data?.length ?? existing.size; }
-      }
-    }
-
-    const hFile = emu.handles.alloc('file', {
-      path: upper, access, pos: 0,
-      data: syncData, size, modified: false,
-    });
-
-    const fd = nextCrtFd++;
-    fdToHandle.set(fd, hFile);
-    handleToFd.set(hFile >>> 0, fd);
-    console.log(`[MSVCRT] _open("${filename}") → fd=${fd} handle=0x${hFile.toString(16)} size=${size}`);
-    return fd;
-  });
-
-  // _read(fd, buf, count) → bytes read or -1
-  msvcrt.register('_read', 0, () => {
-    const fd = emu.readArg(0);
-    const bufPtr = emu.readArg(1);
-    const count = emu.readArg(2);
-    const hFile = fdToHandle.get(fd);
-    if (hFile === undefined) return -1;
-    const f = emu.handles.get<import('../file-manager').OpenFile>(hFile);
-    if (!f || !f.data) return 0;
-    const available = f.data.length - f.pos;
-    const toRead = Math.min(count, available);
-    if (toRead <= 0) return 0;
-    for (let i = 0; i < toRead; i++) {
-      emu.memory.writeU8(bufPtr + i, f.data[f.pos + i]);
-    }
-    f.pos += toRead;
-    return toRead;
-  });
-
-  // _write(fd, buf, count) → bytes written or -1
-  msvcrt.register('_write', 0, () => {
-    const fd = emu.readArg(0);
-    const bufPtr = emu.readArg(1);
-    const count = emu.readArg(2);
-    if (fd === 1 || fd === 2) {
-      let s = '';
-      for (let i = 0; i < count; i++) s += String.fromCharCode(emu.memory.readU8(bufPtr + i));
-      if (s.trim()) console.log(`[MSVCRT] _write(fd=${fd}): ${s.trimEnd()}`);
-      return count;
-    }
-    const hFile = fdToHandle.get(fd);
-    if (hFile === undefined) return -1;
-    const f = emu.handles.get<import('../file-manager').OpenFile>(hFile);
-    if (!f) return -1;
-    return count;
-  });
-
-  // _lseek(fd, offset, origin) → new position or -1
-  msvcrt.register('_lseek', 0, () => {
-    const fd = emu.readArg(0);
-    const offset = emu.readArg(1) | 0;
-    const origin = emu.readArg(2);
-    const hFile = fdToHandle.get(fd);
-    if (hFile === undefined) return -1;
-    const f = emu.handles.get<import('../file-manager').OpenFile>(hFile);
-    if (!f) return -1;
-    if (origin === 0) f.pos = offset;
-    else if (origin === 1) f.pos += offset;
-    else if (origin === 2) f.pos = f.size + offset;
-    if (f.pos < 0) f.pos = 0;
-    return f.pos;
-  });
-
-  // _filelength(fd) → file size or -1
-  msvcrt.register('_filelength', 0, () => {
-    const fd = emu.readArg(0);
-    const hFile = fdToHandle.get(fd);
-    if (hFile === undefined) return -1;
-    const f = emu.handles.get<import('../file-manager').OpenFile>(hFile);
-    if (!f) return -1;
-    return f.size;
-  });
-
-  // _tell(fd) → current position or -1
-  msvcrt.register('_tell', 0, () => {
-    const fd = emu.readArg(0);
-    const hFile = fdToHandle.get(fd);
-    if (hFile === undefined) return -1;
-    const f = emu.handles.get<import('../file-manager').OpenFile>(hFile);
-    if (!f) return -1;
-    return f.pos;
-  });
-
-  // _iob — array of FILE structs (stdin, stdout, stderr)
-  const iobBase = emu.allocHeap(3 * 32); // 3 FILE structs, 32 bytes each
-  msvcrt.register('_iob', 0, () => iobBase);
-  msvcrt.register('__iob_func', 0, () => iobBase);
-
-  const stdinFilePtr  = iobBase + 0;   // FILE* for stdin
-  const stdoutFilePtr = iobBase + 32;  // FILE* for stdout
-  const stderrFilePtr = iobBase + 64;  // FILE* for stderr
-
-  // int _fileno(FILE *stream) — return fd associated with stream
-  msvcrt.register('_fileno', 0, () => {
-    const filePtr = emu.readArg(0);
-    if (filePtr === stdinFilePtr) return 0;
-    if (filePtr === stdoutFilePtr) return 1;
-    if (filePtr === stderrFilePtr) return 2;
-    return -1;
-  });
-
-  msvcrt.register('fprintf', 0, () => {
-    const filePtr = emu.readArg(0);
-    const fmtPtr = emu.readArg(1);
-    const fmt = emu.memory.readCString(fmtPtr);
-    const result = formatString(fmt, stackArgReader(i => emu.readArg(i), 2), emu.memory, false);
-    if (emu.isConsole && (filePtr === stdoutFilePtr || filePtr === stderrFilePtr)) {
-      for (let j = 0; j < result.length; j++) emu.consoleWriteChar(result.charCodeAt(j));
-      emu.onConsoleOutput?.();
-    }
-    return result.length;
-  });
-
   msvcrt.register('printf', 0, () => {
     const fmtPtr = emu.readArg(0);
     const fmt = emu.memory.readCString(fmtPtr);
@@ -988,24 +794,6 @@ export function registerMsvcrt(emu: Emulator): void {
     return readStdinLine(line => scanString(line, fmt, i => argPtrs[i], 0, emu.memory, false));
   });
 
-  // fscanf(stream, fmt, ...) — if stream is stdin, behave like scanf
-  msvcrt.register('fscanf', 0, () => {
-    const stream = emu.readArg(0);
-    const fmtPtr = emu.readArg(1);
-    const fmt = emu.memory.readCString(fmtPtr);
-    if (stream !== stdinFilePtr && stream !== 0) return 0;
-    const argPtrs: number[] = [];
-    for (let i = 2; i < 32; i++) argPtrs.push(emu.readArg(i));
-    return readStdinLine(line => scanString(line, fmt, i => argPtrs[i], 0, emu.memory, false));
-  });
-
-  msvcrt.register('fflush', 0, () => {
-    // fflush(FILE* stream) — flush buffer, return 0 on success
-    const stream = emu.readArg(0);
-    // No-op in our emulator, just return 0 (success)
-    return 0;
-  });
-
   msvcrt.register('abort', 0, () => {
     // abort() — terminate the program abnormally
     emu.halted = true;
@@ -1047,12 +835,9 @@ export function registerMsvcrt(emu: Emulator): void {
     if (writeFileAPI && writeFileAPI.handler) {
       const STD_OUTPUT_HANDLE = 0xFFFFFFF5;
       // Allocate buffer for string + newline
-      const bufLen = str.length + 1;
-      const buf = emu.allocHeap(bufLen);
-      for (let i = 0; i < str.length; i++) {
-        emu.memory.writeU8(buf + i, str.charCodeAt(i));
-      }
-      emu.memory.writeU8(buf + str.length, 0x0A); // newline
+      const bufLen = ansiLength(str) + 1;
+      const buf = emu.allocHeap(bufLen + 1);
+      emu.memory.writeCString(buf, `${str}\n`); // newline
 
       // Call WriteFile(STD_OUTPUT_HANDLE, buf, bufLen, NULL, NULL)
       const savedEsp = emu.cpu.reg[4]; // reg[4] = ESP
@@ -1309,25 +1094,7 @@ export function registerMsvcrt(emu: Emulator): void {
 
   msvcrt.register('_mbsinc', 0, () => emu.readArg(0) + 1);
 
-  msvcrt.register('_wsplitpath', 0, () => {
-    // _wsplitpath(path, drive, dir, fname, ext) — just write empty strings
-    const drive = emu.readArg(1);
-    const dir = emu.readArg(2);
-    const fname = emu.readArg(3);
-    const ext = emu.readArg(4);
-    if (drive) emu.memory.writeU16(drive, 0);
-    if (dir) emu.memory.writeU16(dir, 0);
-    if (fname) emu.memory.writeU16(fname, 0);
-    if (ext) emu.memory.writeU16(ext, 0);
-    return 0;
-  });
 
-  msvcrt.register('_getdcwd', 0, () => {
-    // _getdcwd(drive, buffer, maxlen) — return "C:\"
-    const buf = emu.readArg(1);
-    if (buf) emu.memory.writeCString(buf, 'C:\\');
-    return buf;
-  });
 
   msvcrt.register('towupper', 0, () => {
     const ch = emu.readArg(0) & 0xFFFF;
@@ -1398,29 +1165,6 @@ export function registerMsvcrt(emu: Emulator): void {
     if (ch < 0x20 || ch === 0x7F) flags |= 0x20;        // _CONTROL
     if (ch >= 0x21 && ch <= 0x7E && !(flags & (0x01 | 0x02 | 0x04))) flags |= 0x10; // _PUNCT
     return (flags & mask) ? 1 : 0;
-  });
-  // _fullpath(absPath, relPath, maxLength) → char* — produce absolute path
-  msvcrt.register('_fullpath', 0, () => {
-    const absPath = emu.readArg(0);
-    const relPath = emu.readArg(1);
-    const maxLen = emu.readArg(2);
-    const rel = emu.memory.readCString(relPath);
-    const abs = emu.resolvePath(rel);
-    if (absPath === 0) {
-      const ptr = emu.allocHeap(abs.length + 1);
-      emu.memory.writeCString(ptr, abs);
-      return ptr;
-    }
-    if (abs.length + 1 > maxLen) return 0;
-    emu.memory.writeCString(absPath, abs);
-    return absPath;
-  });
-  // remove(path) → 0 on success, -1 on failure
-  msvcrt.register('remove', 0, () => {
-    const pathPtr = emu.readArg(0);
-    const path = emu.memory.readCString(pathPtr);
-    const resolved = emu.resolvePath(path);
-    return emu.fs.deleteFile(resolved) ? 0 : -1;
   });
   // _global_unwind2(targetFrame) — SEH stack unwind helper, no-op for our simplified SEH
   msvcrt.register('_global_unwind2', 0, () => 0);
@@ -1856,199 +1600,6 @@ export function registerMsvcrt(emu: Emulator): void {
   msvcrt.register('strtoul', 0, () => strtolImpl(a => emu.memory.readCString(a), 1) >>> 0);
   msvcrt.register('wcstol', 0, () => strtolImpl(a => emu.memory.readUTF16String(a), 2));
 
-  // FILE I/O: fopen, fread, fwrite, fclose, fseek, ftell, feof, fflush, fgetc, fputc, fgets, fputs
-  interface CrtFile {
-    filePtr: number;  // address of FILE struct in emulated memory
-    data: Uint8Array;
-    pos: number;
-    writable: boolean;
-    path: string;
-  }
-  const crtFiles = new Map<number, CrtFile>();
-
-  msvcrt.register('fopen', 0, () => {
-    const pathPtr = emu.readArg(0);
-    const modePtr = emu.readArg(1);
-    const path = emu.memory.readCString(pathPtr);
-    const mode = emu.memory.readCString(modePtr);
-
-    console.log(`[MSVCRT] fopen("${path}", "${mode}")`);
-
-    // Resolve file from additionalFiles or file system
-    const resolved = path.replace(/\\/g, '/');
-    const baseName = resolved.split('/').pop()?.toUpperCase() || '';
-
-    // Try to find file in additionalFiles
-    let fileData: ArrayBuffer | undefined;
-    for (const [name, ab] of emu.additionalFiles) {
-      if (name.toUpperCase() === baseName) {
-        fileData = ab;
-        break;
-      }
-    }
-
-    if (!fileData) {
-      // Try file system (findFile + sync data)
-      const resolvedPath = emu.resolvePath(path);
-      const fileInfo = emu.fs.findFile(resolvedPath, emu.additionalFiles);
-      if (fileInfo) {
-        if (fileInfo.source === 'additional') {
-          fileData = emu.additionalFiles.get(fileInfo.name) ?? undefined;
-        } else if (fileInfo.source === 'external') {
-          const ext = emu.fs.externalFiles.get(resolvedPath.toUpperCase());
-          if (ext) fileData = ext.data.buffer.slice(ext.data.byteOffset, ext.data.byteOffset + ext.data.byteLength) as ArrayBuffer;
-        }
-      }
-    }
-
-    const writable = mode.includes('w') || mode.includes('a') || mode.includes('+');
-
-    if (!fileData && !writable) {
-      console.log(`[MSVCRT] fopen: file not found: ${path}`);
-      return 0; // NULL — file not found
-    }
-
-    // Allocate FILE struct (32 bytes)
-    const fileStructPtr = emu.allocHeap(32);
-    const data = fileData ? new Uint8Array(fileData) : new Uint8Array(0);
-    crtFiles.set(fileStructPtr, {
-      filePtr: fileStructPtr,
-      data,
-      pos: mode.includes('a') ? data.length : 0,
-      writable,
-      path,
-    });
-
-    console.log(`[MSVCRT] fopen: opened ${path} (${data.length} bytes) => 0x${fileStructPtr.toString(16)}`);
-    return fileStructPtr;
-  });
-
-  msvcrt.register('fread', 0, () => {
-    const bufPtr = emu.readArg(0);
-    const size = emu.readArg(1);
-    const count = emu.readArg(2);
-    const streamPtr = emu.readArg(3);
-    const file = crtFiles.get(streamPtr);
-    if (!file) return 0;
-    const totalBytes = size * count;
-    const available = file.data.length - file.pos;
-    const toRead = Math.min(totalBytes, available);
-    for (let i = 0; i < toRead; i++) {
-      emu.memory.writeU8(bufPtr + i, file.data[file.pos + i]);
-    }
-    file.pos += toRead;
-    return Math.floor(toRead / size); // return number of complete items read
-  });
-
-  msvcrt.register('fwrite', 0, () => {
-    const bufPtr = emu.readArg(0);
-    const size = emu.readArg(1);
-    const count = emu.readArg(2);
-    const streamPtr = emu.readArg(3);
-    const file = crtFiles.get(streamPtr);
-    if (!file) return 0;
-    const totalBytes = size * count;
-    // Extend data if needed
-    const newSize = Math.max(file.data.length, file.pos + totalBytes);
-    if (newSize > file.data.length) {
-      const newData = new Uint8Array(newSize);
-      newData.set(file.data);
-      file.data = newData;
-    }
-    for (let i = 0; i < totalBytes; i++) {
-      file.data[file.pos + i] = emu.memory.readU8(bufPtr + i);
-    }
-    file.pos += totalBytes;
-    return count;
-  });
-
-  msvcrt.register('fclose', 0, () => {
-    const streamPtr = emu.readArg(0);
-    crtFiles.delete(streamPtr);
-    return 0;
-  });
-
-  msvcrt.register('fseek', 0, () => {
-    const streamPtr = emu.readArg(0);
-    const offset = emu.readArg(1) | 0; // signed
-    const origin = emu.readArg(2);
-    const file = crtFiles.get(streamPtr);
-    if (!file) return -1;
-    const SEEK_SET = 0, SEEK_CUR = 1, SEEK_END = 2;
-    if (origin === SEEK_SET) file.pos = offset;
-    else if (origin === SEEK_CUR) file.pos += offset;
-    else if (origin === SEEK_END) file.pos = file.data.length + offset;
-    file.pos = Math.max(0, Math.min(file.pos, file.data.length));
-    return 0;
-  });
-
-  msvcrt.register('ftell', 0, () => {
-    const streamPtr = emu.readArg(0);
-    const file = crtFiles.get(streamPtr);
-    return file ? file.pos : -1;
-  });
-
-  msvcrt.register('feof', 0, () => {
-    const streamPtr = emu.readArg(0);
-    const file = crtFiles.get(streamPtr);
-    return file ? (file.pos >= file.data.length ? 1 : 0) : 1;
-  });
-
-  msvcrt.register('fgetc', 0, () => {
-    const streamPtr = emu.readArg(0);
-    const file = crtFiles.get(streamPtr);
-    if (!file || file.pos >= file.data.length) return -1; // EOF
-    return file.data[file.pos++];
-  });
-
-  msvcrt.register('fputc', 0, () => {
-    const ch = emu.readArg(0);
-    const streamPtr = emu.readArg(1);
-    const file = crtFiles.get(streamPtr);
-    if (!file) return -1;
-    if (file.pos >= file.data.length) {
-      const newData = new Uint8Array(file.data.length + 1024);
-      newData.set(file.data);
-      file.data = newData;
-    }
-    file.data[file.pos++] = ch & 0xFF;
-    return ch & 0xFF;
-  });
-
-  msvcrt.register('fgets', 0, () => {
-    const bufPtr = emu.readArg(0);
-    const maxCount = emu.readArg(1);
-    const streamPtr = emu.readArg(2);
-    const file = crtFiles.get(streamPtr);
-    if (!file || file.pos >= file.data.length) return 0; // NULL on EOF
-    let i = 0;
-    while (i < maxCount - 1 && file.pos < file.data.length) {
-      const ch = file.data[file.pos++];
-      emu.memory.writeU8(bufPtr + i, ch);
-      i++;
-      if (ch === 0x0A) break; // newline
-    }
-    emu.memory.writeU8(bufPtr + i, 0); // null-terminate
-    return bufPtr;
-  });
-
-  msvcrt.register('fputs', 0, () => {
-    const strPtr = emu.readArg(0);
-    const streamPtr = emu.readArg(1);
-    const file = crtFiles.get(streamPtr);
-    if (!file) return -1;
-    const str = emu.memory.readCString(strPtr);
-    for (let i = 0; i < str.length; i++) {
-      if (file.pos >= file.data.length) {
-        const newData = new Uint8Array(file.data.length + 1024);
-        newData.set(file.data);
-        file.data = newData;
-      }
-      file.data[file.pos++] = str.charCodeAt(i);
-    }
-    return 0;
-  });
-
   // sscanf — cdecl varargs: sscanf(str, fmt, ...)
   msvcrt.register('sscanf', 0, () => {
     const strPtr = emu.readArg(0);
@@ -2066,6 +1617,15 @@ export function registerMsvcrt(emu: Emulator): void {
     const fmt = emu.memory.readUTF16String(fmtPtr);
     return scanString(str, fmt, i => emu.readArg(i), 2, emu.memory, true);
   });
+
+  registerCrtFiles(emu, {
+    setErrno: value => emu.memory.writeU32(errnoVar, value),
+    textByDefault: () => emu.memory.readU32(fmodeVar) !== O_BINARY,
+    readStdinLine,
+  });
+  registerCrtFileInfo(emu, value => emu.memory.writeU32(errnoVar, value));
+  registerCrtTime(emu);
+  registerCrtMisc(emu);
 
   // Alias all MSVCRT.DLL entries to other MSVCR*.DLL variants and CRTDLL
   for (const [key, val] of emu.apiDefs.entries()) {

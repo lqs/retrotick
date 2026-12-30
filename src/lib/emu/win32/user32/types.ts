@@ -1,3 +1,8 @@
+import type { ToolbarState } from './toolbar';
+import type { InternalMenuItem } from './menu-data';
+import type { Shape } from '../gdi32/region-shape';
+import type { ScrollBarState } from './scroll-bars';
+
 export interface WndClassInfo {
   style: number;
   wndProc: number;
@@ -10,12 +15,17 @@ export interface WndClassInfo {
   hCursor: number;
   hbrBackground: number;
   menuName: number;
+  /** Name or number of the menu that menuName points to */
+  menuResource?: number | string;
   className: string;
   /** Class extra bytes, allocated on first use */
   extraBytes?: Uint8Array;
   /** For superclassed controls: the base built-in class name (e.g. "EDIT" for Delphi's "TEdit") */
   baseClassName?: string;
 }
+
+/** What an animation control shows; repeat is 0xFFFFFFFF for ever */
+export interface AnimationState { data: Uint8Array; playing: boolean; first: number; last: number; repeat: number }
 
 export interface WindowInfo {
   /** Set once EndDialog was called for this dialog */
@@ -34,10 +44,6 @@ export interface WindowInfo {
   title: string;
   visible: boolean;
   hMenu: number;
-  /** Menu-bar resource id for dialogs whose template specifies a MENU. The class
-   *  menu (classInfo.menuName) and hMenu cover the other cases; a window with
-   *  none of these has no menu bar (e.g. fully-skinned apps like Winamp). */
-  menuResId?: number;
   /** Set when the app gave the window a custom shape via SetWindowRgn — it then
    *  paints its own frame/titlebar (skinned apps like Winamp). We drop the
    *  standard non-client area: client = whole window, no chrome caption/border. */
@@ -50,10 +56,27 @@ export interface WindowInfo {
   dlgProc?: number;
   controlId?: number;
   needsPaint?: boolean;
+  /** Area to paint when `needsPaint` is set; unset for the whole client area */
+  invalid?: Shape;
+  /** Area that the WM_PAINT being handled is for */
+  due?: Shape;
+  /** Limits drawing between BeginPaint and EndPaint */
+  paintArea?: Shape;
   _ownerDrawPending?: boolean;
   _odsSelected?: boolean;
   needsErase?: boolean;
   painting?: boolean;
+  /** Of an MDI client: the window in front, ... */
+  mdiActiveChild?: number;
+  /** ... the title that the program gave the frame, ... */
+  mdiFrameTitle?: string;
+  /** ... the menu that lists the windows, with the items added to it, ... */
+  mdiWindowMenu?: number;
+  mdiMenuItems?: InternalMenuItem[];
+  /** ... and the command that stands for the first of them */
+  mdiFirstId?: number;
+  /** The program draws the content of this built-in control */
+  selfPainted?: boolean;
   minimized?: boolean;
   maximized?: boolean;
   _preMaxRect?: { x: number; y: number; w: number; h: number };
@@ -64,6 +87,8 @@ export interface WindowInfo {
   trackPos?: number;    // trackbar position
   trackMin?: number;    // trackbar range min
   trackMax?: number;    // trackbar range max
+  progressStep?: number;
+  animation?: AnimationState;
   // TreeView state
   treeItems?: Map<number, TreeViewItem>;
   treeNextId?: number;
@@ -80,6 +105,19 @@ export interface WindowInfo {
   // ListView state
   listColumns?: ListViewColumn[];
   listItems?: ListViewItem[];
+  /** Whether the program gave the items in Unicode, and the image lists for LVSIL_* */
+  listWide?: boolean;
+  listImages?: number[];
+  listBackground?: number;
+  listTextColor?: number;
+  listTextBackground?: number;
+  /** For rows drawn by the program: the first one shown, and the height of each */
+  listTop?: number;
+  listRowHeight?: number;
+  /** Commands of the checked buttons of a Win16 toolbar */
+  toolbarChecked?: Set<number>;
+  /** Buttons and pictures of a toolbar */
+  toolbar?: ToolbarState;
   // TabControl state
   tabItems?: { text: string }[];
   tabSelectedIndex?: number;
@@ -88,9 +126,15 @@ export interface WindowInfo {
   // StatusBar state
   statusParts?: number[];
   statusTexts?: string[];
-  // Toolbar button checked state (command IDs of checked buttons)
-  toolbarChecked?: Set<number>;
+  /** How the program wants a part to look (SBT_*), the data it gave for it, and the height of the inside */
+  statusTypes?: number[];
+  statusData?: number[];
+  statusMinHeight?: number;
   // ComboBox state
+  /** The text field and the list inside a combo box, and the mark of those */
+  comboEdit?: number;
+  comboList?: number;
+  comboPart?: boolean;
   cbItems?: string[];
   cbItemData?: number[];
   cbSelectedIndex?: number;
@@ -116,7 +160,7 @@ export interface WindowInfo {
   /** DOM input/textarea element for EDIT controls (clipboard operations) */
   domInput?: HTMLTextAreaElement | HTMLInputElement;
   // Scroll bar state (SB_HORZ=0, SB_VERT=1)
-  scrollInfo?: { min: number; max: number; pos: number; page: number }[];
+  scrollInfo?: ScrollBarState[];
 }
 
 export interface TreeViewItem {
@@ -141,5 +185,5 @@ export interface ListViewItem {
   subItems?: string[];
   imageIndex?: number;
   lParam?: number;
-  state?: number;  // LVIS_SELECTED=1, LVIS_FOCUSED=2, etc.
+  state?: number;  // LVIS_*
 }

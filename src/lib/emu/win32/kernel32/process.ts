@@ -1,6 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { saveOpenFiles } from './file-mapping';
-import type { ChildProcessHandle } from './create-process';
+import type { ChildProcessHandle } from '../../start-program';
 import type { KernelRuntime } from '../../v86/kernel-runtime';
 import { ERROR_INVALID_HANDLE } from '../types';
 
@@ -302,48 +302,20 @@ export function registerProcess(emu: Emulator): void {
       default:                                   return 0;
     }
   });
-  kernel32.register('SetErrorMode', 1, () => 0);
-  kernel32.register('GetErrorMode', 0, () => 0);
-  const CREATE_SUSPENDED = 0x00000004;
-  const DEFAULT_STACK_SIZE = 0x100000;
-  kernel32.register('CreateThread', 6, () => {
-    const _lpThreadAttributes = emu.readArg(0);
-    const dwStackSize = emu.readArg(1);
-    const lpStartAddress = emu.readArg(2);
-    const lpParameter = emu.readArg(3);
-    const dwCreationFlags = emu.readArg(4);
-    const lpThreadId = emu.readArg(5);
-
-    // Kernel backend: a real schedulable thread sharing the process address space.
-    const kernel = emu._v86Runtime as KernelRuntime;
-    const t = kernel.createThread(kernel.current!, lpStartAddress, lpParameter, dwStackSize || DEFAULT_STACK_SIZE,
-      (dwCreationFlags & CREATE_SUSPENDED) !== 0);
-    if (lpThreadId) emu.memory.writeU32(lpThreadId, t.tid);
-    console.log(`[THREAD] CreateThread tid=${t.tid} start=0x${lpStartAddress.toString(16)} param=0x${lpParameter.toString(16)}`);
-    return emu.handles.alloc('thread', { ktid: t.tid });
+  kernel32.register('SetErrorMode', 1, () => {
+    const before = emu.errorMode;
+    emu.errorMode = emu.readArg(0);
+    return before;
   });
-
+  kernel32.register('GetErrorMode', 0, () => emu.errorMode);
   // Thread/priority stubs
   kernel32.register('GetCurrentThread', 0, () => CURRENT_THREAD);
-  kernel32.register('ExitThread', 1, () => {
-    (emu._v86Runtime as KernelRuntime).requestThreadExit(emu.readArg(0));
-    return undefined;
-  });
   kernel32.register('GetPriorityClass', 1, () => 0x20); // NORMAL_PRIORITY_CLASS
   kernel32.register('SetPriorityClass', 2, () => 1);
   kernel32.register('GetThreadPriority', 1, () => 0); // THREAD_PRIORITY_NORMAL
   kernel32.register('SetThreadPriority', 2, () => 1);
   kernel32.register('SetThreadPriorityBoost', 2, () => 1);
   kernel32.register('SetThreadAffinityMask', 2, () => 1); // previous affinity mask
-  /** Returns the previous suspend count */
-  const setThreadSuspended = (suspended: boolean): number => {
-    const kernel = emu._v86Runtime as KernelRuntime;
-    const tid = emu.handles.get<{ ktid?: number }>(emu.readArg(0))?.ktid;
-    const thread = tid === undefined ? undefined : kernel.procByTid(tid);
-    return thread && kernel.setSuspended(thread, suspended) ? 1 : 0;
-  };
-  kernel32.register('ResumeThread', 1, () => setThreadSuspended(false));
-  kernel32.register('SuspendThread', 1, () => setThreadSuspended(true));
   kernel32.register('GetProcessAffinityMask', 3, () => {
     const procMaskPtr = emu.readArg(1);
     const sysMaskPtr = emu.readArg(2);
@@ -445,13 +417,6 @@ export function registerProcess(emu: Emulator): void {
 
   // GetTickCount64: return millisecond count as low DWORD (64-bit not possible in 32-bit return)
   kernel32.register('GetTickCount64', 0, () => Date.now() & 0x7FFFFFFF);
-
-
-  // FreeLibraryAndExitThread: just return
-  kernel32.register('FreeLibraryAndExitThread', 2, () => 0);
-
-  // DisableThreadLibraryCalls: no-op, return TRUE
-  kernel32.register('DisableThreadLibraryCalls', 1, () => 1);
 
   kernel32.register('DuplicateHandle', 7, () => {
     const _hSourceProcessHandle = emu.readArg(0);

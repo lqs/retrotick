@@ -1,0 +1,88 @@
+import type { Emulator } from '../../emulator';
+import type { Box } from '../../rect-list';
+import { invalidate, takePaint, updateArea, validate } from '../../update-area';
+import { kindOf } from '../gdi32/clip';
+import { setClip } from '../gdi32/dc-state';
+import { bounds, boxShape, combine, EVERYWHERE, inFirstOnly, type Shape } from '../gdi32/region-shape';
+import type { RegionInfo } from '../gdi32/types';
+import { ERROR_REGION, WM_ERASEBKGND, WM_PAINT, WS_CHILD } from '../types';
+import type { WindowInfo } from './types';
+
+const RDW_INVALIDATE = 1, RDW_INTERNALPAINT = 2, RDW_ERASE = 4, RDW_VALIDATE = 8, RDW_ALLCHILDREN = 0x80, RDW_UPDATENOW = 0x100;
+
+/** Begin painting: the DC is limited to the area to paint, and its background erased by the window if need be */
+export function startPaint(
+  emu: Emulator, hwnd: number, begun: (hdc: number, box: Box, stillToErase: boolean) => number,
+): number | undefined {
+  const wnd = emu.handles.get<WindowInfo>(hwnd);
+  if (!wnd) return begun(emu.beginPaint(hwnd, false), [0, 0, 0, 0], false);
+  const mustErase = !!wnd.needsErase, area = updateArea(wnd);
+  if (!area.length) invalidate(wnd); // painting without having been asked to: allow all of it
+  const box = bounds(updateArea(wnd)), hdc = emu.beginPaint(hwnd, mustErase && !wnd.wndProc);
+  if (!mustErase || !wnd.wndProc) return begun(hdc, box, false);
+  return emu.tailCallWndProc(wnd.wndProc, hwnd, WM_ERASEBKGND, hdc, 0, erased => begun(hdc, box, !erased));
+}
+
+export function registerUpdateRegion(emu: Emulator): void {
+  const user32 = emu.registerDll('USER32.DLL'), { memory } = emu;
+  const theWindow = () => emu.handles.get<WindowInfo>(emu.readArg(0));
+  const region = (arg: number) => emu.handles.get<RegionInfo>(emu.readArg(arg));
+  const rectShape = (at: number): Shape | null => {
+    if (!at) return null;
+    const [left, top, right, bottom] = [0, 4, 8, 12].map(offset => memory.readI32(at + offset));
+    return left < right && top < bottom ? boxShape(left, top, right, bottom) : [];
+  };
+
+  const invalidateArea = (read: () => Shape | null) => () => {
+    const wnd = theWindow();
+    if (wnd && !wnd.painting) invalidate(wnd, read(), !!emu.readArg(2));
+    return wnd || !emu.readArg(0) ? 1 : 0;
+  };
+  const validateArea = (read: () => Shape | null) => () => {
+    const wnd = theWindow();
+    if (wnd) validate(wnd, read());
+    return wnd ? 1 : 0;
+  };
+  const fromRect = () => rectShape(emu.readArg(1)), fromRegion = () => region(1)?.shape ?? null;
+  user32.register('InvalidateRect', 3, invalidateArea(fromRect));
+  user32.register('InvalidateRgn', 3, invalidateArea(fromRegion));
+  user32.register('ValidateRect', 2, validateArea(fromRect));
+  user32.register('ValidateRgn', 2, validateArea(fromRegion));
+
+  user32.register('GetUpdateRect', 3, () => {
+    const wnd = theWindow(), area = wnd ? updateArea(wnd) : [], at = emu.readArg(1);
+    if (at) bounds(area).forEach((value, i) => memory.writeU32(at + i * 4, value));
+    return area.length ? 1 : 0;
+  });
+  user32.register('GetUpdateRgn', 3, () => {
+    const wnd = theWindow(), target = region(1);
+    if (!wnd || !target?.shape) return ERROR_REGION;
+    target.shape = updateArea(wnd);
+    return kindOf(target.shape);
+  });
+  user32.register('ExcludeUpdateRgn', 2, () => {
+    const dc = emu.getDC(emu.readArg(0)), wnd = emu.handles.get<WindowInfo>(emu.readArg(1));
+    if (!dc || !wnd) return ERROR_REGION;
+    setClip(dc, combine(dc.clip ?? EVERYWHERE, updateArea(wnd), inFirstOnly));
+    return kindOf(dc.clip ?? []);
+  });
+
+  user32.register('RedrawWindow', 4, () => { // (hwnd, rect, region, flags)
+    const wnd = theWindow(), flags = emu.readArg(3);
+    if (!wnd) return emu.readArg(0) ? 0 : 1;
+    const area = region(2)?.shape ?? fromRect();
+    const mark = (target: WindowInfo, part: Shape | null): void => {
+      if (flags & RDW_VALIDATE) validate(target, part);
+      else if (flags & (RDW_INVALIDATE | RDW_INTERNALPAINT) && !target.painting) invalidate(target, part, !!(flags & RDW_ERASE));
+      if (!(flags & RDW_ALLCHILDREN)) return;
+      for (const hwnd of target.childList ?? []) {
+        const child = emu.handles.get<WindowInfo>(hwnd);
+        if (child?.visible && child.style & WS_CHILD) mark(child, null);
+      }
+    };
+    mark(wnd, area);
+    if (!(flags & RDW_UPDATENOW) || !wnd.needsPaint || !wnd.visible || !wnd.wndProc || wnd.painting) return 1;
+    takePaint(wnd);
+    return emu.tailCallWndProc(wnd.wndProc, wnd.hwnd, WM_PAINT, 0, 0, () => 1);
+  });
+}

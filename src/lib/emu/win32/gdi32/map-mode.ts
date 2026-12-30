@@ -3,8 +3,8 @@ import type { DCInfo } from './types';
 import type { WindowInfo } from '../user32/types';
 import { getClientSize } from '../user32/_helpers';
 import {
-  ERROR_REGION, HORZSIZE_MM, MM_ANISOTROPIC, MM_HIENGLISH, MM_HIMETRIC, MM_ISOTROPIC, MM_LOENGLISH,
-  MM_LOMETRIC, MM_TEXT, MM_TWIPS, SIMPLEREGION, SIZEOF_POINT, VERTSIZE_MM,
+  HORZSIZE_MM, MM_ANISOTROPIC, MM_HIENGLISH, MM_HIMETRIC, MM_ISOTROPIC, MM_LOENGLISH,
+  MM_LOMETRIC, MM_TEXT, MM_TWIPS, SIZEOF_POINT, VERTSIZE_MM,
 } from '../types';
 
 type ExtKey = 'windowExt' | 'viewportExt';
@@ -62,7 +62,7 @@ export function deviceToLogical(dc: DCInfo, x: number, y: number): { x: number; 
 }
 
 /** Size in pixels of the surface a DC draws on */
-function surfaceSize(emu: Emulator, dc: DCInfo): { cw: number; ch: number } {
+export function surfaceSize(emu: Emulator, dc: DCInfo): { cw: number; ch: number } {
   const wnd = dc.hwnd ? emu.handles.get<WindowInfo>(dc.hwnd) : null;
   if (wnd) return getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, false, wnd.shaped);
   if (dc.canvas === emu.canvas) return { cw: emu.screenWidth, ch: emu.screenHeight };
@@ -141,16 +141,4 @@ export function registerMapMode(emu: Emulator): void {
   };
   gdi32.register('LPtoDP', 3, convertPoints(logicalToDevice));
   gdi32.register('DPtoLP', 3, convertPoints(deviceToLogical));
-
-  // Regions are not tracked, so this is the box of the whole surface
-  gdi32.register('GetClipBox', 2, () => {
-    const dc = emu.getDC(emu.readArg(0));
-    const rect = emu.readArg(1);
-    if (!dc || !rect) return ERROR_REGION;
-    const { cw, ch } = surfaceSize(emu, dc);
-    const a = deviceToLogical(dc, 0, 0), b = deviceToLogical(dc, cw, ch);
-    writePair(rect, a.x, a.y);
-    writePair(rect + 8, b.x, b.y);
-    return SIMPLEREGION;
-  });
 }

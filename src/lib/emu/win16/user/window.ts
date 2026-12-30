@@ -1,3 +1,4 @@
+import { WS_CHILD } from '../../win32/types';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { getClientSize, getNonClientMetrics } from '../../win32/user32/_helpers';
@@ -224,7 +225,6 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
         if (!parentWnd.childList) parentWnd.childList = [];
         const wnd = emu.handles.get<WindowInfo>(hwnd);
         if (wnd) {
-          const WS_CHILD = 0x40000000;
           if (dwStyle & WS_CHILD) {
             wnd.controlId = hMenu;
             if (!parentWnd.children) parentWnd.children = new Map();
@@ -305,11 +305,6 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
     if (wnd.visible) wnd.style |= WS_VISIBLE;
     else wnd.style &= ~WS_VISIBLE;
 
-    if (hWnd === emu.mainWindow && (wnd.style & WS_VISIBLE) && nCmdShow === 0) {
-      wnd.visible = true;
-      wnd.style |= WS_VISIBLE;
-    }
-
     // When transitioning from hidden to visible, mark window as needing paint
     if (!wasVisible && wnd.visible) {
       wnd.needsPaint = true;
@@ -339,7 +334,10 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
       emu.callWndProc16(wnd.wndProc, hWnd, WM_SIZE, 0, lParam);
     }
     // Notify control overlays so child controls (EDIT, BUTTON, etc.) get DOM elements
-    if (hWnd === emu.mainWindow) emu.notifyControlOverlays();
+    if (hWnd === emu.mainWindow) {
+      if (wasVisible !== wnd.visible) emu.onWindowChange?.(wnd);
+      emu.notifyControlOverlays();
+    }
     return wasVisible ? 1 : 0;
   }, 42);
 
@@ -395,7 +393,22 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
   }, 49);
 
   // Ordinal 50: FindWindow(lpClassName:4, lpWindowName:4) — 8 bytes
-  user.register('FindWindow', 8, () => 0, 50);
+  const otherWindows = new Map<string, number>(); // handles that stand for windows of other programs
+  user.register('FindWindow', 8, () => {
+    const [classPtr, titlePtr] = emu.readPascalArgs16([4, 4]);
+    const text = (ptr: number) => (ptr ? emu.memory.readCString(emu.resolveFarPtr(ptr)).toUpperCase() : null);
+    const className = classPtr >>> 16 ? text(classPtr) : classPtr ? (emu.atomToClassName.get(classPtr) ?? '').toUpperCase() : null;
+    const title = text(titlePtr);
+    const matches = (wnd: WindowInfo) => (className === null || wnd.classInfo?.className.toUpperCase() === className)
+      && (title === null || (wnd.title ?? '').toUpperCase() === title);
+    const own = emu.handles.findByType<WindowInfo>('window').find(([, wnd]) => !(wnd.style & WS_CHILD) && matches(wnd));
+    if (own) return own[0];
+    const other = emu.processRegistry?.findWindow(emu, matches);
+    if (!other) return 0;
+    const key = `${other.emu.pid}:${other.hwnd}`;
+    if (!otherWindows.has(key)) otherWindows.set(key, emu.handles.alloc('window of another program', null));
+    return otherWindows.get(key)!;
+  }, 50);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 53: DestroyWindow(hWnd) — 2 bytes
@@ -542,13 +555,7 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
     const [hWnd, lpClassName, nMaxCount] = emu.readPascalArgs16([2, 4, 2]);
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     const name = wnd?.classInfo?.className || '';
-    if (lpClassName && nMaxCount > 0) {
-      const maxCopy = Math.min(name.length, nMaxCount - 1);
-      for (let i = 0; i < maxCopy; i++) emu.memory.writeU8(lpClassName + i, name.charCodeAt(i));
-      emu.memory.writeU8(lpClassName + maxCopy, 0);
-      return maxCopy;
-    }
-    return 0;
+    return emu.memory.writeAnsi(lpClassName, name, nMaxCount);
   }, 58);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -867,7 +874,6 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
         if (!parentWnd.childList) parentWnd.childList = [];
         const wnd = emu.handles.get<WindowInfo>(hwnd);
         if (wnd) {
-          const WS_CHILD = 0x40000000;
           if (dwStyle & WS_CHILD) {
             wnd.controlId = hMenu;
             if (!parentWnd.children) parentWnd.children = new Map();

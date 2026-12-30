@@ -1,4 +1,5 @@
 import type { Emulator } from '../emulator';
+import { registerShellNamespace, specialFolderPath } from './shell-namespace';
 
 function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
   const _hwnd = emu.readArg(0);
@@ -22,7 +23,7 @@ function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
     extraInfo = title.substring(hashIdx + 1);
   }
 
-  const complete = emu.suspendCall();
+  const complete = emu.suspendCall(true);
   emu.onShowCommonDialog?.({
     type: 'about',
     caption,
@@ -35,14 +36,6 @@ function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
   return undefined;
 }
 
-const CSIDL_FOLDER_MASK = 0xFF;
-/** By CSIDL; the user's own files are on D: */
-const SPECIAL_FOLDERS: Record<number, string> = {
-  0x00: 'D:\\', 0x05: 'D:\\', 0x10: 'D:\\', 0x1A: 'D:\\', 0x1C: 'D:\\', 0x23: 'D:\\', // desktop, documents, application data
-  0x14: 'C:\\WINDOWS\\FONTS', 0x24: 'C:\\WINDOWS', 0x25: 'C:\\WINDOWS\\SYSTEM32',
-  0x26: 'C:\\PROGRAM FILES', 0x2B: 'C:\\PROGRAM FILES\\COMMON FILES',
-};
-
 export function registerShell32(emu: Emulator): void {
   const shell32 = emu.registerDll('SHELL32.DLL');
 
@@ -52,16 +45,16 @@ export function registerShell32(emu: Emulator): void {
   shell32.register('DragQueryFileW', 4, () => 0);
   shell32.register('DragFinish', 1, () => 0);
   shell32.register('ShellExecuteW', 6, () => 33); // SE_ERR_NOASSOC > 32 = success
-  shell32.register('SHGetFileInfoW', 5, () => 0);
-  shell32.register('SHGetFileInfoA', 5, () => 0);
   const specialFolder = (wide: boolean) => () => { // (hwnd, path, csidl, create)
-    const path = SPECIAL_FOLDERS[emu.readArg(2) & CSIDL_FOLDER_MASK];
+    const path = specialFolderPath(emu.readArg(2));
     if (!path) return 0;
     if (wide) emu.memory.writeUTF16String(emu.readArg(1), path); else emu.memory.writeCString(emu.readArg(1), path);
     return 1;
   };
   shell32.register('SHGetSpecialFolderPathA', 4, specialFolder(false));
   shell32.register('SHGetSpecialFolderPathW', 4, specialFolder(true));
+  registerShellNamespace(emu);
+  shell32.register('SHChangeNotify', 4, () => 0); // nothing here caches what the shell shows
   shell32.register('ShellExecuteA', 6, () => 33); // > 32 = success
   shell32.register('Shell_NotifyIconW', 2, () => 1);
   shell32.register('ord_61', 2, () => 0); // RunFileDlg - no-op
@@ -86,11 +79,10 @@ export function registerShell32(emu: Emulator): void {
 
   shell32.register('ExtractIconW', 3, () => 0); // return NULL (no icon)
   shell32.register('Shell_NotifyIconA', 2, () => 1); // success
-  shell32.register('SHGetMalloc', 1, () => 0x80004001); // E_NOTIMPL
+  shell32.register('SHGetMalloc', 1, () => emu.taskAllocator(emu.readArg(0)));
   shell32.register('DragQueryPoint', 2, () => 0);
   shell32.register('DragQueryFileA', 4, () => 0);
   shell32.register('SHBrowseForFolderA', 1, () => 0); // cancelled
-  shell32.register('SHGetPathFromIDListA', 2, () => 0); // fail
   shell32.register('ShellExecuteExW', 1, () => 1); // success
 
   // DoEnvironmentSubstW(pszSrc, cchSrc) → DWORD
@@ -159,10 +151,7 @@ export function registerShell32(emu: Emulator): void {
       const base = emu.memory.readCString(pszPath);
       const more = emu.memory.readCString(pszMore);
       const combined = base.endsWith('\\') ? base + more : base + '\\' + more;
-      for (let i = 0; i < combined.length; i++) {
-        emu.memory.writeU8(pszPath + i, combined.charCodeAt(i) & 0xFF);
-      }
-      emu.memory.writeU8(pszPath + combined.length, 0);
+      emu.memory.writeCString(pszPath, combined);
     }
     return 1;
   });

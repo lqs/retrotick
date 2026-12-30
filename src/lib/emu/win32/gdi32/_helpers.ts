@@ -93,6 +93,9 @@ const CHARSET_CODE_PAGES: Record<number, number> = {
 /** Code page of the text that a font is for */
 export const codePageOfCharset = (charset = 0): number => CHARSET_CODE_PAGES[charset] ?? getAnsiCodePage();
 
+/** The character set that a code page belongs to; 0 (ANSI) for the Western one */
+export const charsetOfCodePage = (codePage: number): number => Number(Object.keys(CHARSET_CODE_PAGES).find(charset => CHARSET_CODE_PAGES[Number(charset)] === codePage) ?? 0);
+
 /** Read text for output with the ANSI functions: its bytes are in the code page of the selected font's character set */
 export function readTextA(emu: Emulator, hdc: number, address: number, count: number): string {
   const font = emu.handles.get<{ charset?: number }>(emu.getDC(hdc)?.selectedFont ?? 0);

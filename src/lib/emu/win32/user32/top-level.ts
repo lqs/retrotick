@@ -26,10 +26,10 @@ export function promoteShownWindow(emu: Emulator, hwnd: number, wnd: WindowInfo)
     return;
   }
   if (wnd.style & WS_POPUP) return;
-  // Replace a popup main window only if it is hidden or has no area: a visible
+  // Replace a main window only if it is hidden or has no area: a visible
   // splash screen keeps its place until it goes away.
   const main = emu.handles.get<WindowInfo>(emu.mainWindow);
-  if (main && (main.style & WS_POPUP) && (!main.visible || main.width === 0 || main.height === 0)) {
+  if (!main || !main.visible || main.width === 0 || main.height === 0) {
     emu.promoteToMainWindow(hwnd, wnd);
   }
 }
@@ -43,8 +43,12 @@ export function isSecondaryWindow(emu: Emulator, hwnd: number, wnd: WindowInfo):
   return hwnd !== emu.mainWindow && emu.mainWindow !== 0
     && wnd.visible && !wnd.minimized && wnd.width > 0 && wnd.height > 0
     && !(wnd.style & WS_CHILD) && !!wnd.wndProc
-    && emu.dialogState?.hwnd !== hwnd
-    && !emu._dialogStack.some(d => d.dialogState.hwnd === hwnd);
+    && !isModalDialog(emu, hwnd);
+}
+
+/** Whether DialogBox runs this window; the UI shows it without a drawing surface */
+export function isModalDialog(emu: Emulator, hwnd: number): boolean {
+  return emu.dialogState?.hwnd === hwnd || emu._dialogStack.some(d => d.dialogState.hwnd === hwnd);
 }
 
 /** The secondary top-level windows in creation order (the last one is on top). */

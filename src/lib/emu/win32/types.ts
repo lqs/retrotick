@@ -3,6 +3,7 @@ export const WM_NULL = 0x0000;
 export const WM_CREATE = 0x0001;
 export const WM_DESTROY = 0x0002;
 export const WM_MOVE = 0x0003;
+export const WM_CHILDACTIVATE = 0x0022;
 /** Handle of the only monitor */
 export const PRIMARY_MONITOR = 0xD0000001;
 
@@ -23,6 +24,7 @@ export const WM_ACTIVATEAPP = 0x001C;
 export const WM_SETCURSOR = 0x0020;
 export const WM_GETMINMAXINFO = 0x0024;
 export const WM_DRAWITEM = 0x002B;
+export const WM_MEASUREITEM = 0x002C;
 export const WM_WINDOWPOSCHANGING = 0x0046;
 export const WM_WINDOWPOSCHANGED = 0x0047;
 export const WM_NOTIFY = 0x004E;
@@ -52,6 +54,20 @@ export const WM_HSCROLL = 0x0114;
 export const WM_VSCROLL = 0x0115;
 export const WM_INITMENU = 0x0116;
 export const WM_INITMENUPOPUP = 0x0117;
+export const WM_ENTERMENULOOP = 0x0211;
+export const WM_MDICREATE = 0x0220;
+export const WM_MDIDESTROY = 0x0221;
+export const WM_MDIACTIVATE = 0x0222;
+export const WM_MDIRESTORE = 0x0223;
+export const WM_MDINEXT = 0x0224;
+export const WM_MDIMAXIMIZE = 0x0225;
+export const WM_MDITILE = 0x0226;
+export const WM_MDICASCADE = 0x0227;
+export const WM_MDIICONARRANGE = 0x0228;
+export const WM_MDIGETACTIVE = 0x0229;
+export const WM_MDISETMENU = 0x0230;
+export const WM_MDIREFRESHMENU = 0x0234;
+export const WM_EXITMENULOOP = 0x0212;
 export const WM_MENUSELECT = 0x011F;
 export const WM_ENTERIDLE = 0x0121;
 export const WM_CTLCOLOREDIT = 0x0133;
@@ -65,6 +81,7 @@ export const WM_LBUTTONDOWN = 0x0201;
 export const WM_LBUTTONUP = 0x0202;
 export const WM_LBUTTONDBLCLK = 0x0203;
 export const WM_RBUTTONDOWN = 0x0204;
+export const WM_MOUSEWHEEL = 0x020A;
 export const WM_RBUTTONUP = 0x0205;
 export const WM_RBUTTONDBLCLK = 0x0206;
 export const WM_MBUTTONDOWN = 0x0207;
@@ -108,6 +125,9 @@ export const WS_MAXIMIZEBOX = 0x00010000;
 export const WS_OVERLAPPEDWINDOW = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 
 // Extended window styles
+// Styles of the animation control
+export const ACS_CENTER = 1, ACS_TRANSPARENT = 2, ACS_AUTOPLAY = 4;
+
 export const WS_EX_CLIENTEDGE = 0x00000200;
 export const WS_EX_STATICEDGE = 0x00020000;
 
@@ -223,22 +243,66 @@ export const DC_PEN = 19;
 // System metrics
 export const SM_CXSCREEN = 0;
 export const SM_CYSCREEN = 1;
-export const SM_CXFRAME = 32;
-export const SM_CYFRAME = 33;
-export const SM_CXEDGE = 45;
-export const SM_CYEDGE = 46;
-export const SM_CYMENU = 15;
+export const SM_CXVSCROLL = 2;
+export const SM_CYHSCROLL = 3;
 export const SM_CYCAPTION = 4;
 export const SM_CXBORDER = 5;
 export const SM_CYBORDER = 6;
 export const SM_CXFIXEDFRAME = 7;
 export const SM_CYFIXEDFRAME = 8;
+export const SM_CYVTHUMB = 9;
+export const SM_CXHTHUMB = 10;
+export const SM_CXICON = 11;
+export const SM_CYICON = 12;
+export const SM_CXCURSOR = 13;
+export const SM_CYCURSOR = 14;
+export const SM_CYMENU = 15;
+export const SM_CXFULLSCREEN = 16;
+export const SM_CYFULLSCREEN = 17;
+export const SM_MOUSEPRESENT = 19;
+export const SM_CYVSCROLL = 20;
+export const SM_CXHSCROLL = 21;
+export const SM_CXMIN = 28;
+export const SM_CYMIN = 29;
 export const SM_CXSIZE = 30;
 export const SM_CYSIZE = 31;
+export const SM_CXFRAME = 32;
+export const SM_CYFRAME = 33;
+export const SM_CXMINTRACK = 34;
+export const SM_CYMINTRACK = 35;
+export const SM_CXDOUBLECLK = 36;
+export const SM_CYDOUBLECLK = 37;
+export const SM_CXICONSPACING = 38;
+export const SM_CYICONSPACING = 39;
+export const SM_DBCSENABLED = 42;
+export const SM_CMOUSEBUTTONS = 43;
+export const SM_CXEDGE = 45;
+export const SM_CYEDGE = 46;
+export const SM_CXMINSPACING = 47;
+export const SM_CYMINSPACING = 48;
+export const SM_CXSMICON = 49;
+export const SM_CYSMICON = 50;
+export const SM_CYSMCAPTION = 51;
+export const SM_CXSMSIZE = 52;
+export const SM_CYSMSIZE = 53;
+export const SM_CXMENUSIZE = 54;
+export const SM_CYMENUSIZE = 55;
+export const SM_CXMINIMIZED = 57;
+export const SM_CYMINIMIZED = 58;
+export const SM_CXMAXTRACK = 59;
+export const SM_CYMAXTRACK = 60;
+export const SM_CXMAXIMIZED = 61;
+export const SM_CYMAXIMIZED = 62;
+export const SM_CXDRAG = 68;
+export const SM_CYDRAG = 69;
+export const SM_CXMENUCHECK = 71;
+export const SM_CYMENUCHECK = 72;
+export const SM_MOUSEWHEELPRESENT = 75;
 export const SM_XVIRTUALSCREEN = 76;
 export const SM_YVIRTUALSCREEN = 77;
 export const SM_CXVIRTUALSCREEN = 78;
 export const SM_CYVIRTUALSCREEN = 79;
+export const SM_CMONITORS = 80;
 
 // Background modes
 export const TRANSPARENT = 1;
@@ -336,8 +400,15 @@ export const VERTSIZE_MM = 240;
 
 // Region complexity, returned by the clipping functions
 export const ERROR_REGION = 0;
+export const NULLREGION = 1;
 export const SIMPLEREGION = 2;
 export const COMPLEXREGION = 3;
+export const ALTERNATE = 1;
+export const WINDING = 2;
+export const RGN_AND = 1;
+export const RGN_OR = 2;
+export const RGN_XOR = 3;
+export const RGN_DIFF = 4;
 export const RGN_COPY = 5;
 
 // CBT hook codes (WH_CBT)
@@ -370,6 +441,14 @@ export const ERROR_NEGATIVE_SEEK = 131;
 export const ERROR_ALREADY_EXISTS = 183;
 export const ERROR_MORE_DATA = 234;
 export const ERROR_NO_MORE_ITEMS = 259;
+
+// Registry value types
+export const REG_NONE = 0;
+export const REG_SZ = 1;
+export const REG_EXPAND_SZ = 2;
+export const REG_BINARY = 3;
+export const REG_DWORD = 4;
+export const REG_MULTI_SZ = 7;
 export const ERROR_DIRECTORY = 267;
 export const ERROR_ACCESS_DENIED = 5;
 export const ERROR_INVALID_ADDRESS = 487;
@@ -403,6 +482,8 @@ export const MF_MENUBARBREAK = 0x00000020;
 export const MF_MENUBREAK = 0x00000040;
 export const MF_OWNERDRAW = 0x00000100;
 export const MF_SEPARATOR = 0x00000800;
+export const MF_HILITE = 0x00000080;
+export const MF_DEFAULT = 0x00001000;
 
 // MENUITEMINFO mask flags
 export const MIIM_STATE = 0x00000001;
@@ -443,7 +524,12 @@ export const PM_NOREMOVE = 0x0000;
 export const PM_REMOVE = 0x0001;
 
 // SC_* for WM_SYSCOMMAND
+export const SC_SIZE = 0xF000;
+export const SC_MOVE = 0xF010;
+export const SC_NEXTWINDOW = 0xF040;
+export const SC_PREVWINDOW = 0xF050;
 export const SC_CLOSE = 0xF060;
+export const SC_TASKLIST = 0xF130;
 export const SC_MINIMIZE = 0xF020;
 export const SC_MAXIMIZE = 0xF030;
 export const SC_RESTORE = 0xF120;
@@ -459,3 +545,27 @@ export const BI_BITFIELDS = 3;
 
 // Colour table usage of a DIB
 export const DIB_PAL_COLORS = 1;
+
+// Virtual keys
+export const VK_TAB = 0x09;
+export const VK_SHIFT = 0x10;
+export const VK_CONTROL = 0x11;
+export const VK_F4 = 0x73;
+export const VK_F6 = 0x75;
+
+// CreateFile
+export const GENERIC_READ = 0x80000000;
+export const GENERIC_WRITE = 0x40000000;
+export const CREATE_NEW = 1;
+export const CREATE_ALWAYS = 2;
+export const OPEN_EXISTING = 3;
+export const OPEN_ALWAYS = 4;
+export const TRUNCATE_EXISTING = 5;
+export const FILE_ATTRIBUTE_ARCHIVE = 0x20;
+
+// SetErrorMode
+export const SEM_NOOPENFILEERRORBOX = 0x8000;
+
+// Waiting
+export const INFINITE = 0xFFFFFFFF;
+export const WAIT_TIMEOUT = 0x102;

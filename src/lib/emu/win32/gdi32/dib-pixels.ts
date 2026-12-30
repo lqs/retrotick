@@ -69,3 +69,20 @@ export function encodeDibRow(px: Uint8ClampedArray, offset: number, count: numbe
     if (bpp === 32) raw[to + 3] = 255;
   }
 }
+
+const SIZEOF_BITMAPCOREHEADER = 12;
+
+/** A DIB as a file has it, header, colors and pixels in one: the pixels follow the colors, or are elsewhere */
+export function packedDib(emu: Emulator, header: number, bits = 0): Uint8Array {
+  const { memory } = emu, size = memory.readU32(header), core = size === SIZEOF_BITMAPCOREHEADER;
+  const width = core ? memory.readU16(header + 4) : Math.abs(memory.readI32(header + 4));
+  const height = core ? memory.readU16(header + 6) : Math.abs(memory.readI32(header + 8));
+  const depth = memory.readU16(header + (core ? 10 : 14)), used = core ? 0 : memory.readU32(header + 32);
+  const masks = !core && size === 40 && memory.readU32(header + 16) === BI_BITFIELDS ? 12 : 0;
+  const colors = used || (depth <= 8 ? 1 << depth : 0), start = size + masks + colors * (core ? 3 : 4);
+  const pixels = (!core && memory.readU32(header + 20)) || strideOf(width, depth) * height;
+  const dib = new Uint8Array(start + pixels);
+  dib.set(memory.slice(header, start));
+  dib.set(memory.slice(bits || header + start, pixels), start);
+  return dib;
+}

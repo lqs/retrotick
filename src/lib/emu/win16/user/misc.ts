@@ -2,6 +2,7 @@ import { getFrameDC } from '../../frame-dc';
 import { cursorPosition, setCursor, showCursor } from '../../win32/user32/cursor';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
+import { isLeadByte } from '../../memory';
 import type { Win16UserHelpers } from './index';
 import { findMenuItemById } from './index';
 import { SYSTEM_CLASS_PROC_16 } from '../../ne-selectors';
@@ -155,7 +156,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
 
     // Forward to child's wndProc if it has one
     if (child.wndProc) {
-      return emu.callWndProc16(child.wndProc, childHwnd, wMsg, wParam, lParam);
+      return emu.tailCallWndProc16(child.wndProc, childHwnd, wMsg, wParam, lParam);
     }
 
     const cn = child.classInfo?.className?.toUpperCase();
@@ -190,13 +191,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     if (wMsg === 0x000D) {
       const text = child.title || '';
       const addr = emu.resolveFarPtr(lParam);
-      if (addr && wParam > 0) {
-        const maxCopy = Math.min(text.length, wParam - 1);
-        for (let i = 0; i < maxCopy; i++) emu.memory.writeU8(addr + i, text.charCodeAt(i) & 0xFF);
-        emu.memory.writeU8(addr + maxCopy, 0);
-        return maxCopy;
-      }
-      return 0;
+      return emu.memory.writeAnsi(addr, text, wParam);
     }
     // WM_GETTEXTLENGTH
     if (wMsg === 0x000E) return child.title?.length || 0;
@@ -703,19 +698,21 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 431: AnsiUpper(lpStr) — 4 bytes
   // ───────────────────────────────────────────────────────────────────────────
+  /** Moves the 26 letters from `first` by `offset`; the second byte of a character may look like one */
+  const changeCase = (at: number, length: number, first: number, offset: number): void => {
+    for (let i = 0; i < length; i++) {
+      const byte = emu.memory.readU8(at + i);
+      if (isLeadByte(byte)) i++;
+      else if (byte >= first && byte < first + 26) emu.memory.writeU8(at + i, byte + offset);
+    }
+  };
   user.register('AnsiUpper', 4, () => {
     const lpStr = emu.readArg16DWord(0);
     if ((lpStr & 0xFFFF0000) === 0) {
       const ch = lpStr & 0xFF;
       return (ch >= 0x61 && ch <= 0x7A) ? ch - 0x20 : ch;
     }
-    let i = 0;
-    while (true) {
-      const ch = emu.memory.readU8(lpStr + i);
-      if (ch === 0) break;
-      if (ch >= 0x61 && ch <= 0x7A) emu.memory.writeU8(lpStr + i, ch - 0x20);
-      i++;
-    }
+    changeCase(lpStr, emu.memory.cStringLength(lpStr), 0x61, -0x20);
     return lpStr;
   }, 431);
 
@@ -748,8 +745,9 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     const linear = emu.resolveFarPtr(raw);
     // Advance past current char; if NUL, stay at NUL
     if (emu.memory.readU8(linear) === 0) return raw;
+    const size = isLeadByte(emu.memory.readU8(linear)) && emu.memory.readU8(linear + 1) ? 2 : 1;
     // Increment offset portion of seg:off
-    return ((raw & 0xFFFF0000) | ((raw + 1) & 0xFFFF)) >>> 0;
+    return ((raw & 0xFFFF0000) | ((raw + size) & 0xFFFF)) >>> 0;
   }, 472);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -758,8 +756,11 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   user.register('AnsiPrev', 8, () => {
     const [lpStart, lpCurrent] = emu.readPascalArgs16([4, 4]);
     if (!lpStart || !lpCurrent || lpCurrent <= lpStart) return lpStart;
-    // Decrement offset portion of seg:off
-    return ((lpCurrent & 0xFFFF0000) | ((lpCurrent - 1) & 0xFFFF)) >>> 0;
+    // Characters can only be told apart from the start
+    const start = emu.resolveFarPtr(lpStart), end = start + lpCurrent - lpStart;
+    let previous = start;
+    for (let at = start; at < end; at += isLeadByte(emu.memory.readU8(at)) ? 2 : 1) previous = at;
+    return (lpStart + previous - start) >>> 0;
   }, 473);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -836,13 +837,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     const [hWnd, lpString, nMaxCount] = emu.readPascalArgs16([2, 4, 2]);
     const win = emu.handles.get<WindowInfo>(hWnd);
     const title = win?.title || '';
-    if (lpString && nMaxCount > 0) {
-      for (let i = 0; i < Math.min(title.length, nMaxCount - 1); i++) {
-        emu.memory.writeU8(lpString + i, title.charCodeAt(i) & 0xFF);
-      }
-      emu.memory.writeU8(lpString + Math.min(title.length, nMaxCount - 1), 0);
-    }
-    return title.length;
+    return emu.memory.writeAnsi(lpString, title, nMaxCount);
   }, 36);
 
   // Ordinal 60: GetActiveWindow() — 0 bytes
@@ -871,9 +866,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     const resolved = emu.resolveFarPtr(lpPrevWndFunc);
     // console.log(`[WIN16] CallWindowProc(0x${lpPrevWndFunc.toString(16)}→0x${resolved.toString(16)}, hwnd=0x${hWnd.toString(16)}, msg=0x${msg.toString(16)}, wP=0x${wParam.toString(16)}, lP=0x${lParam.toString(16)})`);
     if (resolved) {
-      const result = emu.callWndProc16(resolved, hWnd, msg, wParam, lParam);
-      // console.log(`[WIN16] CallWindowProc result=0x${(result??0).toString(16)}`);
-      return result;
+      return emu.tailCallWndProc16(resolved, hWnd, msg, wParam, lParam);
     }
     return 0;
   }, 122);
@@ -1010,13 +1003,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
       const ch = lpStr & 0xFF;
       return (ch >= 0x41 && ch <= 0x5A) ? ch + 0x20 : ch;
     }
-    let i = 0;
-    while (true) {
-      const ch = emu.memory.readU8(lpStr + i);
-      if (ch === 0) break;
-      if (ch >= 0x41 && ch <= 0x5A) emu.memory.writeU8(lpStr + i, ch + 0x20);
-      i++;
-    }
+    changeCase(lpStr, emu.memory.cStringLength(lpStr), 0x41, 0x20);
     return lpStr;
   }, 432);
 
@@ -1036,10 +1023,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   user.register('AnsiUpperBuff', 6, () => {
     const [lpStr, uLength] = emu.readPascalArgs16([4, 2]);
     if (lpStr) {
-      for (let i = 0; i < uLength; i++) {
-        const ch = emu.memory.readU8(lpStr + i);
-        if (ch >= 0x61 && ch <= 0x7A) emu.memory.writeU8(lpStr + i, ch - 0x20);
-      }
+      changeCase(lpStr, uLength, 0x61, -0x20);
     }
     return uLength;
   }, 437);
@@ -1048,10 +1032,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   user.register('AnsiLowerBuff', 6, () => {
     const [lpStr, uLength] = emu.readPascalArgs16([4, 2]);
     if (lpStr) {
-      for (let i = 0; i < uLength; i++) {
-        const ch = emu.memory.readU8(lpStr + i);
-        if (ch >= 0x41 && ch <= 0x5A) emu.memory.writeU8(lpStr + i, ch + 0x20);
-      }
+      changeCase(lpStr, uLength, 0x41, 0x20);
     }
     return uLength;
   }, 438);
@@ -1277,8 +1258,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
 
       // Add file/directory entries unless DDL_EXCLUSIVE with only DDL_DRIVES
       if (!exclusive || !(uFileType & DDL_DRIVES)) {
-        const entries = emu.fs.getVirtualDirListing(
-          emu.resolvePath(pathSpec), emu.additionalFiles);
+        const entries = emu.shortListing(emu.resolvePath(pathSpec));
         for (const entry of entries) {
           if (entry.isDir && (uFileType & DDL_DIRECTORY)) {
             lbWnd.lbItems.push(`[${entry.name.toLowerCase()}]`);
@@ -1302,7 +1282,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
       const staticHwnd = dlgWnd.children?.get(nIDStaticPath);
       const staticWnd = staticHwnd ? emu.handles.get<WindowInfo>(staticHwnd) : null;
       if (staticWnd) {
-        staticWnd.title = emu.currentDirs.get(emu.currentDrive) || 'C:\\';
+        staticWnd.title = emu.shortPath(emu.currentDirs.get(emu.currentDrive) || 'C:\\');
       }
     }
 
@@ -1310,10 +1290,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     if (pathSpecAddr) {
       const lastSlash = pathSpec.lastIndexOf('\\');
       const pattern = lastSlash >= 0 ? pathSpec.substring(lastSlash + 1) : pathSpec;
-      for (let i = 0; i < pattern.length; i++) {
-        emu.memory.writeU8(pathSpecAddr + i, pattern.charCodeAt(i));
-      }
-      emu.memory.writeU8(pathSpecAddr + pattern.length, 0);
+      emu.memory.writeCString(pathSpecAddr, pattern);
     }
 
     return 1;
@@ -1450,8 +1427,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
       const exclusive = !!(uFileType & DDL_EXCLUSIVE);
 
       if (!exclusive || !(uFileType & DDL_DRIVES)) {
-        const entries = emu.fs.getVirtualDirListing(
-          emu.resolvePath(pathSpec), emu.additionalFiles);
+        const entries = emu.shortListing(emu.resolvePath(pathSpec));
         for (const entry of entries) {
           if (entry.isDir && (uFileType & DDL_DIRECTORY)) {
             cbWnd.lbItems.push(`[${entry.name.toLowerCase()}]`);
@@ -1473,7 +1449,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
       const staticHwnd = dlgWnd.children?.get(nIDStaticPath);
       const staticWnd = staticHwnd ? emu.handles.get<WindowInfo>(staticHwnd) : null;
       if (staticWnd) {
-        staticWnd.title = emu.currentDirs.get(emu.currentDrive) || 'C:\\';
+        staticWnd.title = emu.shortPath(emu.currentDirs.get(emu.currentDrive) || 'C:\\');
       }
     }
 

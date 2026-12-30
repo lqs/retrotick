@@ -96,7 +96,7 @@ export function cursorCss({ width, height, hotspotX, hotspotY, pixels, inverted 
   return `url(${canvas.toDataURL()}) ${hotspotX} ${hotspotY}, auto`;
 }
 
-function drawIcon(emu: Emulator, hdc: number, x: number, y: number, handle: number, width: number, height: number): number {
+export function drawIcon(emu: Emulator, hdc: number, x: number, y: number, handle: number, width: number, height: number): number {
   const dc = emu.getDC(hdc), type = emu.handles.getType(handle);
   if (!dc || (type !== 'icon' && type !== 'cursor')) return 0;
   const image = emu.handles.get<IconInfo>(handle)?.image;

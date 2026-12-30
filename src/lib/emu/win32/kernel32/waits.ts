@@ -1,3 +1,4 @@
+import { INFINITE, WAIT_TIMEOUT } from '../types';
 import type { Emulator } from '../../emulator';
 import { emuCompleteThunk } from '../../emu-exec';
 import type { KernelRuntime } from '../../v86/kernel-runtime';
@@ -5,8 +6,6 @@ import { ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE } from
 
 const STD_INPUT_HANDLE = 0xFFFFFFF6;
 const WAIT_OBJECT_0 = 0;
-const WAIT_TIMEOUT = 0x102;
-const INFINITE = 0xFFFFFFFF;
 const NAMED_TYPES = ['event', 'mutex', 'semaphore'];
 
 /** State of the objects that threads can wait for, whatever their type */

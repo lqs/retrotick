@@ -8,8 +8,8 @@ export function registerUxtheme(emu: Emulator): void {
   // Theme drawing — all return E_HANDLE (no valid theme)
   const E_HANDLE = 0x80070006 | 0;
   ux.register('DrawThemeBackground', 6, () => E_HANDLE);
-  ux.register('DrawThemeBackgroundEx', 7, () => E_HANDLE);
-  ux.register('DrawThemeText', 8, () => E_HANDLE);
+  ux.register('DrawThemeBackgroundEx', 6, () => E_HANDLE);
+  ux.register('DrawThemeText', 9, () => E_HANDLE);
   ux.register('DrawThemeTextEx', 9, () => E_HANDLE);
   ux.register('DrawThemeEdge', 8, () => E_HANDLE);
   ux.register('DrawThemeIcon', 7, () => E_HANDLE);
@@ -17,7 +17,7 @@ export function registerUxtheme(emu: Emulator): void {
   ux.register('DrawThemeParentBackgroundEx', 4, () => 0);
   // Theme metrics / properties
   ux.register('GetThemePartSize', 7, () => E_HANDLE);
-  ux.register('GetThemeTextExtent', 8, () => E_HANDLE);
+  ux.register('GetThemeTextExtent', 9, () => E_HANDLE);
   ux.register('GetThemeBackgroundContentRect', 6, () => E_HANDLE);
   ux.register('GetThemeBackgroundExtent', 6, () => E_HANDLE);
   ux.register('GetThemeBackgroundRegion', 6, () => E_HANDLE);
@@ -56,7 +56,7 @@ export function registerUxtheme(emu: Emulator): void {
   ux.register('EnableThemeDialogTexture', 2, () => 0);
   ux.register('IsThemeDialogTextureEnabled', 1, () => 0);
   ux.register('EnableTheming', 1, () => 0);
-  ux.register('HitTestThemeBackground', 9, () => E_HANDLE);
+  ux.register('HitTestThemeBackground', 10, () => E_HANDLE);
   ux.register('BufferedPaintInit', 0, () => 0);
   ux.register('BufferedPaintUnInit', 0, () => 0);
 }

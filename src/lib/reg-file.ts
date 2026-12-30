@@ -1,13 +1,14 @@
+import { REG_BINARY, REG_DWORD, REG_SZ } from './emu/win32/types';
 import type { RegistryStore } from './registry-store';
 
+const HKEY_CLASSES_ROOT = 0x80000000;
 const ROOTS = new Map([
-  ['HKEY_CLASSES_ROOT', 0x80000000],
+  ['HKEY_CLASSES_ROOT', HKEY_CLASSES_ROOT],
   ['HKEY_CURRENT_USER', 0x80000001],
   ['HKEY_LOCAL_MACHINE', 0x80000002],
   ['HKEY_USERS', 0x80000003],
   ['HKEY_CURRENT_CONFIG', 0x80000005],
 ]);
-const REG_SZ = 1, REG_BINARY = 3, REG_DWORD = 4;
 
 export function isRegFile(name?: string): boolean {
   return !!name && name.toLowerCase().endsWith('.reg');
@@ -51,10 +52,23 @@ function deleteTree(registry: RegistryStore, root: number, path: string): void {
   if (cut >= 0) registry.closeKey(parent);
 }
 
+/** The files of Windows 3.1: default values below HKEY_CLASSES_ROOT, one a line; everything else is remarks */
+function importClassNames(registry: RegistryStore, lines: string[]): boolean {
+  for (const line of lines) {
+    const entry = /^HKEY_CLASSES_ROOT\\(.*?)(?:\s*=\s?(.*))?$/i.exec(line);
+    const key = entry && registry.createKey(HKEY_CLASSES_ROOT, entry[1]);
+    if (!key) continue;
+    if (entry[2] !== undefined) registry.setValue(key.handle, '', REG_SZ, stringData(entry[2]));
+    registry.closeKey(key.handle);
+  }
+  return true;
+}
+
 /** Merge a .reg file into the registry; false when it is not a registry file */
 export function importRegFile(registry: RegistryStore, file: ArrayBuffer): boolean {
   const text = decode(file).replace(/^\uFEFF/, '').replace(/\\\r?\n\s*/g, '');
   const lines = text.split(/\r?\n/).map(line => line.trim());
+  if (lines[0] === 'REGEDIT') return importClassNames(registry, lines);
   if (!/^(REGEDIT4|Windows Registry Editor Version 5\.00)$/.test(lines[0])) return false;
 
   let key: number | null = null;

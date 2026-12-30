@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
-import { getClientSize } from './_helpers';
-import { WS_CAPTION, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME } from '../types';
+import { clientOrigin, clientSize, shownHeight } from './_helpers';
+import { WS_CAPTION, WS_CHILD, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME } from '../types';
 
 export function registerRect(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -12,7 +12,7 @@ export function registerRect(emu: Emulator): void {
     const rectPtr = emu.readArg(1);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
-    const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, false, wnd.shaped);
+    const { cw, ch } = clientSize(wnd);
     //if (hwnd === emu.mainWindow) console.log(`[GetClientRect] mainWindow ${wnd.width}x${wnd.height} style=0x${wnd.style.toString(16)} => client ${cw}x${ch}`);
     emu.memory.writeU32(rectPtr, 0);
     emu.memory.writeU32(rectPtr + 4, 0);
@@ -26,34 +26,13 @@ export function registerRect(emu: Emulator): void {
     const rectPtr = emu.readArg(1);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
-    // Accumulate screen-space origin by walking parent chain
-    // Child windows (WS_CHILD): x,y is relative to parent's client area
-    // Top-level windows: x,y is in screen coordinates, stop walking
-    let sx = wnd.x || 0, sy = wnd.y || 0;
-    const WS_CHILD = 0x40000000;
-    if (wnd.style & WS_CHILD) {
-      let cur = wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null;
-      while (cur) {
-        if (cur.style & WS_CHILD) {
-          // Child parent: add its position (relative to its parent's client area)
-          sx += cur.x || 0;
-          sy += cur.y || 0;
-        } else {
-          // Non-child (top-level) parent: add its screen position + client area offset
-          const { cw, ch } = getClientSize(cur.style, cur.hMenu !== 0, cur.width, cur.height);
-          const bw = (cur.width - cw) / 2;
-          const topH = cur.height - ch - bw;
-          sx += (cur.x || 0) + bw;
-          sy += (cur.y || 0) + topH;
-          break; // top-level parent is in screen coords, stop here
-        }
-        cur = cur.parent ? emu.handles.get<WindowInfo>(cur.parent) : null;
-      }
-    }
+    // The position of a child window is relative to the client area of its parent
+    const from = clientOrigin(emu, wnd.style & WS_CHILD && wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null);
+    const sx = from.x + (wnd.x || 0), sy = from.y + (wnd.y || 0);
     emu.memory.writeU32(rectPtr, sx | 0);
     emu.memory.writeU32(rectPtr + 4, sy | 0);
     emu.memory.writeU32(rectPtr + 8, (sx + wnd.width) | 0);
-    emu.memory.writeU32(rectPtr + 12, (sy + wnd.height) | 0);
+    emu.memory.writeU32(rectPtr + 12, (sy + shownHeight(wnd)) | 0);
     return 1;
   });
 

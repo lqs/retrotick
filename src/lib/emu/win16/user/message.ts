@@ -2,6 +2,7 @@ import { eraseWithClassBrush, releaseEraseDC, windowsToPaint, writeEraseMessage 
 import { selectComboItem } from '../../win32/user32/_helpers';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
+import { ansiLength, encodeMBCS } from '../../memory';
 import type { Win16UserHelpers } from './index';
 import { emuCompleteThunk16 } from '../../emu-exec16';
 import { getClientSize } from '../../win32/user32/_helpers';
@@ -280,16 +281,12 @@ export function handleListBoxMessage16(emu: Emulator, wnd: WindowInfo, message: 
       return 4;
     }
     const text = wnd.lbItems[wParam];
-    if (addr) {
-      for (let i = 0; i < text.length; i++) emu.memory.writeU8(addr + i, text.charCodeAt(i) & 0xFF);
-      emu.memory.writeU8(addr + text.length, 0);
-    }
-    return text.length;
+    return addr ? emu.memory.writeCString(addr, text) : ansiLength(text);
   }
   if (message === LB16_GETTEXTLEN) {
     if (wParam >= wnd.lbItems.length) return LB16_ERR;
     if (isOwnerDrawNoStrings) return 4; // sizeof(DWORD)
-    return wnd.lbItems[wParam].length;
+    return ansiLength(wnd.lbItems[wParam]);
   }
   if (message === LB16_SETITEMDATA) {
     if (wParam >= wnd.lbItems.length) return LB16_ERR;
@@ -318,7 +315,7 @@ export function handleListBoxMessage16(emu: Emulator, wnd: WindowInfo, message: 
     }
     if (!(attrs & DDL_EXCLUSIVE) || !(attrs & DDL_DRIVES)) {
       // List files matching filespec
-      const entries = emu.fs.getVirtualDirListing(emu.resolvePath(filespec), emu.additionalFiles);
+      const entries = emu.shortListing(emu.resolvePath(filespec));
       for (const entry of entries) {
         if (entry.isDir) {
           if (attrs & DDL_DIRECTORY) {
@@ -674,6 +671,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       });
       return undefined;
     }
+    emu.idlePolls++;
     return 0;
   }, 109);
 
@@ -832,16 +830,12 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       const EM_CANUNDO = 0x0416, EM_UNDO = 0x0417;
       const EM_LINEFROMCHAR = 0x0419;
 
-      if (message === WM_GETTEXTLENGTH) return wnd.title?.length || 0;
+      if (message === WM_GETTEXTLENGTH) return ansiLength(wnd.title ?? '');
       if (message === WM_GETTEXT) {
         const buf = lParam;
         const maxLen = wParam;
         const text = wnd.title || '';
-        for (let i = 0; i < maxLen - 1 && i < text.length; i++) {
-          emu.memory.writeU8(buf + i, text.charCodeAt(i) & 0xFF);
-        }
-        emu.memory.writeU8(buf + Math.min(maxLen - 1, text.length), 0);
-        return Math.min(text.length, maxLen - 1);
+        return emu.memory.writeAnsi(buf, text, maxLen);
       }
       if (message === WM_SETTEXT) {
         const text = lParam ? emu.memory.readCString(lParam) : '';
@@ -926,15 +920,12 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       // EM_GETHANDLE: allocate local buffer with current text, return handle
       if (message === EM_GETHANDLE) {
         const text = wnd.title || '';
-        const size = text.length + 1;
+        const size = ansiLength(text) + 1;
         const handle = emu.allocLocal(size);
         if (handle) {
           const dsBase = emu.cpu.segBases.get(emu.cpu.ds) ?? 0;
           const addr = dsBase + handle;
-          for (let i = 0; i < text.length; i++) {
-            emu.memory.writeU8(addr + i, text.charCodeAt(i) & 0xFF);
-          }
-          emu.memory.writeU8(addr + text.length, 0);
+          emu.memory.writeCString(addr, text);
           wnd.editBufferHandle = handle;
         }
         return handle;
@@ -1003,9 +994,9 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
         if (lineNum < lines.length) {
           const line = lines[lineNum];
           const maxLen = emu.memory.readU16(buf); // first word = buffer size
-          const len = Math.min(line.length, maxLen);
-          for (let i = 0; i < len; i++) emu.memory.writeU8(buf + i, line.charCodeAt(i) & 0xFF);
-          return len;
+          const bytes = encodeMBCS(line).subarray(0, maxLen); // without a NUL
+          emu.memory.copyFrom(buf, bytes);
+          return bytes.length;
         }
         return 0;
       }
@@ -1442,7 +1433,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
     }
     // WM_TIMER with non-zero lParam: call timer callback directly
     if (message === 0x0113 && lParam !== 0) {
-      return emu.callWndProc16(lParam, hWnd, message, wParam, Date.now() & 0xFFFFFFFF);
+      return emu.tailCallWndProc16(lParam, hWnd, message, wParam, Date.now() & 0xFFFFFFFF);
     }
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     // CCS_CHILD forwarding: toolbar/statusbar forward child control notifications
@@ -1453,7 +1444,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       if (ucn === 'TOOLBARWINDOW' || ucn === 'MSCTLS_STATUSBAR') {
         const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
         if (parentWnd?.wndProc) {
-          return emu.callWndProc16(parentWnd.wndProc, wnd.parent, message, wParam, lParam);
+          return emu.tailCallWndProc16(parentWnd.wndProc, wnd.parent, message, wParam, lParam);
         }
       }
     }
@@ -1463,7 +1454,7 @@ export function registerWin16UserMessage(emu: Emulator, user: Win16Module, h: Wi
       else setClassCursor(emu, hWnd, param);
     }
     if (wnd?.wndProc) {
-      return emu.callWndProc16(wnd.wndProc, hWnd, message, wParam, lParam);
+      return emu.tailCallWndProc16(wnd.wndProc, hWnd, message, wParam, lParam);
     }
     return 0;
   }, 114);

@@ -1,4 +1,6 @@
+import { brushFill, brushPixels, combineRop3 } from './brush-fill';
 import type { Emulator } from '../../emulator';
+import { resetSurface } from '../../window-surface';
 import { toCanvasPoint } from './dc-state';
 import type { BitmapInfo } from './types';
 import {
@@ -10,7 +12,7 @@ import type { DCInfo } from './types';
 import type { WindowInfo } from '../user32/types';
 import { colorToCSS, disableSmoothing } from './_helpers';
 import { decodeDib } from '../../../pe/decode-dib';
-import { decodeDibRow, encodeDibRow, readMasks, strideOf } from './dib-pixels';
+import { decodeDibRow, encodeDibRow, readMasks, strideOf, packedDib } from './dib-pixels';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
 import { resolvePaletteColors } from './palette';
 import { emuCompleteThunk } from '../../emu-exec';
@@ -19,6 +21,7 @@ import { stretchBlt } from '../../stretch';
 
 /** Colors of a one-bit bitmap */
 const MONO_COLORS = [0x000000, 0xFFFFFF];
+const SIZEOF_BITMAPCOREHEADER = 12;
 
 export function registerBitmap(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -48,16 +51,13 @@ export function registerBitmap(emu: Emulator): void {
     return emu.handles.alloc('bitmap', bmp);
   });
 
-  gdi32.register('CreateBitmap', 5, () => {
-    const width = Math.max(1, emu.readArg(0));
-    const height = Math.max(1, emu.readArg(1));
-    const nPlanes = emu.readArg(2);
-    const nBitCount = emu.readArg(3);
+  const createBitmap = (columns: number, lines: number, nPlanes: number, nBitCount: number, bits: number) => {
+    const width = Math.max(1, columns);
+    const height = Math.max(1, lines);
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext('2d')!;
     disableSmoothing(ctx);
     const monochrome = (nPlanes === 1 && nBitCount === 1);
-    const bits = emu.readArg(4);
     if (bits && nPlanes === 1 && (monochrome || nBitCount >= 16)) {
       const stride = Math.ceil(width * nBitCount / 16) * 2, raw = emu.memory.slice(bits, stride * height);
       const image = ctx.createImageData(width, height);
@@ -65,6 +65,11 @@ export function registerBitmap(emu: Emulator): void {
       ctx.putImageData(image, 0, 0);
     }
     return emu.handles.alloc('bitmap', { width, height, canvas, ctx, monochrome });
+  };
+  gdi32.register('CreateBitmap', 5, () => createBitmap(emu.readArg(0), emu.readArg(1), emu.readArg(2), emu.readArg(3), emu.readArg(4)));
+  gdi32.register('CreateBitmapIndirect', 1, () => { // BITMAP: type, width, height, bytes per line, planes, bits per pixel, bits
+    const at = emu.readArg(0), { memory } = emu;
+    return createBitmap(memory.readI32(at + 4), memory.readI32(at + 8), memory.readU16(at + 16), memory.readU16(at + 18), memory.readU32(at + 20));
   });
 
   gdi32.register('CreateDIBSection', 6, () => {
@@ -129,65 +134,22 @@ export function registerBitmap(emu: Emulator): void {
     const lpbmi = emu.readArg(4);
     const _fuUsage = emu.readArg(5);
 
-    let width = 1, height = 1;
-    if (bmihPtr) {
-      width = Math.max(1, Math.abs(emu.memory.readI32(bmihPtr + 4)));
-      height = Math.max(1, Math.abs(emu.memory.readI32(bmihPtr + 8)));
-    }
-
     const CBM_INIT = 0x4;
     if ((fdwInit & CBM_INIT) && lpbInit && lpbmi) {
-      // Decode the DIB: build a contiguous buffer from header (at lpbmi) + pixel data (at lpbInit)
-      try {
-        const biSize = emu.memory.readU32(lpbmi);
-        const biBitCount = emu.memory.readU16(lpbmi + 14);
-        const biClrUsed = emu.memory.readU32(lpbmi + 32);
-        const nColors = biClrUsed > 0 ? biClrUsed : (biBitCount <= 8 ? (1 << biBitCount) : 0);
-        const headerSize = biSize + nColors * 4;
-        const absH = Math.abs(emu.memory.readI32(lpbmi + 8));
-        const stride = Math.floor((width * biBitCount + 31) / 32) * 4;
-        const imageSize = stride * absH;
-        // Build contiguous DIB: header+colortable+pixels
-        const dibBuf = new Uint8Array(headerSize + imageSize);
-        for (let i = 0; i < headerSize; i++) dibBuf[i] = emu.memory.readU8(lpbmi + i);
-        for (let i = 0; i < imageSize; i++) dibBuf[headerSize + i] = emu.memory.readU8(lpbInit + i);
-        const decoded = decodeDib(dibBuf);
-        const bmp: BitmapInfo = { width: decoded.width, height: decoded.height, canvas: decoded.canvas, ctx: decoded.ctx };
-        return emu.handles.alloc('bitmap', bmp);
-      } catch (e: unknown) {
-        console.warn(`[GDI] CreateDIBitmap decode failed: ${e instanceof Error ? e.message : String(e)}`);
-      }
+      const { width, height, canvas, ctx } = decodeDib(packedDib(emu, lpbmi, lpbInit));
+      return emu.handles.alloc('bitmap', { width, height, canvas, ctx });
     }
-
+    let width = 1, height = 1;
+    if (bmihPtr) {
+      const core = emu.memory.readU32(bmihPtr) === SIZEOF_BITMAPCOREHEADER;
+      width = Math.max(1, core ? emu.memory.readU16(bmihPtr + 4) : Math.abs(emu.memory.readI32(bmihPtr + 4)));
+      height = Math.max(1, core ? emu.memory.readU16(bmihPtr + 6) : Math.abs(emu.memory.readI32(bmihPtr + 8)));
+    }
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext('2d')!;
     disableSmoothing(ctx);
     return emu.handles.alloc('bitmap', { width, height, canvas, ctx });
   });
-
-  gdi32.register('GetObjectA', 3, () => {
-    const hObj = emu.readArg(0);
-    const cbBuffer = emu.readArg(1);
-    const bufPtr = emu.readArg(2);
-
-    const bmp = emu.handles.get<BitmapInfo>(hObj);
-    if (bmp && cbBuffer >= SIZEOF_BITMAP) {
-      // Fill BITMAP structure
-      const bitsPixel = bmp.monochrome ? 1 : (bmp.dibBpp || 32);
-      const widthBytes = Math.floor((bmp.width * bitsPixel + 31) / 32) * 4;
-      emu.memory.writeU32(bufPtr, 0);       // bmType
-      emu.memory.writeU32(bufPtr + 4, bmp.width);  // bmWidth
-      emu.memory.writeU32(bufPtr + 8, bmp.height); // bmHeight
-      emu.memory.writeU32(bufPtr + 12, widthBytes); // bmWidthBytes
-      emu.memory.writeU16(bufPtr + 16, 1);  // bmPlanes
-      emu.memory.writeU16(bufPtr + 18, bitsPixel); // bmBitsPixel
-      emu.memory.writeU32(bufPtr + 20, bmp.dibBitsPtr || 0);  // bmBits
-      return SIZEOF_BITMAP;
-    }
-    return 0;
-  });
-
-  gdi32.register('GetObjectW', 3, emu.apiDefs.get('GDI32.DLL:GetObjectA')?.handler!);
 
   gdi32.register('SetDIBitsToDevice', 12, () => {
     const hdc = emu.readArg(0);
@@ -348,7 +310,6 @@ export function registerBitmap(emu: Emulator): void {
     emu.syncDCToCanvas(hdc);
     return img.height;
   });
-  gdi32.register('GetBitmapBits', 3, () => 0);
 
   gdi32.register('BitBlt', 9, () => {
     const hdcDest = emu.readArg(0);
@@ -507,9 +468,9 @@ export function registerBitmap(emu: Emulator): void {
       }
       putResult(dstData);
     } else {
-      // Default: SRCCOPY
-      console.warn(`[GDI] BitBlt: unimplemented ROP 0x${(rop >>> 0).toString(16)} — falling back to SRCCOPY`);
-      dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, width, height, xDst, yDst, width, height);
+      const data = getDstData();
+      combineRop3(rop, brushPixels(dstDC, emu.getBrush(dstDC.selectedBrush), xDst, yDst, data.width, data.height), getConvertedSrcData().data, data.data);
+      putResult(data);
     }
 
     emu.syncDCToCanvas(hdcDest);
@@ -562,6 +523,7 @@ export function registerBitmap(emu: Emulator): void {
         // GL viewport Y is bottom-up, canvas Y is top-down
         const srcY = glc.canvas.height - sy - sh;
 
+        resetSurface(emu.canvasCtx);
         if (isChild) {
           // Draw at child window's position within the parent canvas
           let ox = 0, oy = 0;
@@ -745,7 +707,7 @@ export function registerBitmap(emu: Emulator): void {
       const brush = emu.getBrush(dc.selectedBrush);
       if (brush && !brush.isNull) {
         drawWithRop2(dc, rop3ToRop2(rop) || R2_COPYPEN, () => {
-          dc.ctx.fillStyle = colorToCSS(brush.color);
+          dc.ctx.fillStyle = brushFill(dc, brush);
           dc.ctx.fillRect(x, y, w, h);
         }, rectBounds(x, y, w, h));
       }

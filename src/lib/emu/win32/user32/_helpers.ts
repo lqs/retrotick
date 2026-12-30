@@ -1,6 +1,7 @@
 import type { Emulator } from '../../emulator';
 
 import type { WinMsg } from '../../emulator';
+import { SCROLL_BAR_SIZE, windowBars } from './scroll-bars';
 import type { WindowInfo } from './types';
 import { WS_CAPTION, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME, WS_CHILD, WM_GETMINMAXINFO } from '../types';
 
@@ -86,14 +87,44 @@ export function selectComboItem(wnd: WindowInfo, index: number | undefined): voi
   wnd.title = wnd.cbItems?.[index ?? -1] ?? '';
 }
 
+/** Space between the edges of a window and its client area */
+export function clientInset(wnd: WindowInfo): { x: number; y: number; right: number; bottom: number } {
+  // Of a child window hMenu is its number
+  const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, !(wnd.style & WS_CHILD) && wnd.hMenu !== 0, false, wnd.shaped);
+  const bars = windowBars(wnd);
+  return {
+    x: bw, y: bw + captionH + menuH,
+    right: bw + (bars.vertical ? SCROLL_BAR_SIZE : 0), bottom: bw + (bars.horizontal ? SCROLL_BAR_SIZE : 0),
+  };
+}
+
+/** Height of a combo box while its list is closed */
+export const COMBO_BOX_HEIGHT = 21;
+const CBS_TYPE = 3, CBS_DROPDOWN = 2;
+
+/** Height on the screen: that of a combo box includes the list only while it always shows */
+export function shownHeight({ classInfo, style, height }: WindowInfo): number {
+  const isDropDown = (classInfo?.baseClassName ?? classInfo?.className ?? '').toUpperCase() === 'COMBOBOX' && (style & CBS_TYPE) >= CBS_DROPDOWN;
+  return isDropDown ? Math.min(height, COMBO_BOX_HEIGHT) : height;
+}
+
+export function clientSize(wnd: WindowInfo): { cw: number; ch: number } {
+  const inset = clientInset(wnd);
+  return { cw: Math.max(1, wnd.width - inset.x - inset.right), ch: Math.max(1, shownHeight(wnd) - inset.y - inset.bottom) };
+}
+
 /** Position of a window's client area on the screen */
 export function clientOrigin(emu: Emulator, wnd: WindowInfo | null | undefined): { x: number; y: number } {
   if (!wnd) return { x: 0, y: 0 }; // desktop
-  if (wnd.style & WS_CHILD) {
-    const parent = clientOrigin(emu, wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null);
-    return { x: parent.x + wnd.x, y: parent.y + wnd.y };
-  }
-  const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-  const border = (wnd.width - cw) / 2;
-  return { x: wnd.x + border, y: wnd.y + wnd.height - ch - border };
+  const parent = clientOrigin(emu, wnd.style & WS_CHILD && wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null);
+  const inset = clientInset(wnd);
+  return { x: parent.x + wnd.x + inset.x, y: parent.y + wnd.y + inset.y };
+}
+
+const BS_TYPEMASK = 0x0F, BS_GROUPBOX = 7, SS_NOTIFY = 0x100;
+
+/** Group boxes and labels let the mouse through to what is behind them */
+export function isTransparentToMouse({ classInfo, style }: WindowInfo): boolean {
+  const name = (classInfo.baseClassName ?? classInfo.className).toUpperCase();
+  return name === 'STATIC' ? !(style & SS_NOTIFY) : name === 'BUTTON' && (style & BS_TYPEMASK) === BS_GROUPBOX;
 }

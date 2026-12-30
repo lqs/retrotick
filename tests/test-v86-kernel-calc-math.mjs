@@ -4,6 +4,7 @@
 // CPU, dispatches to calc's ring3 wndproc, and re-parks — exercising the full
 // interactive loop end to end.
 
+import { installSoftCanvas } from './soft-canvas.mjs';
 import fs from 'node:fs';
 import { parsePE } from '../src/lib/pe/parse.ts';
 import { bootstrapKernelPE } from '../src/lib/emu/v86/kernel-bootstrap.ts';
@@ -13,6 +14,7 @@ const b = fs.readFileSync(new URL('../examples/calc.exe', import.meta.url));
 const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 const mc = new Proxy({}, { get: () => () => ({ width: 8, data: new Uint8ClampedArray(4) }) });
 const { emu, rt } = await bootstrapKernelPE(ab, parsePE(ab), { wasmBytes, exeName: 'calc.exe' });
+installSoftCanvas(300, 300);
 emu.canvas = { width: 300, height: 300, style: {}, getContext: () => mc }; emu.canvasCtx = mc;
 
 const WM_COMMAND = 0x0111;

@@ -204,12 +204,7 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
     case 0x3B: { // Change current directory (DS:DX=path)
       const dsBase = cpu.segBase(cpu.ds);
       const dx = cpu.getReg16(EDX);
-      let path = '';
-      for (let i = 0; i < 128; i++) {
-        const ch = cpu.mem.readU8(dsBase + dx + i);
-        if (ch === 0) break;
-        path += String.fromCharCode(ch);
-      }
+      const path = cpu.mem.readCString(dsBase + dx, 128);
       // Real DOS rejects wildcards in CHDIR — return "path not found"
       if (path.includes('*') || path.includes('?')) {
         console.log(`[DOS] CHDIR "${path}" -> REJECTED (wildcards)`);
@@ -254,15 +249,12 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       const si = cpu.getReg16(ESI);
       const dl = cpu.reg[EDX] & 0xFF;
       const driveLetter = dl === 0 ? emu.currentDrive : String.fromCharCode(0x40 + dl);
-      const curDir = emu.currentDirs.get(driveLetter) || (driveLetter + ':\\');
+      const curDir = emu.shortPath(emu.currentDirs.get(driveLetter) || (driveLetter + ':\\'));
       // DOS convention: return path without drive letter and without leading backslash
       // e.g. "C:\WINDOWS\SYSTEM32" → "WINDOWS\SYSTEM32", "C:\" → ""
       let dirStr = curDir.length > 3 ? curDir.substring(3) : '';
       console.log(`[DOS] GetCurDir drive=${driveLetter} curDir="${curDir}" -> "${dirStr}"`);
-      for (let i = 0; i < dirStr.length && i < 63; i++) {
-        cpu.mem.writeU8(dsBase + si + i, dirStr.charCodeAt(i));
-      }
-      cpu.mem.writeU8(dsBase + si + Math.min(dirStr.length, 63), 0);
+      cpu.mem.writeAnsi(dsBase + si, dirStr, 64);
       cpu.setFlag(CF, false);
       break;
     }
@@ -377,8 +369,7 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
 
     case 0x60: { // Canonicalize path (DS:SI) into the buffer at ES:DI
       const path = dosResolvePath(emu, cpu.mem.readCString(cpu.segBase(cpu.ds) + cpu.getReg16(ESI)).trim());
-      const text = Uint8Array.from(`${path.slice(0, MAX_PATH - 1)}\0`, c => c.charCodeAt(0));
-      cpu.mem.copyFrom(cpu.segBase(cpu.es) + cpu.getReg16(EDI), text);
+      cpu.mem.writeAnsi(cpu.segBase(cpu.es) + cpu.getReg16(EDI), emu.shortPath(path), MAX_PATH);
       cpu.setFlag(CF, false);
       break;
     }

@@ -40,11 +40,7 @@ export function registerWin16Commdlg(emu: Emulator): void {
           }
           // Write path into lpstrFile buffer
           if (lpstrFile && nMaxFile > 0) {
-            const toWrite = result.path.substring(0, nMaxFile - 1);
-            for (let i = 0; i < toWrite.length; i++) {
-              emu.memory.writeU8(lpstrFile + i, toWrite.charCodeAt(i) & 0xFF);
-            }
-            emu.memory.writeU8(lpstrFile + toWrite.length, 0);
+            emu.memory.writeAnsi(lpstrFile, emu.shortPath(result.path), nMaxFile);
           }
           emuCompleteThunk16(emu, 1, stackBytes);
         } else {
@@ -105,11 +101,7 @@ export function registerWin16Commdlg(emu: Emulator): void {
         if (result) {
           // Write chosen path into lpstrFile buffer
           if (lpstrFile && nMaxFile > 0) {
-            const toWrite = result.path.substring(0, nMaxFile - 1);
-            for (let i = 0; i < toWrite.length; i++) {
-              emu.memory.writeU8(lpstrFile + i, toWrite.charCodeAt(i) & 0xFF);
-            }
-            emu.memory.writeU8(lpstrFile + toWrite.length, 0);
+            emu.memory.writeAnsi(lpstrFile, emu.shortPath(result.path), nMaxFile);
           }
           emuCompleteThunk16(emu, 1, stackBytes);
         } else {

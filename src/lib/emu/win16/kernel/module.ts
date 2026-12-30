@@ -1,12 +1,27 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import type { KernelState } from './index';
+import { startProgram } from '../../start-program';
+
+const TASK_STARTED = 33; // anything above 31 means success
+const ERROR_FILE_NOT_FOUND = 2;
 
 export function registerKernelModule(kernel: Win16Module, emu: Emulator, state: KernelState): void {
+  /** A 16-bit program goes on when the one it started waits for messages */
+  const start = (application: string, commandLine: string) => startProgram(emu, {
+    application, commandLine: application ? `"${application}" ${commandLine}` : commandLine,
+    currentDirectory: '', environment: null, processInformation: 0, whenReady: true,
+  }, TASK_STARTED, ERROR_FILE_NOT_FOUND);
+
   // --- Ordinal 27: GetModuleName(word ptr word) — 8 bytes (word+ptr+word) ---
   kernel.register('GetModuleName', 8, () => 0, 27);
 
   // --- Ordinal 45: LoadModule(str ptr) — 8 bytes (long+long) ---
-  kernel.register('LoadModule', 8, () => 2, 45);
+  kernel.register('LoadModule', 8, () => { // (program, parameters)
+    const [name, parameters] = emu.readPascalArgs16([4, 4]);
+    // LOADPARMS: environment, then a far pointer to the command line, whose first byte is its length
+    const line = parameters ? emu.resolveFarPtr(emu.memory.readU32(emu.resolveFarPtr(parameters) + 2)) : 0;
+    return start(emu.memory.readCString(emu.resolveFarPtr(name)), line ? emu.memory.readBytesMBCS(line + 1, emu.memory.readU8(line)) : '');
+  }, 45);
 
   // --- Ordinal 46: FreeModule(word) — 2 bytes ---
   kernel.register('FreeModule', 2, () => 1, 46);
@@ -35,17 +50,9 @@ export function registerKernelModule(kernel: Win16Module, emu: Emulator, state: 
   // --- Ordinal 49: GetModuleFileName(hModule, lpFilename, nSize) — 8 bytes (word+ptr+s_word) ---
   kernel.register('GetModuleFileName', 8, () => {
     const [hModule, lpFilename, nSize] = emu.readPascalArgs16([2, 4, 2]);
-    const name = emu.exePath;
+    const name = emu.shortPath(emu.exePath);
     const buf = emu.resolveFarPtr(lpFilename);
-    if (buf && nSize > 0) {
-      const maxCopy = Math.min(name.length, nSize - 1);
-      for (let i = 0; i < maxCopy; i++) {
-        emu.memory.writeU8(buf + i, name.charCodeAt(i));
-      }
-      emu.memory.writeU8(buf + maxCopy, 0);
-      return maxCopy;
-    }
-    return 0;
+    return emu.memory.writeAnsi(buf, name, nSize);
   }, 49);
 
   // --- Ordinal 50: GetProcAddress(hModule, lpProcName_str) — 6 bytes (word+dword) ---
@@ -120,5 +127,8 @@ export function registerKernelModule(kernel: Win16Module, emu: Emulator, state: 
   kernel.register('GetExePtr', 2, () => emu.readArg16(0), 133);
 
   // --- Ordinal 166: WinExec(lpCmdLine, uCmdShow) — 6 bytes (str+word) ---
-  kernel.register('WinExec', 6, () => 33, 166);
+  kernel.register('WinExec', 6, () => {
+    const [line] = emu.readPascalArgs16([4, 2]);
+    return start('', emu.memory.readCString(emu.resolveFarPtr(line)));
+  }, 166);
 }

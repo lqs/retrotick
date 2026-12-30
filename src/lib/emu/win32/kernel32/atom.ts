@@ -64,13 +64,6 @@ export function registerAtom(emu: Emulator): void {
     if (!foundStr) return 0; // Not found
 
     // Write the string to the buffer
-    const strLen = Math.min(foundStr.length, bufSize - 1);
-    for (let i = 0; i < strLen; i++) {
-      emu.memory.writeU8(bufPtr + i, foundStr.charCodeAt(i));
-    }
-    if (bufSize > 0) {
-      emu.memory.writeU8(bufPtr + strLen, 0); // Null terminator
-    }
-    return strLen;
+    return emu.memory.writeAnsi(bufPtr, foundStr, bufSize);
   });
 }

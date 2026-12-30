@@ -1,7 +1,9 @@
+import { startPaint } from './update-region';
+import { brushFill } from '../gdi32/brush-fill';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
 import { getFrameDC, releaseFrameDC } from '../../frame-dc';
-import { getClientSize } from './_helpers';
+import { clientSize } from './_helpers';
 import {
   WM_PAINT, WM_ERASEBKGND, SIZEOF_PAINTSTRUCT, SYS_COLORS,
 } from '../types';
@@ -36,70 +38,23 @@ export function registerPaint(emu: Emulator): void {
     const hdc = emu.readArg(1);
     if (releaseFrameDC(emu, hdc)) return 1;
     emu.releaseChildDC(hdc);
-    // WS_CLIPCHILDREN: repaint child windows that may have been painted over
-    const WS_CLIPCHILDREN = 0x02000000;
-    if (hwnd === emu.mainWindow || hwnd === 0) {
-      const wnd = emu.handles.get<WindowInfo>(hwnd || emu.mainWindow);
-      if (wnd && (wnd.style & WS_CLIPCHILDREN) && wnd.childList && wnd.childList.length > 0) {
-        emu.repaintChildWindows(hwnd || emu.mainWindow);
-      }
-    }
     return 1;
   });
 
   user32.register('BeginPaint', 2, () => {
-    const hwnd = emu.readArg(0);
-    const psPtr = emu.readArg(1);
-    const hdc = emu.beginPaint(hwnd);
-    // Validate the region (clear needsPaint)
-    const wndBP = emu.handles.get<WindowInfo>(hwnd);
-    const hadErase = wndBP?.needsErase ?? false;
-    // needsPaint/painting are now cleared/set in emu.beginPaint()
-
-    // Fill PAINTSTRUCT
-    emu.memory.writeU32(psPtr, hdc);       // hdc
-    emu.memory.writeU32(psPtr + 4, hadErase ? 1 : 0); // fErase
-    // rcPaint — client area dimensions
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    const cs = wnd ? getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height) : { cw: 0, ch: 0 };
-    emu.memory.writeU32(psPtr + 8, 0);     // left
-    emu.memory.writeU32(psPtr + 12, 0);    // top
-    emu.memory.writeU32(psPtr + 16, cs.cw);  // right
-    emu.memory.writeU32(psPtr + 20, cs.ch);  // bottom
-    emu.memory.writeU32(psPtr + 24, 0);    // fRestore
-    emu.memory.writeU32(psPtr + 28, 0);    // fIncUpdate
-    // rgbReserved (32 bytes of zero)
-    for (let i = 32; i < SIZEOF_PAINTSTRUCT; i++) emu.memory.writeU8(psPtr + i, 0);
-
-    return hdc;
+    const at = emu.readArg(1);
+    return startPaint(emu, emu.readArg(0), (hdc, box, stillToErase) => {
+      emu.memory.fill(at, SIZEOF_PAINTSTRUCT, 0);
+      // hdc, fErase, rcPaint
+      [hdc, stillToErase ? 1 : 0, ...box].forEach((value, i) => emu.memory.writeU32(at + i * 4, value));
+      return hdc;
+    });
   });
 
   user32.register('EndPaint', 2, () => {
     const hwnd = emu.readArg(0);
     const _psPtr = emu.readArg(1);
     emu.endPaint(hwnd, 0);
-    return 1;
-  });
-
-  user32.register('InvalidateRect', 3, () => {
-    const hwnd = emu.readArg(0);
-    const _rectPtr = emu.readArg(1);
-    const erase = emu.readArg(2);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd && !wnd.painting) {
-      wnd.needsPaint = true;
-      if (erase) wnd.needsErase = true;
-    }
-    return 1;
-  });
-
-  user32.register('ValidateRect', 2, () => {
-    const hwnd = emu.readArg(0);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd) {
-      wnd.needsPaint = false;
-      wnd.needsErase = false;
-    }
     return 1;
   });
 
@@ -118,19 +73,10 @@ export function registerPaint(emu: Emulator): void {
     const bottom = emu.memory.readI32(rectPtr + 12);
 
     // FillRect supports system color index + 1 as hBrush (e.g. COLOR_BTNFACE+1 = 16)
-    let color: number | null = null;
-    if (hBrush > 0 && hBrush <= 30) {
-      color = SYS_COLORS[hBrush - 1] ?? null;
-    }
-    if (color === null) {
-      const brush = emu.getBrush(hBrush);
-      if (brush && !brush.isNull) color = brush.color;
-    }
-    if (color !== null) {
-      const r = color & 0xFF;
-      const g = (color >> 8) & 0xFF;
-      const b = (color >> 16) & 0xFF;
-      dc.ctx.fillStyle = `rgb(${r},${g},${b})`;
+    const color = hBrush > 0 && hBrush <= 30 ? SYS_COLORS[hBrush - 1] : undefined;
+    const brush = color === undefined ? emu.getBrush(hBrush) : { color, isNull: false };
+    if (brush && !brush.isNull) {
+      dc.ctx.fillStyle = brushFill(dc, brush);
       dc.ctx.fillRect(left, top, right - left, bottom - top);
       emu.syncDCToCanvas(hdc);
     }
@@ -226,39 +172,4 @@ export function registerPaint(emu: Emulator): void {
   user32.register('DrawAnimatedRects', 4, () => 1);
 
   // GetUpdateRect(hWnd, lpRect, bErase) → BOOL
-  user32.register('GetUpdateRect', 3, () => {
-    const _hwnd = emu.readArg(0);
-    const rectPtr = emu.readArg(1);
-    if (rectPtr) {
-      emu.memory.writeU32(rectPtr, 0);
-      emu.memory.writeU32(rectPtr + 4, 0);
-      emu.memory.writeU32(rectPtr + 8, 0);
-      emu.memory.writeU32(rectPtr + 12, 0);
-    }
-    return 0; // no update region
-  });
-
-  user32.register('RedrawWindow', 4, () => {
-    const hwnd = emu.readArg(0);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd) { wnd.needsPaint = true; wnd.needsErase = true; }
-    return 1;
-  });
-
-  // ScrollWindowEx(hWnd, dx, dy, prcScroll, prcClip, hrgnUpdate, prcUpdate, flags) → int
-  // Return SIMPLEREGION (1)
-  user32.register('ScrollWindowEx', 8, () => 1);
-
-  // InvalidateRgn(hWnd, hRgn, bErase) → BOOL
-  user32.register('InvalidateRgn', 3, () => {
-    const hwnd = emu.readArg(0);
-    const _hrgnUpdate = emu.readArg(1);
-    const bErase = emu.readArg(2);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd && !wnd.painting) {
-      wnd.needsPaint = true;
-      if (bErase) wnd.needsErase = true;
-    }
-    return 1;
-  });
 }

@@ -10,7 +10,7 @@
 import type { IMemory, X86Cpu } from '../backend';
 import type { Memory } from '../memory';
 import { RegisterFile } from '../machine/register-file';
-import { encodeMBCS, decodeMBCS } from '../memory';
+import { decodeMBCS, encodeMBCS, fitMBCS } from '../memory';
 import type { V86Instance, V86Cpu as V86CpuRaw } from './types';
 import type { AddressSpace } from './addrspace';
 import { PAGE_SIZE, PAGE_MASK } from './kconst';
@@ -122,14 +122,13 @@ export class KernelMemory implements IMemory {
         }
     }
 
-    readCString(addr: number): string {
+    readCString(addr: number, maxLength = 0x10000): string {
         this.ensureFresh();
         const bytes: number[] = [];
-        for (let i = 0; ; i++) {
+        for (let i = 0; i < maxLength; i++) {
             const ch = this.mem8[this.phys((addr + i) >>> 0)];
             if (ch === 0) break;
             bytes.push(ch);
-            if (bytes.length > 0x10000) break;
         }
         return decodeMBCS(new Uint8Array(bytes));
     }
@@ -137,6 +136,18 @@ export class KernelMemory implements IMemory {
         const out = new Uint8Array(count);
         this.walk(addr >>> 0, count, (pa, n, off) => out.set(this.mem8.subarray(pa, pa + n), off));
         return decodeMBCS(out);
+    }
+    writeAnsi(addr: number, text: string, size: number): number {
+        if (!addr || size <= 0) return 0;
+        const bytes = fitMBCS(text, size - 1), full = new Uint8Array(bytes.length + 1);
+        full.set(bytes);
+        this.copyFrom(addr, full);
+        return bytes.length;
+    }
+    cStringLength(addr: number): number {
+        let length = 0;
+        while (this.readU8(addr + length) !== 0) length++;
+        return length;
     }
     writeCString(addr: number, s: string): number {
         const bytes = encodeMBCS(s);

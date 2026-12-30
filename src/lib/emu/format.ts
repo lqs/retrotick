@@ -53,7 +53,9 @@ export function vaListArgReader(mem: Memory, vaList: number): ArgReader {
 export function scanString(
   str: string, fmt: string,
   readArg: (i: number) => number, startIdx: number,
-  mem: Memory, wide: boolean
+  mem: Memory, wide: boolean,
+  /** Told how much of the string has been used */
+  onEnd?: (position: number) => void,
 ): number {
   let si = 0; // position in input str
   let fi = 0; // position in fmt
@@ -276,9 +278,11 @@ export function scanString(
       }
       default:
         // Unknown specifier — stop
+        onEnd?.(si);
         return matched;
     }
   }
+  onEnd?.(si);
   return matched;
 }
 

@@ -1,3 +1,4 @@
+import { resourceName } from './menu-data';
 import type { Emulator } from '../../emulator';
 import type { WndClassInfo, WindowInfo } from './types';
 
@@ -16,6 +17,7 @@ export function registerRegisterClass(emu: Emulator): void {
     // Detect superclassing: if this RegisterClass uses the same buffer
     // that GetClassInfo wrote to, the new class is a superclass of the base
     const baseClassName = getClassInfoOutputs.get(inputPtr);
+    getClassInfoOutputs.delete(inputPtr); // on the stack another class may be described at the same address
     if (baseClassName && cls.className.toUpperCase() !== baseClassName.toUpperCase()) {
       cls.baseClassName = baseClassName.toUpperCase();
     }
@@ -56,7 +58,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
       hInstance, hIcon, hCursor, hbrBackground,
-      menuName: menuNamePtr, className,
+      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, false), className,
     };
     return registerClass(cls, ptr);
   });
@@ -79,7 +81,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
       hInstance, hIcon, hIconSm: emu.memory.readU32(ptr + 44), hCursor, hbrBackground,
-      menuName: menuNamePtr, className,
+      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, false), className,
     };
     return registerClass(cls, ptr);
   });
@@ -102,7 +104,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
       hInstance, hIcon, hCursor, hbrBackground,
-      menuName: menuNamePtr, className,
+      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, true), className,
     };
     return registerClass(cls, ptr);
   });
@@ -126,7 +128,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
       hInstance, hIcon, hIconSm: emu.memory.readU32(ptr + 44), hCursor, hbrBackground,
-      menuName: menuNamePtr, className,
+      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, true), className,
     };
     return registerClass(cls, ptr);
   });
@@ -206,10 +208,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const maxCount = emu.readArg(2);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     const name = wnd?.classInfo?.className || '';
-    const len = Math.min(name.length, maxCount - 1);
-    for (let i = 0; i < len; i++) emu.memory.writeU8(bufPtr + i, name.charCodeAt(i));
-    emu.memory.writeU8(bufPtr + len, 0);
-    return len;
+    return emu.memory.writeAnsi(bufPtr, name, maxCount);
   });
 
   user32.register('GetClassNameW', 3, () => {

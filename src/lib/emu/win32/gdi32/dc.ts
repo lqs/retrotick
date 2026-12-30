@@ -1,8 +1,8 @@
 import type { Emulator } from '../../emulator';
 import type { DCInfo } from './types';
 import type { BitmapInfo } from './types';
-import { HORZSIZE_MM, OPAQUE, SIMPLEREGION, VERTSIZE_MM } from '../types';
-import { disableSmoothing } from './_helpers';
+import { BLACK_PEN, HORZSIZE_MM, OPAQUE, SYSTEM_FONT, VERTSIZE_MM, WHITE_BRUSH } from '../types';
+import { STOCK_BASE, disableSmoothing } from './_helpers';
 
 export function registerDC(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -21,7 +21,7 @@ export function registerDC(emu: Emulator): void {
     });
     const dc: DCInfo = {
       canvas, ctx, hwnd: 0,
-      selectedBitmap: defBmp, selectedPen: 0, selectedBrush: 0, selectedFont: 0, selectedPalette: 0,
+      selectedBitmap: defBmp, selectedPen: STOCK_BASE + BLACK_PEN, selectedBrush: STOCK_BASE + WHITE_BRUSH, selectedFont: STOCK_BASE + SYSTEM_FONT, selectedPalette: 0,
       textColor: 0, bkColor: 0xFFFFFF, bkMode: OPAQUE,
       penPosX: 0, penPosY: 0, rop2: 13,
     };
@@ -46,50 +46,35 @@ export function registerDC(emu: Emulator): void {
   });
 
   // CreateIC — information context (like CreateDC but read-only)
-  gdi32.register('CreateICW', 4, () => {
-    const canvas = new OffscreenCanvas(1, 1);
-    const ctx = canvas.getContext('2d')!;
+  /** A DC for the whole screen; there are no other devices */
+  const createDeviceDC = (wide: boolean) => (): number => { // (driver, device, port, settings)
+    const [driver, device] = [0, 1].map(i => emu.readArg(i)).map(at => !at ? '' : wide ? emu.memory.readUTF16String(at) : emu.memory.readCString(at));
+    if (!/^display$/i.test(driver) && !/^\\\\\.\\display/i.test(driver || device)) return 0;
+    const canvas = new OffscreenCanvas(1, 1), ctx = canvas.getContext('2d')!;
     disableSmoothing(ctx);
-    const dc: DCInfo = {
+    return emu.handles.alloc('dc', {
       canvas, ctx, hwnd: 0,
-      selectedBitmap: 0, selectedPen: 0, selectedBrush: 0, selectedFont: 0, selectedPalette: 0,
+      selectedBitmap: 0, selectedPen: STOCK_BASE + BLACK_PEN, selectedBrush: STOCK_BASE + WHITE_BRUSH, selectedFont: STOCK_BASE + SYSTEM_FONT, selectedPalette: 0,
       textColor: 0, bkColor: 0xFFFFFF, bkMode: OPAQUE,
       penPosX: 0, penPosY: 0, rop2: 13,
-    };
-    return emu.handles.alloc('dc', dc);
-  });
-  gdi32.register('CreateICA', 4, () => {
-    const canvas = new OffscreenCanvas(1, 1);
-    const ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
-    const dc: DCInfo = {
-      canvas, ctx, hwnd: 0,
-      selectedBitmap: 0, selectedPen: 0, selectedBrush: 0, selectedFont: 0, selectedPalette: 0,
-      textColor: 0, bkColor: 0xFFFFFF, bkMode: OPAQUE,
-      penPosX: 0, penPosY: 0, rop2: 13,
-    };
-    return emu.handles.alloc('dc', dc);
-  });
+    } satisfies DCInfo);
+  };
+  for (const name of ['CreateDC', 'CreateIC']) {
+    gdi32.register(`${name}A`, 4, createDeviceDC(false));
+    gdi32.register(`${name}W`, 4, createDeviceDC(true));
+  }
 
-  gdi32.register('GetDeviceCaps', 2, () => {
-    const _hdc = emu.readArg(0);
-    const index = emu.readArg(1);
-    // TECHNOLOGY=2, HORZSIZE=4, VERTSIZE=6, HORZRES=8, VERTRES=10
-    // BITSPIXEL=12, PLANES=14, NUMCOLORS=24, RASTERCAPS=38
-    // LOGPIXELSX=88, LOGPIXELSY=90, SIZEPALETTE=104, COLORRES=108
-    if (index === 2) return 1;    // DT_RASDISPLAY
-    if (index === 4) return HORZSIZE_MM;
-    if (index === 6) return VERTSIZE_MM;
-    if (index === 8) return emu.screenWidth;  // HORZRES
-    if (index === 10) return emu.screenHeight; // VERTRES
-    if (index === 12) return emu.screenBpp;  // BITSPIXEL
-    if (index === 14) return 1;   // PLANES
-    if (index === 24) return -1;  // NUMCOLORS (true color)
-    if (index === 38) return 0x7E99; // RASTERCAPS (RC_BITBLT|RC_STRETCHBLT|RC_DI_BITMAP|etc)
-    if (index === 88 || index === 90) return 96; // LOGPIXELSX/Y
-    if (index === 104) return 0;  // SIZEPALETTE
-    if (index === 108) return 24; // COLORRES
-    return 0;
+  gdi32.register('GetDeviceCaps', 2, () => { // (hdc, capability)
+    const depth = emu.screenBpp;
+    const caps: Record<number, number> = {
+      0: 0x4000, 2: 1, // DRIVERVERSION, TECHNOLOGY: DT_RASDISPLAY
+      4: HORZSIZE_MM, 6: VERTSIZE_MM, 8: emu.screenWidth, 10: emu.screenHeight, // HORZSIZE, VERTSIZE, HORZRES, VERTRES
+      12: depth, 14: 1, 16: -1, 18: -1, 24: -1, // BITSPIXEL, PLANES, NUMBRUSHES, NUMPENS, NUMCOLORS
+      28: 0x1FF, 30: 0xFE, 32: 0xFF, 34: 0x7807, 36: 1, 38: 0x7E99, // CURVECAPS, LINECAPS, POLYGONALCAPS, TEXTCAPS, CLIPCAPS, RASTERCAPS
+      40: 36, 42: 36, 44: 51, 88: 96, 90: 96, // ASPECTX, ASPECTY, ASPECTXY, LOGPIXELSX, LOGPIXELSY
+      108: 24, 116: 60, 117: emu.screenHeight, 118: emu.screenWidth, // COLORRES, VREFRESH, DESKTOPVERTRES, DESKTOPHORZRES
+    };
+    return caps[emu.readArg(1)] ?? 0;
   });
 
   const R2_COPYPEN = 13;
@@ -113,16 +98,8 @@ export function registerDC(emu: Emulator): void {
   });
 
   gdi32.register('SelectClipPath', 2, () => 1);
-  gdi32.register('OffsetClipRgn', 3, () => SIMPLEREGION);
-  gdi32.register('RectVisible', 2, () => 1); // visible
-  gdi32.register('GetClipRgn', 2, () => 0);
 
-  // Metafile stubs
-  gdi32.register('CreateMetaFileW', 1, () => 0);
-  gdi32.register('CloseMetaFile', 1, () => 0);
-  gdi32.register('DeleteMetaFile', 1, () => 1);
   gdi32.register('SetColorAdjustment', 2, () => 1);
 
-  gdi32.register('PtVisible', 3, () => 1); // point is visible
   gdi32.register('Escape', 5, () => 0);    // not supported
 }

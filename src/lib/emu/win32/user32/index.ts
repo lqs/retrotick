@@ -1,3 +1,4 @@
+import { registerUpdateRegion } from './update-region';
 import type { Emulator } from '../../emulator';
 import { registerRegisterClass } from './register-class';
 import { registerCreateWindow } from './create-window';
@@ -12,6 +13,8 @@ import { registerMenu } from './menu';
 import { registerResource } from './resource';
 import { registerLoadImage } from './load-image';
 import { registerCursor } from './cursor';
+import { registerDrawState } from './draw-state';
+import { registerMdi } from './mdi';
 import { registerIcon } from './icon';
 import { registerInput } from './input';
 import { registerWindowLong } from './window-long';
@@ -22,6 +25,11 @@ import { registerScroll } from './scroll';
 import { registerFocus } from './focus';
 import { registerMisc } from './misc';
 import { registerSystemParameters } from './system-parameters';
+import { registerScrollWindow } from './scroll-window';
+import { registerCharTypes } from './char-types';
+import { registerAccelerators } from './accelerators';
+import { registerInputState } from './input-state';
+import { registerSystemMetrics } from './system-metrics';
 import { registerClipboard } from './clipboard';
 
 export type { WindowInfo, WndClassInfo } from './types';
@@ -33,6 +41,7 @@ export function registerUser32(emu: Emulator): void {
   registerWndProc(emu);
   registerHooks(emu);
   registerPaint(emu);
+  registerUpdateRegion(emu);
   registerDialog(emu);
   registerTimer(emu);
   registerRect(emu);
@@ -42,6 +51,8 @@ export function registerUser32(emu: Emulator): void {
   registerInput(emu);
   registerCursor(emu);
   registerIcon(emu);
+  registerDrawState(emu);
+  registerMdi(emu);
   registerWindowLong(emu);
   registerClassLong(emu);
   registerFindWindow(emu);
@@ -50,5 +61,10 @@ export function registerUser32(emu: Emulator): void {
   registerFocus(emu);
   registerMisc(emu);
   registerSystemParameters(emu);
+  registerSystemMetrics(emu);
   registerClipboard(emu);
+  registerScrollWindow(emu);
+  registerCharTypes(emu);
+  registerAccelerators(emu);
+  registerInputState(emu);
 }

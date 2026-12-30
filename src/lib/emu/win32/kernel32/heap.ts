@@ -113,6 +113,8 @@ export function registerHeap(emu: Emulator): void {
     return 1;
   });
 
+  kernel32.register('LocalHandle', 1, () => emu.readArg(0));
+
   kernel32.register('LocalSize', 1, () => {
     const hMem = emu.readArg(0);
     return emu.heapSize(hMem);

@@ -1,10 +1,16 @@
+import type { ComponentChildren } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import { disabledTextStyle } from './styles';
 import type { MenuResult, MenuItem } from '../../lib/pe/types';
 import { formatMnemonic } from '../../lib/format';
 
-export function MenuDropdown({ items, onCommand, onClose, isSubmenu, x, y }: {
+/** What follows a tab or a backspace goes to the right side of a menu */
+const COLUMN = /[\t\u0008]/;
+
+export function MenuDropdown({ items, onCommand, onClose, onOpenSubmenu, isSubmenu, x, y }: {
   items: MenuItem[];
+  /** Another menu is about to open out of this one */
+  onOpenSubmenu?: (handle: number, index: number) => void;
   onCommand: (id: number) => void;
   onClose: () => void;
   isSubmenu?: boolean;
@@ -66,6 +72,7 @@ export function MenuDropdown({ items, onCommand, onClose, isSubmenu, x, y }: {
             }}
             onPointerEnter={() => {
               setHoverIdx(j);
+              if (child.children && openSub !== j) onOpenSubmenu?.(child.handle ?? 0, j);
               setOpenSub(child.children ? j : null);
             }}
             onPointerUp={(e) => {
@@ -85,15 +92,15 @@ export function MenuDropdown({ items, onCommand, onClose, isSubmenu, x, y }: {
             {child.isChecked && (
               <span style={{ position: 'absolute', left: '6px', width: '14px', textAlign: 'center' }}>{'\u2713'}</span>
             )}
-            <span style={{ flex: 1 }}>{formatMnemonic(child.text.split('\t')[0])}</span>
-            {child.text.includes('\t') && (
-              <span style={{ marginLeft: '16px', opacity: 0.7 }}>{child.text.split('\t')[1]}</span>
+            <span style={{ flex: 1 }}>{formatMnemonic(child.text.split(COLUMN)[0])}</span>
+            {COLUMN.test(child.text) && (
+              <span style={{ marginLeft: '16px', opacity: 0.7 }}>{child.text.split(COLUMN)[1].trim()}</span>
             )}
             {child.children && (
               <span style={{ marginLeft: '8px', fontSize: '8px', flexShrink: 0 }}>{'\u25BA'}</span>
             )}
             {openSub === j && child.children && (
-              <MenuDropdown items={child.children} onCommand={onCommand} onClose={onClose} isSubmenu />
+              <MenuDropdown items={child.children} onCommand={onCommand} onClose={onClose} onOpenSubmenu={onOpenSubmenu} isSubmenu />
             )}
           </div>
         );
@@ -102,14 +109,25 @@ export function MenuDropdown({ items, onCommand, onClose, isSubmenu, x, y }: {
   );
 }
 
-export function MenuBar({ menus, onCommand, onFocus, onMenuOpen }: { menus: MenuResult[]; onCommand: (id: number) => void; onFocus?: () => void; onMenuOpen?: (index: number) => void }) {
+export function MenuBar({ menus, onCommand, onFocus, onMenuOpen, onOpenSubmenu, buttons }: { buttons?: ComponentChildren; menus: MenuResult[]; onOpenSubmenu?: (handle: number, index: number) => void; onCommand: (id: number) => void; onFocus?: () => void; onMenuOpen?: (index: number) => void }) {
   const [openIdx, setOpenIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (openIdx === null) return;
     const close = () => setOpenIdx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
     const timer = setTimeout(() => document.addEventListener('pointerdown', close), 0);
-    return () => { clearTimeout(timer); document.removeEventListener('pointerdown', close); };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey, true);
+    };
   }, [openIdx]);
 
   if (menus.length === 0) return null;
@@ -161,10 +179,12 @@ export function MenuBar({ menus, onCommand, onFocus, onMenuOpen }: { menus: Menu
               items={item.children}
               onCommand={onCommand}
               onClose={() => setOpenIdx(null)}
+              onOpenSubmenu={onOpenSubmenu}
             />
           )}
         </div>
       ))}
+      {buttons}
     </div>
   );
 }

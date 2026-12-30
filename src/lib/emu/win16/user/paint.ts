@@ -2,6 +2,7 @@ import { releaseFrameDC } from '../../frame-dc';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { getClientSize, getNonClientMetrics } from '../../win32/user32/_helpers';
+import { ansiLength } from '../../memory';
 import type { Win16UserHelpers } from './index';
 
 // Win16 USER module — Painting & DC
@@ -76,7 +77,7 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
   user.register('GetWindowTextLength', 2, () => {
     const hWnd = emu.readArg16(0);
     const wnd = emu.handles.get<WindowInfo>(hWnd);
-    return wnd?.title?.length || 0;
+    return ansiLength(wnd?.title ?? '');
   }, 38);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -145,7 +146,7 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
         // UpdateWindow sends WM_PAINT synchronously (bypasses queue)
         wnd.needsPaint = false;
         wnd.needsErase = false;
-        return emu.callWndProc16(wnd.wndProc, hWnd, 0x000F, 0, 0);
+        return emu.tailCallWndProc16(wnd.wndProc, hWnd, 0x000F, 0, 0);
       }
     }
     return 0;

@@ -173,8 +173,7 @@ export function App() {
   }, []);
 
   const getZIndex = useCallback((id: number) => {
-    const idx = focusHistory.current.indexOf(id);
-    return 100 + (idx >= 0 ? idx : 0);
+    return 100 + focusHistory.current.indexOf(id); // below all others when it never had the focus
   }, []);
 
   const handleRunExe = useCallback((arrayBuffer: ArrayBuffer, peInfo: PEInfo, additionalFiles?: Map<string, ArrayBuffer>, exeName: string = 'unknown', commandLine?: string, onSetupEmulator?: (emu: Emulator) => void) => {

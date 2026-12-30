@@ -1,12 +1,18 @@
+import { intersect, isEmpty, subtract, type Box } from './rect-list';
+import { isToolbar } from './win32/user32/toolbar';
+import { isPaintedStatusBar, isStatusBar } from './win32/user32/status-bar';
+import { invalidate } from './update-area';
 import type { Emulator, ControlOverlay } from './emulator';
 import { pixelBaseline } from '../gdi';
+import { moveBy, restoreState, saveState } from './window-surface';
 import type { WindowInfo } from './win32/user32/index';
 import type { BrushInfo } from './win32/gdi32/types';
-import { getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
+import { SB_CTL, SB_HORZ, SB_VERT, SCROLL_BAR_SIZE, isPaintedListView, scrollBarView, windowBars } from './win32/user32/scroll-bars';
+import { clientInset, clientSize, getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
 import { secondaryWindows, isSecondaryWindow } from './win32/user32/top-level';
 import {
   WM_ERASEBKGND, WM_CTLCOLORSTATIC, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
-  ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED,
+  WS_CLIPCHILDREN, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED,
 } from './win32/types';
 
 /** Send WM_CTLCOLORSTATIC to parent and return CSS color string if a valid brush is returned */
@@ -105,10 +111,10 @@ export function fillTextBitmap(
 export function notifyControlOverlays(emu: Emulator): void {
   notifyPopups(emu);
   const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-  if (!wnd?.childList || !emu.onControlsChanged) return;
+  if (!wnd || !emu.onControlsChanged) return;
   const allChildren: CollectedChild[] = [];
   collectChildren(emu, wnd, 0, 0, allChildren);
-  const overlays = buildOverlays(emu, allChildren);
+  const overlays = buildOverlays(emu, allChildren, wnd);
   emu.onControlsChanged(overlays);
 }
 
@@ -122,21 +128,63 @@ function notifyPopups(emu: Emulator): void {
     return {
       hwnd: wnd.hwnd, title: wnd.title, x: wnd.x, y: wnd.y,
       clientW: cw, clientH: ch, style: wnd.style,
-      controls: buildOverlays(emu, children),
+      controls: buildOverlays(emu, children, wnd),
     };
   }));
 }
 
-const DOM_CLASSES = ['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'MSCTLS_TRACKBAR32', 'MSCTLS_PROGRESS32', 'MSCTLS_HOTKEY32', 'RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT', 'SYSTABCONTROL32', 'SYSLISTVIEW32', 'MSCTLS_STATUSBAR32', 'MSCTLS_STATUSBAR', 'SYSTREEVIEW32'];
+const DOM_CLASSES = ['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'MSCTLS_TRACKBAR32', 'MSCTLS_PROGRESS32', 'SYSANIMATE32', 'MSCTLS_HOTKEY32', 'RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT', 'SYSTABCONTROL32', 'SYSLISTVIEW32', 'MSCTLS_STATUSBAR32', 'MSCTLS_STATUSBAR', 'SYSTREEVIEW32'];
 
-function buildOverlays(emu: Emulator, allChildren: CollectedChild[]): ControlOverlay[] {
-  const overlays: ControlOverlay[] = [];
+/** The standard scroll bars of a window whose client area starts at (x, y) */
+function standardBars(emu: Emulator, wnd: WindowInfo, x: number, y: number): ControlOverlay[] {
+  const { vertical, horizontal } = windowBars(wnd);
+  if (emu.isNE || (!vertical && !horizontal)) return [];
+  const { cw, ch } = clientSize(wnd);
+  const make = (bar: number, place: { x: number; y: number; width: number; height: number }): ControlOverlay => ({
+    controlId: 0, childHwnd: wnd.hwnd, className: 'SCROLLBAR', ...place, style: 0, exStyle: 0, title: '', checked: 0, fontHeight: 0,
+    trackPos: 0, trackMin: 0, trackMax: 0, scroll: scrollBarView(wnd, bar),
+  });
+  return [
+    ...(vertical ? [make(SB_VERT, { x: x + cw, y, width: SCROLL_BAR_SIZE, height: ch })] : []),
+    ...(horizontal ? [make(SB_HORZ, { x, y: y + ch, width: cw, height: SCROLL_BAR_SIZE })] : []),
+  ];
+}
+
+/** The parts of an MDI child that its client window and the children in front of it leave, relative to its corner */
+function visibleInClient(emu: Emulator, child: WindowInfo, client: WindowInfo): Box[] {
+  const { cw, ch } = clientSize(client), outer = (wnd: WindowInfo): Box => [wnd.x, wnd.y, wnd.x + wnd.width, wnd.y + wnd.height];
+  let boxes = [intersect(outer(child), [0, 0, cw, ch])].filter(box => !isEmpty(box));
+  for (const hwnd of client.childList ?? []) { // from the top down
+    if (hwnd === child.hwnd) break;
+    const other = emu.handles.get<WindowInfo>(hwnd);
+    if (other?.visible) boxes = subtract(boxes, outer(other));
+  }
+  return boxes.map(([l, t, r, b]): Box => [l - child.x, t - child.y, r - child.x, b - child.y]);
+}
+
+function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: WindowInfo): ControlOverlay[] {
+  const overlays: ControlOverlay[] = standardBars(emu, root, 0, 0);
   const mdiChildMap = new Map<number, ControlOverlay>();
 
-  for (const { hwnd: childHwnd, info: child, ox, oy, isMdiChild, mdiParentHwnd } of allChildren) {
+  /** Put a control into an MDI child, relative to the client area of that */
+  const nest = (overlay: ControlOverlay, parent: ControlOverlay) => {
+    const { bw, captionH } = getNonClientMetrics(parent.style, false, emu.isNE);
+    overlay.x -= parent.x + bw;
+    overlay.y -= parent.y + bw + captionH;
+    parent.mdiChildren!.push(overlay);
+  };
+
+  for (const { hwnd: childHwnd, info: child, ox, oy, isMdiChild, mdiParentHwnd, covers } of allChildren) {
     const controlId = child.controlId ?? 0;
     const cn = child.classInfo.className.toUpperCase();
     if (cn === '#32770') continue;
+    if (!emu.isNE) {
+      const inset = clientInset(child);
+      const bars = standardBars(emu, child, child.x + ox + inset.x, child.y + oy + inset.y);
+      const parent = mdiChildMap.get(mdiParentHwnd ?? 0);
+      if (parent) bars.forEach(bar => nest(bar, parent)); else overlays.push(...bars);
+      if ((isStatusBar(child) && isPaintedStatusBar(child)) || isPaintedListView(child) || isToolbar(child)) continue;
+    }
     // MDI children bypass the custom-wndProc filter (they need a DOM overlay for title bar/frame)
     if (!isMdiChild) {
       if (child.wndProc && !DOM_CLASSES.includes(cn) && !child.classInfo.baseClassName) continue;
@@ -153,6 +201,12 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[]): ControlOve
       trackMin: child.trackMin ?? 0,
       trackMax: child.trackMax ?? 100,
     };
+    if (covers.length) {
+      const [x, y] = [child.x + ox, child.y + oy], whole: Box[] = [[0, 0, child.width, child.height]];
+      const left = covers.reduce((boxes, [l, t, r, b]) => subtract(boxes, [l - x, t - y, r - x, b - y]), whole);
+      if (!left.length) continue;
+      overlay.uncovered = left;
+    }
     if (cn === 'STATIC') {
       const bg = getCtlColorStatic(emu, child, childHwnd);
       if (bg) overlay.bgColor = bg;
@@ -172,6 +226,9 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[]): ControlOve
     if (child.listItems) overlay.listItems = child.listItems;
     if (child.statusTexts) overlay.statusTexts = child.statusTexts;
     if (child.statusParts) overlay.statusParts = child.statusParts;
+    if (child.selfPainted) overlay.selfPainted = true;
+    if (child.animation) overlay.animation = child.animation;
+    if (cn === 'SCROLLBAR' && !emu.isNE) overlay.scroll = scrollBarView(child, SB_CTL);
     if (child.tabItems) overlay.tabItems = child.tabItems;
     if (child.tabSelectedIndex !== undefined) overlay.tabSelectedIndex = child.tabSelectedIndex;
 
@@ -180,7 +237,7 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[]): ControlOve
       overlay.mdiChildren = [];
       // Check if this MDI child is the active one
       const mdiClient = emu.handles.get<WindowInfo>(child.parent);
-      if (mdiClient && (mdiClient as any).mdiActiveChild === childHwnd) {
+      if (mdiClient && mdiClient.mdiActiveChild === childHwnd) {
         overlay.isMdiActive = true;
       }
       if (child.maximized) overlay.isMdiMaximized = true;
@@ -189,6 +246,7 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[]): ControlOve
       // ox/oy already include mdiClient.x/y (set at collectChildren line 166)
       if (mdiClient) {
         overlay.mdiClientRect = { x: ox, y: oy, w: mdiClient.width, h: mdiClient.height };
+        if (!emu.isNE) overlay.mdiVisible = visibleInClient(emu, child, mdiClient);
       }
       mdiChildMap.set(childHwnd, overlay);
       overlays.push(overlay);
@@ -196,10 +254,7 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[]): ControlOve
       // Nest inside MDI parent with position relative to the client area
       const parentOverlay = mdiChildMap.get(mdiParentHwnd);
       if (parentOverlay) {
-        const { bw, captionH } = getNonClientMetrics(parentOverlay.style, false, emu.isNE);
-        overlay.x = overlay.x - parentOverlay.x - bw;
-        overlay.y = overlay.y - parentOverlay.y - bw - captionH;
-        parentOverlay.mdiChildren!.push(overlay);
+        nest(overlay, parentOverlay);
       } else {
         overlays.push(overlay);
       }
@@ -217,12 +272,25 @@ interface CollectedChild {
   oy: number;
   isMdiChild?: boolean;
   mdiParentHwnd?: number;
+  /** Dialogs in front of it, in the coordinates of the root window */
+  covers: Box[];
+}
+
+/** The dialogs among the children of a window that lie in front of one of them */
+function dialogsAbove(emu: Emulator, parent: WindowInfo, hwnd: number, x: number, y: number): Box[] {
+  const list = parent.childList ?? [], at = list.indexOf(hwnd);
+  return (emu.isNE ? list.slice(at + 1) : list.slice(0, at)).flatMap((other): Box[] => {
+    const wnd = emu.handles.get<WindowInfo>(other);
+    if (!wnd?.visible || wnd.classInfo?.className !== '#32770') return [];
+    return [[x + wnd.x, y + wnd.y, x + wnd.x + wnd.width, y + wnd.y + wnd.height]];
+  });
 }
 
 /** Recursively collect all visible children from a window and its child dialogs */
-function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offsetY: number, out: CollectedChild[], mdiParentHwnd?: number): void {
+function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offsetY: number, out: CollectedChild[], mdiParentHwnd?: number, covers: Box[] = []): void {
   if (!wnd.childList) return;
-  for (const childHwnd of wnd.childList) {
+  // In the order of creation, so that controls on the page do not change places
+  for (const childHwnd of emu.isNE ? wnd.childList : [...wnd.childList].sort((a, b) => a - b)) {
     const child = emu.handles.get<WindowInfo>(childHwnd);
     if (!child) continue;
     // MDICLIENT: always recurse into it (structural container for MDI children)
@@ -230,12 +298,12 @@ function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offset
     if (cn === 'MDICLIENT') {
       if (child.childList && child.childList.length > 0) {
         // MDICLIENT's direct children are MDI child windows
-        for (const mdiChildHwnd of child.childList) {
+        for (const mdiChildHwnd of emu.isNE ? child.childList : [...child.childList].reverse()) { // from the bottom up
           const mdiChild = emu.handles.get<WindowInfo>(mdiChildHwnd);
           if (!mdiChild) continue;
           // Include minimized MDI children (they render as small title bars)
           if (!mdiChild.visible && !mdiChild.minimized) continue;
-          out.push({ hwnd: mdiChildHwnd, info: mdiChild, ox: offsetX + child.x, oy: offsetY + child.y, isMdiChild: true });
+          out.push({ hwnd: mdiChildHwnd, info: mdiChild, ox: offsetX + child.x, oy: offsetY + child.y, isMdiChild: true, covers });
           // Recurse into MDI child's children (skip if minimized — no client area visible)
           if (!mdiChild.minimized && mdiChild.childList && mdiChild.childList.length > 0) {
             const { bw, captionH } = getNonClientMetrics(mdiChild.style, !!mdiChild.hMenu, emu.isNE);
@@ -248,8 +316,9 @@ function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offset
       }
       continue;
     }
-    if (!child.visible) continue;
-    out.push({ hwnd: childHwnd, info: child, ox: offsetX, oy: offsetY, mdiParentHwnd });
+    if (!child.visible || child.comboPart) continue;
+    const above = [...covers, ...dialogsAbove(emu, wnd, childHwnd, offsetX, offsetY)];
+    out.push({ hwnd: childHwnd, info: child, ox: offsetX, oy: offsetY, mdiParentHwnd, covers: above });
     // Recurse into child's children (e.g. tab pages, toolbar controls)
     if (child.childList && child.childList.length > 0) {
       let childOffY = offsetY + child.y;
@@ -262,7 +331,8 @@ function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offset
       if (internalH && internalH > child.height) {
         childOffY += Math.round((internalH - child.height) / 5);
       }
-      collectChildren(emu, child, offsetX + child.x, childOffY, out, mdiParentHwnd);
+      const inset = emu.isNE ? { x: 0, y: 0 } : clientInset(child);
+      collectChildren(emu, child, offsetX + child.x + inset.x, childOffY + inset.y, out, mdiParentHwnd, above);
     }
   }
 }
@@ -287,7 +357,7 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
   // CompanionCanvas elements and sets wnd.domCanvas via ref callbacks.
   // This ensures sendDrawItem can draw directly to the companion canvas.
   if (emu.onControlsChanged && !popup) {
-    const overlays = buildOverlays(emu, allChildren);
+    const overlays = buildOverlays(emu, allChildren, wnd);
     if (overlays.length > 0) {
       emu.onControlsChanged(overlays);
     }
@@ -307,12 +377,15 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
     }
     // Custom-class child controls with their own wndProc: send WM_PAINT
     if (child.wndProc && !['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT'].includes(className)) {
-      child.needsPaint = true;
+      // The parent's painting left these alone
+      if (!emu.isNE && wnd.style & WS_CLIPCHILDREN) continue;
+      invalidate(child, null, !emu.isNE);
+      if (child.wndProc === emu._builtinWndProcA) continue; // painted in its turn
       // Safety net: pop any leaked ctx.save() from previous child paints.
       // releaseChildDC uses dc.saveLevel to pop x86 SaveDC saves, but some
       // saves may slip through (e.g. StretchBlt internal save/restore on the
       // shared canvas). Popping stale saves prevents clip accumulation.
-      if (emu.canvasCtx && !popup) {
+      if (emu.isNE && emu.canvasCtx && !popup) {
         for (let i = 0; i < 20; i++) emu.canvasCtx.restore();
       }
       if (emu.isNE) {
@@ -360,8 +433,8 @@ function sendDrawItem(emu: Emulator, parentHwnd: number, parentWnd: WindowInfo, 
   const dc = emu.getDC(hdc);
   if (dc && !useDomCanvas) {
     // Apply translate so drawing at (0,0) maps to (child.x, child.y) on canvas
-    dc.ctx.save();
-    dc.ctx.translate(child.x, child.y);
+    saveState(dc);
+    moveBy(dc, child.x, child.y);
   }
 
   // Windows prepares the DC via WM_CTLCOLORBTN before WM_DRAWITEM:
@@ -415,6 +488,6 @@ function sendDrawItem(emu: Emulator, parentHwnd: number, parentWnd: WindowInfo, 
 
   // Restore DC transform
   if (dc && !useDomCanvas) {
-    dc.ctx.restore();
+    restoreState(dc);
   }
 }

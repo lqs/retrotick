@@ -35,6 +35,7 @@ function focusField(emu: Emulator, hwnd: number): void {
 /** Move the keyboard focus; returns the window that had it */
 export function setFocus(emu: Emulator, hwnd: number): number {
   const prev = emu.focusedWindow;
+  hwnd = emu.handles.get<WindowInfo>(hwnd)?.comboEdit ?? hwnd; // a combo box passes it on
   focusField(emu, hwnd);
   if (hwnd === prev) return prev;
   const top = hwnd ? topLevelOf(emu, hwnd) : null;

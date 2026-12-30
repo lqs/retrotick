@@ -1,3 +1,4 @@
+import { longPath } from '../short-names';
 import type { Emulator } from '../emulator';
 
 /** Valid DOS drive letters in the emulator (C, D, E). */
@@ -65,5 +66,5 @@ export function dosResolvePath(emu: Emulator, input: string): string {
       resolved = normalizeDosPath(resolved);
     }
   }
-  return resolved;
+  return longPath(emu.fs, resolved).toUpperCase();
 }

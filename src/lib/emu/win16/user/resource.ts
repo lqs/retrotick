@@ -57,15 +57,7 @@ export function registerWin16UserResource(emu: Emulator, user: Win16Module, h: W
     const [hInstance, uID, lpBuffer, nBufferMax] = emu.readPascalArgs16([2, 2, 4, 2]);
     const str = emu.loadNEString(uID);
     // console.log(`[WIN16] LoadString id=${uID} → "${str}" (maxLen=${nBufferMax})`);
-    if (lpBuffer && nBufferMax > 0) {
-      const maxCopy = Math.min(str.length, nBufferMax - 1);
-      for (let i = 0; i < maxCopy; i++) {
-        emu.memory.writeU8(lpBuffer + i, str.charCodeAt(i));
-      }
-      emu.memory.writeU8(lpBuffer + maxCopy, 0);
-      return maxCopy;
-    }
-    return 0;
+    return emu.memory.writeAnsi(lpBuffer, str, nBufferMax);
   }, 176);
 
   // ───────────────────────────────────────────────────────────────────────────

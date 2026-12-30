@@ -4,7 +4,11 @@ import { rvaToFileOffset } from '../pe/read';
 export function buildNEThunkTable(emu: Emulator): void {
   if (!emu.ne) return;
 
+  const ordinals = new Map([...emu.ordinalNames].map(([key, name]) => [`${key.split(':')[0]}:${name}`.toUpperCase(), Number(key.split(':')[1])]));
   for (const [addr, info] of emu.ne.apiMap) {
+    // Functions are defined by ordinal, but may be imported by name
+    const ordinal = info.ordinal ? 0 : ordinals.get(`${info.dll}:${info.name}`.toUpperCase());
+    if (ordinal && !emu.apiDefs.has(`${info.dll}:${info.name}`)) { info.name = `ord_${ordinal}`; info.ordinal = ordinal; }
     const key = `${info.dll}:${info.name}`;
     const def = emu.apiDefs.get(key);
     const stackBytes = def?.stackBytes ?? 0;

@@ -4,6 +4,9 @@ import { registerDCState } from './dc-state';
 import { registerMapMode } from './map-mode';
 import { registerGetDIBits } from './get-dibits';
 import { registerSelect } from './select';
+import { registerGetObject } from './get-object';
+import { registerTextMetrics } from './text-metrics';
+import { registerBitmapBits } from './bitmap-bits';
 import { registerBitmap } from './bitmap';
 import { registerDraw } from './draw';
 import { registerText } from './text';
@@ -12,9 +15,10 @@ import { registerGlyphs } from './glyphs';
 import { registerFontEnum } from './font-enum';
 import { registerFontResource } from './font-resource';
 import { registerBrush } from './brush';
+import { registerClip } from './clip';
 import { registerRegion } from './region';
 import { registerPalette } from './palette';
-import { registerMetafile } from './metafile';
+import { registerMetafile } from './metafile/index';
 
 export type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './types';
 
@@ -25,6 +29,9 @@ export function registerGdi32(emu: Emulator): void {
   registerGetDIBits(emu);
   registerSelect(emu);
   registerBitmap(emu);
+  registerBitmapBits(emu);
+  registerGetObject(emu);
+  registerTextMetrics(emu);
   registerDraw(emu);
   registerText(emu);
   registerTextOut(emu);
@@ -32,6 +39,7 @@ export function registerGdi32(emu: Emulator): void {
   registerFontEnum(emu);
   registerFontResource(emu);
   registerBrush(emu);
+  registerClip(emu);
   registerRegion(emu);
   registerPalette(emu);
   registerMetafile(emu);

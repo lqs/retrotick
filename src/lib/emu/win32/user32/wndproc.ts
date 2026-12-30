@@ -1,3 +1,5 @@
+import { startPaint } from './update-region';
+import { destroyWindow } from './destroy-window';
 import { cursorParent, setClassCursor } from './cursor';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
@@ -42,12 +44,9 @@ export function registerWndProc(emu: Emulator): void {
 
   // Expose for use by other modules (e.g. comdlg32 FindTextW)
   emu.registerWindowMessage = registerMessage;
+  emu.windowMessageName = atom => [...registeredMessages].find(([, value]) => value === atom)?.[0];
 
-  const defWindowProc = (wide: boolean): number | undefined => {
-    const hwnd = emu.readArg(0);
-    const message = emu.readArg(1);
-    const wParam = emu.readArg(2);
-    const lParam = emu.readArg(3);
+  const defWindowProc = (wide: boolean, hwnd = emu.readArg(0), message = emu.readArg(1), wParam = emu.readArg(2), lParam = emu.readArg(3)): number | undefined => {
 
     switch (message) {
       case WM_SYSCOMMAND: {
@@ -76,25 +75,7 @@ export function registerWndProc(emu: Emulator): void {
         return 0;
       }
       case WM_CLOSE: {
-        // Real Windows: DefWindowProc calls DestroyWindow(hwnd) synchronously
-        const closeWnd = emu.handles.get<WindowInfo>(hwnd);
-        if (closeWnd && closeWnd.wndProc) {
-          emu.callWndProc(closeWnd.wndProc, hwnd, WM_DESTROY, 0, 0);
-          emu.callWndProc(closeWnd.wndProc, hwnd, WM_NCDESTROY, 0, 0);
-        }
-        // Remove from parent's child list
-        if (closeWnd && closeWnd.parent) {
-          const parentWnd = emu.handles.get<WindowInfo>(closeWnd.parent);
-          if (parentWnd?.childList) {
-            const idx = parentWnd.childList.indexOf(hwnd);
-            if (idx >= 0) parentWnd.childList.splice(idx, 1);
-          }
-        }
-        if (hwnd === emu.mainWindow) {
-          console.log(`[WND] mainWindow 0x${hwnd.toString(16)} destroyed via DefWindowProc(WM_CLOSE)`);
-          emu.mainWindow = 0;
-        }
-        emu.handles.free(hwnd);
+        destroyWindow(emu, hwnd);
         return 0;
       }
       case WM_NCCREATE:
@@ -134,12 +115,11 @@ export function registerWndProc(emu: Emulator): void {
         }
         return 1;
       }
-      case WM_PAINT: {
-        // Default WM_PAINT: just validate the region
-        const hdc = emu.beginPaint(hwnd);
-        if (hdc) emu.endPaint(hwnd, hdc);
-        return 0;
-      }
+      case WM_PAINT:
+        return startPaint(emu, hwnd, hdc => {
+          if (hdc) emu.endPaint(hwnd, hdc);
+          return 0;
+        });
       case WM_SETCURSOR: {
         const parent = cursorParent(emu, hwnd);
         if (!parent) return setClassCursor(emu, wParam, lParam);
@@ -165,6 +145,7 @@ export function registerWndProc(emu: Emulator): void {
         return 0;
     }
   };
+  emu.defWindowProc = defWindowProc;
   user32.register('DefWindowProcA', 4, () => defWindowProc(false));
   user32.register('DefWindowProcW', 4, () => defWindowProc(true));
 
@@ -230,10 +211,6 @@ export function registerWndProc(emu: Emulator): void {
   user32.register('DefDlgProcA', 4, defDlgProc);
   user32.register('DefDlgProcW', 4, defDlgProc);
 
-  user32.register('DefFrameProcA', 5, () => 0);
-  user32.register('DefFrameProcW', 5, () => 0);
-  user32.register('DefMDIChildProcA', 4, () => 0);
-  user32.register('DefMDIChildProcW', 4, () => 0); // MDI child proc, return 0
   user32.register('RegisterWindowMessageA', 1, () => {
     const lpString = emu.readArg(0);
     const name = emu.memory.readCString(lpString);
@@ -254,5 +231,4 @@ export function registerWndProc(emu: Emulator): void {
     const name = emu.memory.readUTF16String(lpString);
     return registerMessage(name);
   });
-  user32.register('TranslateMDISysAccel', 2, () => 0);
 }

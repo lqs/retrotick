@@ -48,7 +48,7 @@ export function Static({ style, text, fontCSS, bgColor, imageContent, iconUrl, b
   // Text types: left, center, right, simple, leftnowordwrap
   if (ssType === SS_LEFT || ssType === SS_CENTER || ssType === SS_RIGHT || ssType === SS_SIMPLE || ssType === SS_LEFTNOWORDWRAP) {
     const align = ssType === SS_CENTER ? 'center' : ssType === SS_RIGHT ? 'right' : 'left';
-    const wrap = (ssType === SS_SIMPLE || ssType === SS_LEFTNOWORDWRAP) ? 'nowrap' : 'normal';
+    const wrap = (ssType === SS_SIMPLE || ssType === SS_LEFTNOWORDWRAP) ? 'pre' : 'pre-wrap';
     return (
       <div style={{
         width: '100%', height: '100%', font: fontCSS,
@@ -58,7 +58,7 @@ export function Static({ style, text, fontCSS, bgColor, imageContent, iconUrl, b
         ...(bgColor ? { backgroundColor: bgColor } : {}),
         ...(sunken ? { borderTop: '1px solid #808080', borderLeft: '1px solid #808080', borderBottom: '1px solid #FFF', borderRight: '1px solid #FFF' } : {}),
       }}>
-        {formatMnemonic(text || '')}
+        <div style={{ textAlign: align }}>{formatMnemonic((text || '').replace(/\r\n?/g, '\n'))}</div>
       </div>
     );
   }

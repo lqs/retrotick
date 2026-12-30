@@ -1,4 +1,6 @@
+import { SEM_NOOPENFILEERRORBOX } from '../types';
 import type { Emulator, LoadedLibrary } from '../../emulator';
+import { builtinModule, builtinModuleName } from './builtin-modules';
 import { encodeMBCS } from '../../memory';
 import type { FileInfo } from '../../file-manager';
 import { scanImportDLLs } from '../../v86/pe-loader';
@@ -7,6 +9,8 @@ const DLL_PROCESS_ATTACH = 1;
 
 // DLLs that provide built-in window classes and need no real binary
 const builtinDlls = new Set(['riched20.dll', 'riched32.dll', 'msftedit.dll']);
+
+const ERROR_MOD_NOT_FOUND = 126;
 
 function hasRegisteredApis(emu: Emulator, dllName: string): boolean {
   if (builtinDlls.has(dllName.toLowerCase())) return true;
@@ -18,7 +22,7 @@ function hasRegisteredApis(emu: Emulator, dllName: string): boolean {
 }
 
 /** Folders in which Windows looks for a DLL: the one named with it, the program's, the current one, PATH */
-function searchFolders(emu: Emulator, folder: string): string[] {
+export function searchFolders(emu: Emulator, folder: string): string[] {
   const path = (emu.envVars.get('PATH') ?? '').split(';');
   const folders = [folder, emu.exePath.replace(/[^\\]*$/, ''), emu.fs.resolvePath('.'), ...path].filter(Boolean);
   return [...new Set(folders.map(f => (f.endsWith('\\') ? f : f + '\\')))];
@@ -55,7 +59,10 @@ function isInMemory(emu: Emulator, basename: string): boolean {
 function startLibrary(emu: Emulator, library: LoadedLibrary | null, next = 0): number | undefined {
   const start = library?.starts[next];
   if (!start) return library?.base ?? 0;
-  return emu.tailCall(start.entryVA, [start.hModule, DLL_PROCESS_ATTACH, 0], () => startLibrary(emu, library, next + 1));
+  return emu.tailCall(start.entryVA, [start.hModule, DLL_PROCESS_ATTACH, 0], () => {
+    emu.startedLibraries.push(start);
+    return startLibrary(emu, library, next + 1);
+  });
 }
 
 /** Load a DLL and run its DllMain; undefined when its code has to run, or its file has to be fetched, first */
@@ -75,12 +82,12 @@ function loadDll(emu: Emulator, rawName: string): number | undefined {
   }
 
   // System DLLs implemented by the emulator have no image of their own
-  if (hasRegisteredApis(emu, basename)) return emu.pe.imageBase;
+  if (hasRegisteredApis(emu, basename)) return builtinModule(emu, basename);
   if (!emu.missingDlls.includes(basename)) {
     emu.missingDlls.push(basename);
     console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
     // A program that looks in a certain folder tries whether there is a part of its own that may be missing
-    if (!folder) emu.onMissingDll?.(basename);
+    if (!folder && !(emu.errorMode & SEM_NOOPENFILEERRORBOX)) emu.onMissingDll?.(basename);
   }
   return 0;
 }
@@ -101,21 +108,19 @@ function findExport(emu: Emulator, hModule: number, funcName: string, ordinal: n
 export function registerModule(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
-  kernel32.register('GetModuleHandleA', 1, () => {
-    const namePtr = emu.readArg(0);
-    if (namePtr === 0) return emu.pe.imageBase;
-    const name = emu.memory.readCString(namePtr).replace(/^.*[\\/]/, '').toLowerCase();
-    const mod = emu.loadedModules.get(name);
-    return mod ? mod.base : emu.pe.imageBase;
-  });
-
-  kernel32.register('GetModuleHandleW', 1, () => {
-    const namePtr = emu.readArg(0);
-    if (namePtr === 0) return emu.pe.imageBase;
-    const name = emu.memory.readUTF16String(namePtr).replace(/^.*[\\/]/, '').toLowerCase();
-    const mod = emu.loadedModules.get(name);
-    return mod ? mod.base : emu.pe.imageBase;
-  });
+  /** Handle of a module that is in memory; those the emulator implements have no image of their own */
+  const moduleHandle = (path: string): number => {
+    let name = path.replace(/^.*[\\/]/, '').toLowerCase();
+    if (!name.includes('.')) name += '.dll';
+    const loaded = emu.loadedModules.get(name);
+    if (loaded) return loaded.base;
+    if (name === emu.exeName.replace(/^.*[\\/]/, '').toLowerCase()) return emu.pe.imageBase;
+    if (hasRegisteredApis(emu, name)) return builtinModule(emu, name);
+    emu.lastError = ERROR_MOD_NOT_FOUND;
+    return 0;
+  };
+  kernel32.register('GetModuleHandleA', 1, () => (emu.readArg(0) ? moduleHandle(emu.memory.readCString(emu.readArg(0))) : emu.pe.imageBase));
+  kernel32.register('GetModuleHandleW', 1, () => (emu.readArg(0) ? moduleHandle(emu.memory.readUTF16String(emu.readArg(0))) : emu.pe.imageBase));
 
   /** Files that come with a program are named from the same root as the program itself */
   function dllPath(name: string): string {
@@ -126,6 +131,8 @@ export function registerModule(emu: Emulator): void {
   }
 
   function getModuleFileName(hModule: number): string {
+    const builtin = builtinModuleName(emu, hModule);
+    if (builtin) return `C:\\WINDOWS\\SYSTEM32\\${builtin.toUpperCase()}`;
     // hModule 0 or matching imageBase = this exe
     if (hModule === 0 || hModule === emu.pe.imageBase) {
       return emu.exePath;
@@ -183,11 +190,11 @@ export function registerModule(emu: Emulator): void {
     }
 
     // Implemented by the emulator: the module handle narrows the search when it names a real image
-    let dllName = '';
+    let dllName = builtinModuleName(emu, hModule) ?? '';
     for (const [n, m] of emu.loadedModules) {
       if (m.base === hModule || m.imageBase === hModule) { dllName = n; break; }
     }
-    const thunk = emu._kernelGetProcThunk!(dllName, funcName);
+    const thunk = emu._kernelGetProcThunk!(dllName.toUpperCase(), funcName);
     if (thunk) return thunk;
 
     if (!emu._gpaNotFound) emu._gpaNotFound = new Set();
@@ -236,12 +243,10 @@ export function registerModule(emu: Emulator): void {
       // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS or NULL name
       hModule = emu.pe.imageBase;
     } else {
-      const name = emu.memory.readUTF16String(namePtr).replace(/^.*[\\/]/, '').toLowerCase();
-      const mod = emu.loadedModules.get(name);
-      hModule = mod ? mod.base : emu.pe.imageBase;
+      hModule = moduleHandle(emu.memory.readUTF16String(namePtr));
     }
     if (phModule) emu.memory.writeU32(phModule, hModule);
-    return 1;
+    return hModule ? 1 : 0;
   });
 
   kernel32.register('FreeLibrary', 1, () => 1);

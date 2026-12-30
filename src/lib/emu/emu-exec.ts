@@ -1,8 +1,9 @@
 import type { Emulator } from './emulator';
 import type { KernelRuntime } from './v86/kernel-runtime';
+import type { Thread } from './thread';
 import { emuCompleteThunkARM } from './emu-exec-arm';
 import { emuTickDos } from './emu-exec-dos';
-import { emuTick16 } from './emu-exec16';
+import { emuCompleteThunk16, emuTick16 } from './emu-exec16';
 
 // Fast zero-delay scheduler using MessageChannel (avoids setTimeout's 4ms clamping
 // after 5 nested calls).
@@ -16,26 +17,27 @@ export function scheduleImmediate(fn: () => void): void {
 
 /** Finish an API call that was suspended waiting for something; the thunk's own
  *  `ret N` pops the return address and the arguments. */
-export function emuCompleteThunk(emu: Emulator, retVal: number, _stackBytes: number): void {
+export function emuCompleteThunk(emu: Emulator, retVal: number, stackBytes: number): void {
   // Invalidate stale async resume callbacks bound to this suspension
-  if (emu.currentThread) emu.currentThread.suspendSeq++;
+  emu.currentThread?.newSuspension();
   if (emu.isARM) emuCompleteThunkARM(emu, retVal);
+  else if (emu.isNE) emuCompleteThunk16(emu, retVal, stackBytes);
   else (emu._v86Runtime as KernelRuntime).resumeParkedThunk(emu, retVal);
 }
 
-/** Call a stdcall callback with N args and return its result */
-export function emuCallCallback(emu: Emulator, addr: number, args: number[]): number | undefined {
+/** Call a stdcall callback with N args and return its result; `thread` runs it when it waits, else the current one */
+export function emuCallCallback(emu: Emulator, addr: number, args: number[], thread: Thread | null = null): number | undefined {
   if (!addr) return 0;
   // Built-in window procedures are implemented here, no need to go through the guest
   if ((addr === emu._builtinWndProcA || addr === emu._builtinWndProcW) && emu._handleBuiltinMessage) {
     const wide = addr === emu._builtinWndProcW;
     return emu._handleBuiltinMessage(args[0], args[1], args[2], args[3], wide) ?? 0;
   }
-  return (emu._v86Runtime as KernelRuntime).callRing3Callback(addr, args, emu);
+  return (emu._v86Runtime as KernelRuntime).callRing3Callback(addr, args, emu, thread);
 }
 
-export function emuCallWndProc(emu: Emulator, wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
-  return emuCallCallback(emu, wndProc, [hwnd, message, wParam, lParam]);
+export function emuCallWndProc(emu: Emulator, wndProc: number, hwnd: number, message: number, wParam: number, lParam: number, thread: Thread | null = null): number | undefined {
+  return emuCallCallback(emu, wndProc, [hwnd, message, wParam, lParam], thread);
 }
 
 /** Win16 and DOS programs run in slices; Win32 processes are driven by the kernel runtime */

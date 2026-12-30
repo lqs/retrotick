@@ -1,3 +1,8 @@
+import { readGuid } from './ole/com-helpers';
+import { registerClassNames } from './ole/class-names';
+import { registerMonikers } from './ole/monikers';
+import { registerStorage } from './ole/register-storage';
+import { registerUnsupportedOle } from './ole/unsupported';
 import { CLSID_DIRECTMUSIC, createDirectMusicFactory } from './dmusic';
 import { createMultiMediaStreamFactory } from './amstream';
 import { CLSID_AMMULTIMEDIASTREAM } from './amstream/constants';
@@ -10,7 +15,9 @@ export function registerOle32(emu: Emulator): void {
 
   ole32.register('OleInitialize', 1, () => 0);     // S_OK
   ole32.register('OleUninitialize', 0, () => 0);
-  ole32.register('OleBuildVersion', 0, () => 0);
+  // Main version in the high word; programs refuse to run with another one
+  const OLE_MAIN_VERSION = 23, OLE_BUILD = 700;
+  for (const name of ['OleBuildVersion', 'CoBuildVersion']) ole32.register(name, 0, () => (OLE_MAIN_VERSION << 16) | OLE_BUILD);
   const createDirectMusic = createDirectMusicFactory(emu);
   const createMultiMediaStream = createMultiMediaStreamFactory(emu);
   ole32.register('CoCreateInstance', 5, () => {
@@ -48,55 +55,18 @@ export function registerOle32(emu: Emulator): void {
   ole32.register('CoRegisterClassObject', 5, () => 0);
   ole32.register('CoRevokeClassObject', 1, () => 0);
   ole32.register('CoLockObjectExternal', 3, () => 0);
-  ole32.register('CoGetMalloc', 2, () => 0x80004001); // E_NOTIMPL
   ole32.register('OleSetClipboard', 1, () => 0);
   ole32.register('OleIsCurrentClipboard', 1, () => 1); // S_FALSE
   ole32.register('OleFlushClipboard', 0, () => 0);
   ole32.register('OleNoteObjectVisible', 2, () => 0);
-  ole32.register('OleSave', 3, () => 0);
-  ole32.register('OleDraw', 4, () => 0);
   ole32.register('OleCreateMenuDescriptor', 2, () => 0);
   ole32.register('OleDestroyMenuDescriptor', 1, () => 0);
-  ole32.register('CLSIDFromString', 2, () => 0);
-  ole32.register('CreateFileMoniker', 2, () => 0x80004001);
-  ole32.register('CreateStreamOnHGlobal', 3, () => 0x80004001);
-  ole32.register('CreateDataAdviseHolder', 1, () => 0x80004001);
-  ole32.register('CreateOleAdviseHolder', 1, () => 0x80004001);
-  ole32.register('CreateBindCtx', 2, () => 0x80004001);
-  ole32.register('CreateILockBytesOnHGlobal', 3, () => 0x80004001);
-  ole32.register('GetRunningObjectTable', 2, () => 0x80004001);
   ole32.register('ReleaseStgMedium', 1, () => 0);
-  ole32.register('WriteClassStg', 2, () => 0);
-  ole32.register('WriteClassStm', 2, () => 0);
-  ole32.register('WriteFmtUserTypeStg', 3, () => 0);
-  ole32.register('StgCreateDocfile', 4, () => 0x80004001);
-  ole32.register('StgOpenStorage', 6, () => 0x80004001);
-  ole32.register('StgCreateDocfileOnILockBytes', 4, () => 0x80004001);
 
   ole32.register('CoRegisterMessageFilter', 2, () => {
     const _lpMessageFilter = emu.readArg(0);
     const lplpMessageFilter = emu.readArg(1);
     if (lplpMessageFilter) emu.memory.writeU32(lplpMessageFilter, 0);
-    return 0; // S_OK
-  });
-
-  ole32.register('StringFromCLSID', 2, () => {
-    const rclsid = emu.readArg(0);
-    const lplpsz = emu.readArg(1);
-    if (rclsid && lplpsz) {
-      // Format GUID as {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
-      const d1 = emu.memory.readU32(rclsid);
-      const d2 = emu.memory.readU16(rclsid + 4);
-      const d3 = emu.memory.readU16(rclsid + 6);
-      const hex = (v: number, n: number) => v.toString(16).padStart(n, '0');
-      let d4 = '';
-      for (let i = 0; i < 8; i++) d4 += hex(emu.memory.readU8(rclsid + 8 + i), 2);
-      const str = `{${hex(d1,8)}-${hex(d2,4)}-${hex(d3,4)}-${d4.slice(0,4)}-${d4.slice(4)}}`;
-      const buf = emu.allocHeap((str.length + 1) * 2);
-      for (let i = 0; i < str.length; i++) emu.memory.writeU16(buf + i * 2, str.charCodeAt(i));
-      emu.memory.writeU16(buf + str.length * 2, 0);
-      emu.memory.writeU32(lplpsz, buf);
-    }
     return 0; // S_OK
   });
 
@@ -141,17 +111,9 @@ export function registerOle32(emu: Emulator): void {
     const guidPtr = emu.readArg(0);
     const bufPtr = emu.readArg(1);
     const cchMax = emu.readArg(2);
-    // Format GUID as {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
     if (guidPtr && bufPtr && cchMax >= 39) {
-      const d1 = emu.memory.readU32(guidPtr);
-      const d2 = emu.memory.readU16(guidPtr + 4);
-      const d3 = emu.memory.readU16(guidPtr + 6);
-      const hex = (v: number, n: number) => v.toString(16).padStart(n, '0');
-      let d4 = '';
-      for (let i = 0; i < 8; i++) d4 += hex(emu.memory.readU8(guidPtr + 8 + i), 2);
-      const str = `{${hex(d1,8)}-${hex(d2,4)}-${hex(d3,4)}-${d4.slice(0,4)}-${d4.slice(4)}}`;
-      for (let i = 0; i < str.length; i++) emu.memory.writeU16(bufPtr + i * 2, str.charCodeAt(i));
-      emu.memory.writeU16(bufPtr + str.length * 2, 0);
+      const str = `{${readGuid(emu, guidPtr).toUpperCase()}}`;
+      emu.memory.writeUTF16String(bufPtr, str);
       return str.length + 1;
     }
     return 0;
@@ -173,4 +135,9 @@ export function registerOle32(emu: Emulator): void {
     if (ppDataObj) emu.memory.writeU32(ppDataObj, 0);
     return 0x80004005; // E_FAIL
   });
+
+  registerStorage(emu);
+  registerClassNames(emu);
+  registerMonikers(emu);
+  registerUnsupportedOle(emu);
 }

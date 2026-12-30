@@ -1,17 +1,25 @@
+import { SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE } from '../types';
+import { activateChild, changeState, isMdiClient, sendTo } from './mdi-client';
+import { invalidate, invalidateTree, placeOf, takePaint, uncover } from '../../update-area';
 import { windowFromPoint } from './window-from-point';
 import { activateWindow, releaseActivation } from './activation';
 import { type Emulator, getNextCascadePos } from '../../emulator';
+import { restack, SWP_NOZORDER } from './stacking';
+import { destroyWindow } from './destroy-window';
 import type { WindowInfo } from './types';
 import { getClientSize, getNonClientMetrics, clampToMinTrackSize } from './_helpers';
-import { buildMenuHandleTree } from './menu';
+import { loadMenu } from './menu-data';
 import {
   WM_SHOWWINDOW,
-  WM_SIZE, WM_ERASEBKGND, WM_PAINT, WM_DESTROY,
+  WM_SIZE, WM_PAINT, WM_DESTROY,
   WS_CHILD, WM_MOVE, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
   CW_USEDEFAULT,
 } from '../types';
 import { promoteShownWindow, refreshSecondaryWindow } from './top-level';
 import { prepareCreateStruct, sendCreateMessages } from './create-messages';
+
+/** Extent of windows that leave it to the system: three quarters of the screen */
+const defaultSize = (screen: number) => Math.floor((screen * 3) / 4);
 
 export function registerCreateWindow(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -63,11 +71,11 @@ export function registerCreateWindow(emu: Emulator): void {
       const pos = cls.wndProc ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: 0, y: 0 };
       x = pos.x;
       y = y === (CW_USEDEFAULT | 0) ? pos.y : y;
-      if ((width | 0) === (CW_USEDEFAULT | 0) || width === 0) width = 320;
-      if ((height | 0) === (CW_USEDEFAULT | 0) || height === 0) height = 240;
+      if ((width | 0) === (CW_USEDEFAULT | 0) || width === 0) width = defaultSize(emu.screenWidth);
+      if ((height | 0) === (CW_USEDEFAULT | 0) || height === 0) height = defaultSize(emu.screenHeight);
     } else {
-      if ((width | 0) === (CW_USEDEFAULT | 0)) width = 320;
-      if ((height | 0) === (CW_USEDEFAULT | 0)) height = 240;
+      if ((width | 0) === (CW_USEDEFAULT | 0)) width = defaultSize(emu.screenWidth);
+      if ((height | 0) === (CW_USEDEFAULT | 0)) height = defaultSize(emu.screenHeight);
       if (y === (CW_USEDEFAULT | 0)) y = 0;
     }
 
@@ -88,8 +96,8 @@ export function registerCreateWindow(emu: Emulator): void {
     };
 
     // Auto-load menu from class menuName if hMenu=0 for non-child windows
-    if (!hMenu && !(style & WS_CHILD) && cls.menuName && emu.menuItems) {
-      wnd.hMenu = buildMenuHandleTree(emu, emu.menuItems);
+    if (!hMenu && !(style & WS_CHILD) && cls.menuResource) {
+      wnd.hMenu = loadMenu(emu, cls.hInstance, cls.menuResource);
     }
 
     const hwnd = emu.handles.alloc('window', wnd);
@@ -164,11 +172,11 @@ export function registerCreateWindow(emu: Emulator): void {
       const pos = cls.wndProc ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: 0, y: 0 };
       x = pos.x;
       y = y === (CW_USEDEFAULT | 0) ? pos.y : y;
-      if ((width | 0) === (CW_USEDEFAULT | 0) || width === 0) width = 320;
-      if ((height | 0) === (CW_USEDEFAULT | 0) || height === 0) height = 240;
+      if ((width | 0) === (CW_USEDEFAULT | 0) || width === 0) width = defaultSize(emu.screenWidth);
+      if ((height | 0) === (CW_USEDEFAULT | 0) || height === 0) height = defaultSize(emu.screenHeight);
     } else {
-      if ((width | 0) === (CW_USEDEFAULT | 0)) width = 320;
-      if ((height | 0) === (CW_USEDEFAULT | 0)) height = 240;
+      if ((width | 0) === (CW_USEDEFAULT | 0)) width = defaultSize(emu.screenWidth);
+      if ((height | 0) === (CW_USEDEFAULT | 0)) height = defaultSize(emu.screenHeight);
       if (y === (CW_USEDEFAULT | 0)) y = 0;
     }
     // Clamp absurd sizes (e.g. from corrupted registry data)
@@ -191,8 +199,8 @@ export function registerCreateWindow(emu: Emulator): void {
     };
 
     // Auto-load menu from class menuName if hMenu=0 for non-child windows
-    if (!hMenu && !(style & WS_CHILD_W) && cls.menuName && emu.menuItems) {
-      wnd.hMenu = buildMenuHandleTree(emu, emu.menuItems);
+    if (!hMenu && !(style & WS_CHILD_W) && cls.menuResource) {
+      wnd.hMenu = loadMenu(emu, cls.hInstance, cls.menuResource);
     }
 
     const hwnd = emu.handles.alloc('window', wnd);
@@ -232,37 +240,7 @@ export function registerCreateWindow(emu: Emulator): void {
     return sendCreateMessages(emu, hwnd, wnd, createStruct);
   });
 
-  user32.register('DestroyWindow', 1, () => {
-    const hwnd = emu.readArg(0);
-    // Send WM_DESTROY synchronously
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd && wnd.wndProc) {
-      emu.callWndProc(wnd.wndProc, hwnd, WM_DESTROY, 0, 0);
-      emu.callWndProc(wnd.wndProc, hwnd, WM_NCDESTROY, 0, 0);
-    }
-    // Remove from parent's child list
-    if (wnd && wnd.parent) {
-      const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
-      if (parentWnd) {
-        if (parentWnd.childList) {
-          const idx = parentWnd.childList.indexOf(hwnd);
-          if (idx >= 0) parentWnd.childList.splice(idx, 1);
-        }
-        if (parentWnd.children && wnd.controlId !== undefined) {
-          parentWnd.children.delete(wnd.controlId);
-        }
-      }
-    }
-    // If this was the main window, clear it so the next shown window can be promoted
-    if (hwnd === emu.mainWindow) {
-      console.log(`[WND] mainWindow 0x${hwnd.toString(16)} destroyed, clearing`);
-      emu.mainWindow = 0;
-    }
-    if (wnd) releaseActivation(emu, hwnd, wnd);
-    emu.handles.free(hwnd);
-    if (wnd?.visible && emu.mainWindow) emu.notifyControlOverlays();
-    return 1;
-  });
+  user32.register('DestroyWindow', 1, () => (destroyWindow(emu, emu.readArg(0)) ? 1 : 0));
 
   user32.register('ShowWindow', 2, () => {
     const hwnd = emu.readArg(0);
@@ -270,9 +248,18 @@ export function registerCreateWindow(emu: Emulator): void {
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
 
-    const wasVisible = wnd.visible;
+    const wasVisible = wnd.visible, place = placeOf(wnd);
     const SW_HIDE = 0, SW_SHOWNORMAL = 1, SW_SHOWMINIMIZED = 2, SW_MAXIMIZE = 3;
     const SW_SHOWNOACTIVATE = 4, SW_SHOW = 5, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9;
+    const client = emu.handles.get<WindowInfo>(wnd.parent);
+    const command = nCmdShow === SW_MAXIMIZE ? SC_MAXIMIZE
+      : nCmdShow === SW_MINIMIZE || nCmdShow === SW_SHOWMINIMIZED || nCmdShow === SW_SHOWMINNOACTIVE ? SC_MINIMIZE
+        : nCmdShow === SW_RESTORE || nCmdShow === SW_SHOWNORMAL ? SC_RESTORE : 0;
+    if (command && client && isMdiClient(client)) {
+      changeState(emu, client, wnd, command);
+      if (command !== SC_MINIMIZE) activateChild(emu, client, hwnd);
+      return wasVisible ? 1 : 0;
+    }
     wnd.visible = nCmdShow !== SW_HIDE;
 
     // Update minimized/maximized state
@@ -280,7 +267,7 @@ export function registerCreateWindow(emu: Emulator): void {
       wnd.minimized = true; wnd.maximized = false;
     } else if (nCmdShow === SW_MAXIMIZE) {
       wnd.maximized = true; wnd.minimized = false;
-    } else if (nCmdShow === SW_RESTORE || nCmdShow === SW_SHOWNORMAL || nCmdShow === SW_SHOW) {
+    } else if (nCmdShow === SW_RESTORE || nCmdShow === SW_SHOWNORMAL) {
       wnd.minimized = false; wnd.maximized = false;
     }
 
@@ -319,9 +306,8 @@ export function registerCreateWindow(emu: Emulator): void {
       const noActivate = nCmdShow === SW_SHOWNOACTIVATE || nCmdShow === SW_SHOWMINNOACTIVE || nCmdShow === SW_SHOWNA;
       if (!(wnd.style & WS_CHILD) && !noActivate) activateWindow(emu, hwnd);
       // Mark window as needing paint (WM_PAINT synthesized by GetMessage)
-      wnd.needsPaint = true;
-      wnd.needsErase = true;
-    }
+      if (wasVisible) invalidate(wnd, null, true); else invalidateTree(emu, wnd);
+    } else uncover(emu, wnd, place);
 
     if (wasVisible && !wnd.visible) releaseActivation(emu, hwnd, wnd);
 
@@ -340,10 +326,7 @@ export function registerCreateWindow(emu: Emulator): void {
 
     // Only send WM_PAINT if window needs repainting
     if (wnd.needsPaint) {
-      if (wnd.needsErase) {
-        wnd.needsErase = false;
-        emu.callWndProc(wnd.wndProc, hwnd, WM_ERASEBKGND, emu.getWindowDC(hwnd), 0);
-      }
+      takePaint(wnd);
       emu.callWndProc(wnd.wndProc, hwnd, WM_PAINT, 0, 0);
     }
     return 1;
@@ -359,7 +342,7 @@ export function registerCreateWindow(emu: Emulator): void {
     const repaint = emu.readArg(5);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (wnd) {
-      const clamped = clampToMinTrackSize(emu, hwnd, wnd, w, h);
+      const clamped = clampToMinTrackSize(emu, hwnd, wnd, w, h), place = placeOf(wnd);
       console.log(`[MoveWindow] hwnd=0x${hwnd.toString(16)} x=${x} y=${y} w=${clamped.w} h=${clamped.h}`);
       wnd.x = x; wnd.y = y; wnd.width = clamped.w; wnd.height = clamped.h;
       const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, clamped.w, clamped.h);
@@ -370,11 +353,11 @@ export function registerCreateWindow(emu: Emulator): void {
       else refreshSecondaryWindow(emu, hwnd);
       // Send WM_SIZE with client area dimensions
       const lParam = ((ch & 0xFFFF) << 16) | (cw & 0xFFFF);
-      emu.callWndProc(wnd.wndProc, hwnd, WM_SIZE, 0, lParam);
+      sendTo(emu, hwnd, WM_SIZE, 0, lParam);
       // Trigger repaint if requested
-      if (repaint && wnd) {
-        wnd.needsPaint = true;
-        wnd.needsErase = true;
+      if (repaint) {
+        invalidateTree(emu, wnd);
+        if (place && placeOf(wnd)?.some((edge, side) => edge !== place[side])) uncover(emu, wnd, place);
       }
     }
     return 1;
@@ -382,7 +365,6 @@ export function registerCreateWindow(emu: Emulator): void {
 
   user32.register('SetWindowPos', 7, () => {
     const hwnd = emu.readArg(0);
-    const _hInsertAfter = emu.readArg(1);
     const x = emu.readArg(2) | 0;
     const y = emu.readArg(3) | 0;
     const cx = emu.readArg(4);
@@ -390,7 +372,7 @@ export function registerCreateWindow(emu: Emulator): void {
     const uFlags = emu.readArg(6);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
-    const SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
+    const SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOREDRAW = 8, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
     const SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
     let sizeChanged = false;
 
@@ -398,6 +380,8 @@ export function registerCreateWindow(emu: Emulator): void {
     // (e.g. dialog-based apps where WM_INITDIALOG tries to position a tab page)
     const isMainShrink = hwnd === emu.mainWindow && !(uFlags & SWP_NOSIZE) && (cx < 2 || cy < 2);
     if (isMainShrink) return 1;
+    const place = placeOf(wnd);
+    if (!(uFlags & SWP_NOZORDER)) restack(emu, hwnd, emu.readArg(1));
 
     const moved = !(uFlags & SWP_NOMOVE) && (wnd.x !== x || wnd.y !== y);
     if (moved) {
@@ -415,10 +399,13 @@ export function registerCreateWindow(emu: Emulator): void {
     if (wnd.visible !== wasVisible) {
       if (wnd.visible) {
         promoteShownWindow(emu, hwnd, wnd);
-        wnd.needsPaint = true;
-        wnd.needsErase = true;
+        invalidateTree(emu, wnd);
       }
       emu.notifyControlOverlays();
+    }
+    if (!(uFlags & SWP_NOREDRAW) && (sizeChanged || moved || !wnd.visible)) {
+      if (wnd.visible && (sizeChanged || wnd.style & WS_CHILD)) invalidateTree(emu, wnd);
+      uncover(emu, wnd, place);
     }
 
     // Send WM_WINDOWPOSCHANGED so VCL can update internal bounds via UpdateBounds
@@ -450,8 +437,8 @@ export function registerCreateWindow(emu: Emulator): void {
       }
       // WM_SIZE is typically sent by DefWindowProc's WM_WINDOWPOSCHANGED handler,
       // but send it explicitly in case the app doesn't call DefWindowProc
-      if (sizeChanged && wnd.wndProc) {
-        emu.callWndProc(wnd.wndProc, hwnd, WM_SIZE, 0,
+      if (sizeChanged && (wnd.wndProc || isMdiClient(wnd))) {
+        sendTo(emu, hwnd, WM_SIZE, 0,
           ((ch & 0xFFFF) << 16) | (cw & 0xFFFF));
       }
     }
@@ -460,18 +447,12 @@ export function registerCreateWindow(emu: Emulator): void {
     else if (!wasVisible && wnd.visible && !(uFlags & SWP_NOACTIVATE) && !(wnd.style & WS_CHILD)) activateWindow(emu, hwnd);
 
     if (sizeChanged || !(uFlags & SWP_NOMOVE)) refreshSecondaryWindow(emu, hwnd);
-    // Invalidate cached popup DC so it picks up the new position
-    if (hwnd !== emu.mainWindow && !(uFlags & SWP_NOMOVE)) {
-      const dcHandle = emu.windowDCs.get(hwnd);
-      if (dcHandle) {
-        emu.releaseChildDC(dcHandle);
-        emu.handles.free(dcHandle);
-        emu.windowDCs.delete(hwnd);
-      }
-    }
     return 1;
   });
-  user32.register('BringWindowToTop', 1, () => 1);
+  user32.register('BringWindowToTop', 1, () => {
+    restack(emu, emu.readArg(0), 0);
+    return emu.handles.get(emu.readArg(0)) ? 1 : 0;
+  });
   user32.register('GetDesktopWindow', 0, () => 0);
   user32.register('IsWindowEnabled', 1, () => {
     const hwnd = emu.readArg(0);
@@ -589,7 +570,6 @@ export function registerCreateWindow(emu: Emulator): void {
     }
     return 1;
   });
-  user32.register('EnumThreadWindows', 3, () => 1);
   user32.register('WindowFromPoint', 2, () => windowFromPoint(emu, emu.readArg(0) | 0, emu.readArg(1) | 0));
   user32.register('ChildWindowFromPoint', 3, () => {
     const hwnd = emu.readArg(0);
@@ -617,6 +597,7 @@ export function registerCreateWindow(emu: Emulator): void {
       if (entry) pid = entry.pid;
     }
     if (pidPtr) emu.memory.writeU32(pidPtr, pid);
-    return pid; // thread id (use pid as a stand-in)
+    const own = emu.handles.get<WindowInfo>(hwnd);
+    return own ? own.ownerThreadId ?? emu.threads[0]?.id ?? pid : pid; // windows of other programs: the process stands in for its thread
   });
 }

@@ -48,7 +48,7 @@ export function parseResourceDirectory(
 }
 
 const CODEPAGE_MAP: Record<number, string> = {
-  936: 'gbk', 950: 'big5', 932: 'shift_jis', 949: 'euc-kr',
+  936: 'gbk', 950: 'big5', 932: 'shift-jis', 949: 'euc-kr',
   1250: 'windows-1250', 1251: 'windows-1251', 1252: 'windows-1252',
   1253: 'windows-1253', 1254: 'windows-1254', 1255: 'windows-1255',
   1256: 'windows-1256', 1257: 'windows-1257', 1258: 'windows-1258',

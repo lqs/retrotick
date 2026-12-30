@@ -4,6 +4,7 @@
 // callback must run on the process's ring3 USER stack, not the ring0 stack.
 // Previously it ran on the ring0 stack → #PF kernel-range → process terminated.
 
+import { installSoftCanvas } from './soft-canvas.mjs';
 import fs from 'node:fs';
 import { parsePE } from '../src/lib/pe/parse.ts';
 import { bootstrapKernelPE } from '../src/lib/emu/v86/kernel-bootstrap.ts';
@@ -13,6 +14,7 @@ const b = fs.readFileSync(new URL('../examples/calc.exe', import.meta.url));
 const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 const mc = new Proxy({}, { get: () => () => ({ width: 8, data: new Uint8ClampedArray(4) }) });
 const { emu, rt } = await bootstrapKernelPE(ab, parsePE(ab), { wasmBytes, exeName: 'calc.exe' });
+installSoftCanvas(300, 300);
 emu.canvas = { width: 300, height: 300, style: {}, getContext: () => mc }; emu.canvasCtx = mc;
 
 let avSeen = false;

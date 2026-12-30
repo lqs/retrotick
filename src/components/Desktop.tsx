@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'preact/hooks';
 import type { PEInfo } from '../lib/pe';
 import type { MenuItem } from '../lib/pe/types';
-import { getRootItems, addFile, renameEntry, isFolder, displayName, getFile, listFileMetadata, readDroppedItems, dispatchDesktopFilesChanged } from '../lib/file-store';
+import { getRootItems, renameEntry, isFolder, displayName, getFile, listFileMetadata, dispatchDesktopFilesChanged } from '../lib/file-store';
+import { storeDroppedItems } from '../lib/dropped-files';
 import type { Emulator } from '../lib/emu/emulator';
 import { isExeFile, openWithDefaultApp } from '../lib/file-utils';
 import { useFolderTools } from '../hooks/useFolderTools';
@@ -157,8 +158,7 @@ export function Desktop({ onRunExe, onViewResources, onOpenFolder, onShowDisplay
     }
 
     if (!e.dataTransfer) return;
-    const items = await readDroppedItems(e.dataTransfer);
-    for (const item of items) await addFile(item.path, item.data);
+    await storeDroppedItems(e.dataTransfer);
     await fm.loadItems();
   }
 

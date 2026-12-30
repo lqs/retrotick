@@ -1,3 +1,4 @@
+import type { Shape } from './region-shape';
 export interface DCInfo {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -39,6 +40,8 @@ export interface DCInfo {
   saveLevel?: number;
   /** Origin of the DC when the canvas state under its clipping was saved; unset without clipping */
   clipSavedAt?: { x: number; y: number };
+  /** Clip region in device coordinates; unset without clipping */
+  clip?: Shape;
   /** States pushed by Win32 SaveDC, oldest first */
   saved?: SavedDC[];
 }
@@ -48,7 +51,9 @@ export type SavedDC = Pick<DCInfo,
   'selectedPen' | 'selectedBrush' | 'selectedFont' | 'textColor' | 'bkColor' | 'bkMode'
   | 'penPosX' | 'penPosY' | 'rop2' | 'textAlign' | 'mapMode' | 'windowOrgX' | 'windowOrgY'
   | 'viewportOrgX' | 'viewportOrgY' | 'stretchBltMode' | 'polyFillMode'
-  | 'windowExtX' | 'windowExtY' | 'viewportExtX' | 'viewportExtY' | 'clipSavedAt'>;
+  | 'windowExtX' | 'windowExtY' | 'viewportExtX' | 'viewportExtY' | 'clipSavedAt' | 'clip'>;
+
+export interface RegionInfo { shape: Shape }
 
 export interface BitmapInfo {
   width: number;

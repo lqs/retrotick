@@ -3,7 +3,7 @@ import type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './types';
 import {
   WHITE_BRUSH, LTGRAY_BRUSH, GRAY_BRUSH, DKGRAY_BRUSH, BLACK_BRUSH, NULL_BRUSH,
   WHITE_PEN, BLACK_PEN, NULL_PEN,
-  OEM_FIXED_FONT, DEFAULT_GUI_FONT, DEFAULT_PALETTE, DC_BRUSH, DC_PEN,
+  SYSTEM_FONT, OEM_FIXED_FONT, DEFAULT_GUI_FONT, DEFAULT_PALETTE, DC_BRUSH, DC_PEN,
   OBJ_PEN, OBJ_BRUSH, OBJ_DC, OBJ_PAL, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_MEMDC,
   PS_SOLID, PS_NULL,
 } from '../types';
@@ -62,7 +62,7 @@ export function registerSelect(emu: Emulator): void {
         dc.ctx = (dc.canvas as OffscreenCanvas).getContext('2d')!;
         dc.ctx.imageSmoothingEnabled = false;
         dc.ctx.drawImage(bmp.canvas, 0, 0);
-        dc.clipSavedAt = undefined; // went with the canvas state
+        dc.clip = dc.clipSavedAt = undefined; // went with the canvas state
         reapplyOffset(dc);
         return old;
       }
@@ -81,7 +81,7 @@ export function registerSelect(emu: Emulator): void {
     }
 
     if (objType === 'font' || (stockIdx >= 0 && (stockIdx >= OEM_FIXED_FONT && stockIdx <= DEFAULT_GUI_FONT))) {
-      const old = dc.selectedFont;
+      const old = dc.selectedFont || STOCK_BASE + SYSTEM_FONT;
       dc.selectedFont = hObj;
       return old;
     }
@@ -133,7 +133,7 @@ export function registerSelect(emu: Emulator): void {
     if (!dc) return 0;
     if (objType === OBJ_PEN) return dc.selectedPen || 0;
     if (objType === OBJ_BRUSH) return dc.selectedBrush || 0;
-    if (objType === OBJ_FONT) return dc.selectedFont || 0;
+    if (objType === OBJ_FONT) return dc.selectedFont || STOCK_BASE + SYSTEM_FONT;
     if (objType === OBJ_BITMAP) return dc.selectedBitmap || 0;
     return 0;
   });

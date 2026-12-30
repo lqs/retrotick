@@ -32,7 +32,7 @@ No test runner or linter scripts are configured.
 
 A program started with CreateProcess gets a window and an emulator of its own (`emu.onCreateProcess`), or shares the console of its parent (`emu.onCreateChildConsole`); without a UI it runs on the parent's kernel.
 
-An API handler that calls guest code as its last step should use `emu.tailCallWndProc`, and one that waits should use `emu.parkThen` (or `emu.suspendCall`, when it only waits for a result); `callWndProc`/`callCallback` run the guest synchronously, where nothing can wait.
+An API handler that calls guest code as its last step should use `emu.tailCallWndProc`, and one that waits should use `emu.parkThen` (or `emu.suspendCall`, when it only waits for a result); `callWndProc`/`callCallback` run the guest synchronously, where nothing can wait. `emu.callApi('GDI32.DLL:LineTo', ...args)` calls another API that returns at once.
 
 **Emulator Core** (`src/lib/emu/`):
 - `memory.ts` — Base class for guest memory (sparse storage of its own) with string and ANSI code page support
@@ -48,16 +48,21 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `emu-window.ts` — DC management, canvas setup, SEH dispatch, resource loading
 - `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks
 - `system-files.ts` — files that come with the emulated PC (`public/dos/`). DPMI is not emulated: DJGPP programs start the real `C:\CWSDPMI.EXE`, which runs inside v86
-- `file-manager.ts` — Virtual filesystem backed by IndexedDB
+- `start-program.ts` — starting another program (CreateProcess, WinExec, LoadModule), with the libraries of its folder
+- `file-manager.ts` — Virtual filesystem backed by IndexedDB. The desktop is D:; folders of C: are kept there too, except C:\WINDOWS and C:\TEMP, which are in memory and shared with started programs
+- `short-names.ts` — the 8.3 names that DOS and Win16 programs see for long file names
+- `ini-files.ts` (with `src/lib/ini-text.ts`) — INI files for Win16 and Win32
+- `text-encoding.ts` — ANSI code pages; `rect-list.ts` — lists of boxes
+- `window-surface.ts` — several DCs on one canvas, and which part of a window shows; `update-area.ts` — what a window has to repaint (never set `needsPaint` directly in Win32 code)
 - `code-page.ts` — choosing the ANSI code page from a program's or DLL's text
 - `key-translation.ts` — scan codes, virtual keys and characters, for Win16 and Win32
 - `cp437.ts` — CP437 (DOS) character encoding table
 - `format.ts` — Formatting utilities
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
-- `kernel32/` — atom, console, create-process, env, file, file-mapping, heap, locale, module, process, profile, resource, string, sync, sysinfo, temp-file, tls, virtual-memory, waits
-- `user32/` — clipboard, create-window, cursor, dialog, focus, hooks, icon, input, menu, message, misc, paint, rect, register-class, resource, scroll, text, timer, window-long, wndproc
-- `gdi32/` — bitmap, brush, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
+- `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, module, number-format, process, profile, resource, search-path, string, sync, sysinfo, temp-file, tls, virtual-memory, waits
+- `user32/` — accelerators, char-types, clipboard, create-window, cursor, dialog, find-window, focus, hooks, icon, input, list-view, mdi, menu, message, misc, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, timer, toolbar, window-long, wndproc
+- `gdi32/` — clip, region-shape, bitmap, brush, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs
@@ -72,20 +77,27 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `amstream/` — films (AVI) played through the multimedia streaming interfaces
 - `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed (`waves.ts`, `tones.ts`, `drums.ts`)
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
-- `ole32.ts`, `oleaut32.ts` — COM/OLE stubs
+- `ole32.ts`, `ole/` — COM/OLE: compound files, storages, streams, monikers
+- `oleaut32.ts`, `automation/` — BSTR, VARIANT, safe arrays, type libraries
+- `crt/` — parts of the C runtime: files, time
+- `property-sheet.ts`, `image-list.ts`, `shell-namespace.ts`, `hhctrl.ts`, `lz32.ts`, `sid.ts` — as their names say
+- `unsupported.ts` — functions that only report that they are not there
 - `psapi.ts`, `rpcrt4.ts`, `wininet.ts`, `avifil32.ts`, `shlwapi.ts`, `iphlpapi.ts`, `msacm32.ts`, `version.ts` — misc
 - `handles.ts` — Unified handle table
 - `helpers.ts` — Shared helper functions
 - `types.ts` — Win32 constants and type definitions
 
 **Win16 API Stubs** (`src/lib/emu/win16/`): Windows 3.x NE executable support:
-- `kernel/` — atom, dos, error, file, memory, misc, module, profile, registry, resource, string, task
+- `open-file.ts` — OpenFile, _lopen and _lcreat
+- `kernel/` — atom, dos, error, file, generic-thunks, memory, misc, module, profile, registry, resource, string, task
 - `user/` — dialog, menu, message, misc, paint, pending-paint, rect, resource, window
 - `gdi.ts` — graphics device interface
 - `shell.ts`, `commdlg.ts`, `commctrl.ts`, `mmsystem.ts`, `keyboard.ts`, `ddeml.ts`, `win87em.ts`
 - `lzexpand.ts`, `sound.ts`, `ver.ts`, `sconfig.ts` (Workgroup Security)
 
 **UI Components** (`src/components/`): Display components per resource type. `win2k/` contains 24 widgets mimicking Windows 2000 UI (Window, Button, Edit, ListBox, ListView, TreeView, ComboBox, TabControl, MenuBar, Taskbar, MessageBox, etc.). `EmulatorView.tsx` renders emulated programs via Canvas + HTML controls. `App.tsx` manages the desktop, taskbar, and multi-window state.
+
+**Files from the user**: `src/lib/dropped-files.ts` stores what is dropped on the desktop or a folder; an `.iso` becomes a folder (`disc-image.ts`).
 
 ### Key Patterns
 

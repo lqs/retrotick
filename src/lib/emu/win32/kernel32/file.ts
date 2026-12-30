@@ -1,10 +1,11 @@
+import { searchFolders } from './module';
 import type { Emulator } from '../../emulator';
 import { encodeMBCS } from '../../memory';
-import { isMemoryPath, type OpenFile } from '../../file-manager';
+import { isMemoryPath, storedPath, type DirEntry, type OpenFile } from '../../file-manager';
 import { emuCompleteThunk } from '../../emu-exec';
 import {
   ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
-  ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK,
+  ERROR_INVALID_PARAMETER, ERROR_NEGATIVE_SEEK, INVALID_FILE_ATTRIBUTES,
   ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, FILE_ATTRIBUTE_DIRECTORY,
 } from '../types';
 
@@ -139,7 +140,7 @@ export function registerFile(emu: Emulator): void {
           data: syncData, size: existing.size, modified: false,
         } satisfies OpenFile);
       }
-      if (upper.startsWith('D:\\')) {
+      if (storedPath(upper).startsWith('D:\\')) {
         const storeName = resolved.substring(3).replace(/\\/g, '/');
         fs.virtualFiles.push({ name: storeName, size: 0 });
         return emu.handles.alloc('file', {
@@ -159,7 +160,7 @@ export function registerFile(emu: Emulator): void {
 
     if (dwCreationDisposition === CREATE_ALWAYS || dwCreationDisposition === CREATE_NEW) {
       if (dwCreationDisposition === CREATE_NEW && existing) return fail(ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE);
-      if (upper.startsWith('D:\\')) {
+      if (storedPath(upper).startsWith('D:\\')) {
         const storeName = resolved.substring(3).replace(/\\/g, '/');
         if (!existing) {
           fs.virtualFiles.push({ name: storeName, size: 0 });
@@ -246,7 +247,11 @@ export function registerFile(emu: Emulator): void {
     const lpReOpenBuff = emu.readArg(1);
     const uStyle = emu.readArg(2);
     const fileName = emu.memory.readCString(lpFileName);
-    const resolved = emu.resolvePath(fileName);
+    let resolved = emu.resolvePath(fileName);
+    if (!/[\\/:]/.test(fileName)) { // a bare name is looked for in the folders of the program and of the system
+      const places = [...searchFolders(emu, ''), 'C:\\WINDOWS\\SYSTEM32\\', 'C:\\WINDOWS\\'].map(folder => emu.resolvePath(folder + fileName));
+      resolved = places.find(place => fs.findFile(place, emu.additionalFiles)) ?? resolved;
+    }
 
     if (lpReOpenBuff) {
       emu.memory.writeU8(lpReOpenBuff, 136);
@@ -662,24 +667,16 @@ export function registerFile(emu: Emulator): void {
 
   // ---- FindFirstFile / FindNextFile ----
   let nextFindHandle = 0x100;
-  const findHandles = new Map<number, { files: { name: string; size: number; isDir: boolean }[]; index: number }>();
+  /** `short` is empty for a name that already has the 8.3 form */
+  interface FoundFile extends DirEntry { short: string }
+  const findHandles = new Map<number, { files: FoundFile[]; index: number }>();
 
   const FILE_ATTRIBUTE_ARCHIVE = 0x20;
 
-  /** Generate an 8.3 short filename from a long filename */
-  function toShortName(name: string): string {
-    // Strip trailing slash for directories
-    const n = name.endsWith('/') ? name.slice(0, -1) : name;
-    const dot = n.lastIndexOf('.');
-    let base = dot >= 0 ? n.substring(0, dot) : n;
-    let ext = dot >= 0 ? n.substring(dot + 1) : '';
-    base = base.toUpperCase().replace(/[^A-Z0-9_\-]/g, '').substring(0, 8);
-    ext = ext.toUpperCase().replace(/[^A-Z0-9_\-]/g, '').substring(0, 3);
-    if (!base) base = 'FILE';
-    return ext ? `${base}.${ext}` : base;
-  }
+  const findFiles = (pattern: string): FoundFile[] =>
+    emu.shortListing(pattern).map(({ name, long, ...entry }) => ({ ...entry, name: long, short: name === long ? '' : name }));
 
-  function writeFindDataW(ptr: number, entry: { name: string; size: number; isDir: boolean }): void {
+  function writeFindDataW(ptr: number, entry: FoundFile): void {
     for (let i = 0; i < 592; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, entry.isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE);
     const ft = FIXED_FILETIME;
@@ -696,13 +693,13 @@ export function registerFile(emu: Emulator): void {
       emu.memory.writeU16(ptr + 44 + i * 2, nameToWrite.charCodeAt(i));
     }
     // cAlternateFileName at offset 564 (WCHAR[14])
-    const shortName = toShortName(entry.name);
+    const shortName = entry.short;
     for (let i = 0; i < shortName.length && i < 13; i++) {
       emu.memory.writeU16(ptr + 564 + i * 2, shortName.charCodeAt(i));
     }
   }
 
-  function writeFindDataA(ptr: number, entry: { name: string; size: number; isDir: boolean }): void {
+  function writeFindDataA(ptr: number, entry: FoundFile): void {
     for (let i = 0; i < 320; i++) emu.memory.writeU8(ptr + i, 0);
     emu.memory.writeU32(ptr, entry.isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE);
     const ft = FIXED_FILETIME;
@@ -714,15 +711,9 @@ export function registerFile(emu: Emulator): void {
     }
     emu.memory.writeU32(ptr + 32, entry.size);
     // cFileName at offset 44 (CHAR[260])
-    const nameToWrite = entry.name.substring(0, 259);
-    for (let i = 0; i < nameToWrite.length; i++) {
-      emu.memory.writeU8(ptr + 44 + i, nameToWrite.charCodeAt(i) & 0xFF);
-    }
+    emu.memory.writeAnsi(ptr + 44, entry.name, 260);
     // cAlternateFileName at offset 304 (CHAR[14])
-    const shortName = toShortName(entry.name);
-    for (let i = 0; i < shortName.length && i < 13; i++) {
-      emu.memory.writeU8(ptr + 304 + i, shortName.charCodeAt(i) & 0xFF);
-    }
+    emu.memory.writeAnsi(ptr + 304, entry.short, 14);
   }
 
   kernel32.register('FindFirstFileA', 2, () => {
@@ -731,7 +722,7 @@ export function registerFile(emu: Emulator): void {
     if (!lpFileName) return INVALID_HANDLE_VALUE;
     const rawName = emu.memory.readCString(lpFileName);
     const pattern = emu.resolvePath(rawName);
-    const files = fs.getVirtualDirListing(pattern, emu.additionalFiles);
+    const files = findFiles(pattern);
     console.log(`[FindFirstFileA] pattern="${rawName}" resolved="${pattern}" found=${files.length} files`);
     if (files.length === 0) return fail(ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
     writeFindDataA(lpFindData, files[0]);
@@ -746,7 +737,7 @@ export function registerFile(emu: Emulator): void {
     if (!lpFileName) return INVALID_HANDLE_VALUE;
     const rawName = emu.memory.readUTF16String(lpFileName);
     const pattern = emu.resolvePath(rawName);
-    const files = fs.getVirtualDirListing(pattern, emu.additionalFiles);
+    const files = findFiles(pattern);
     console.log(`[FindFirstFileW] pattern="${rawName}" resolved="${pattern}" found=${files.length} files`);
     if (files.length === 0) return fail(ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
     writeFindDataW(lpFindData, files[0]);
@@ -839,27 +830,22 @@ export function registerFile(emu: Emulator): void {
     return length;
   });
 
-  kernel32.register('GetShortPathNameW', 3, () => {
-    const lpszLong = emu.readArg(0);
-    const lpszShort = emu.readArg(1);
-    const cchBuffer = emu.readArg(2);
-    if (!lpszLong) return 0;
-    let len = 0;
-    while (emu.memory.readU16(lpszLong + len * 2) !== 0) len++;
-    if (lpszShort && cchBuffer > len) {
-      for (let i = 0; i <= len; i++) {
-        emu.memory.writeU16(lpszShort + i * 2, emu.memory.readU16(lpszLong + i * 2));
-      }
-    }
-    return len;
-  });
-
-  kernel32.register('GetShortPathNameA', 3, () => {
-    const longPath = emu.readArg(0);
-    const shortPath = emu.readArg(1);
-    const bufSize = emu.readArg(2);
-    return writeCString(shortPath, emu.memory.readCString(longPath), bufSize);
-  });
+  const getShortPathName = (wide: boolean): number => {
+    const name = emu.readArg(0), buffer = emu.readArg(1), size = emu.readArg(2);
+    if (!name) return fail(ERROR_INVALID_PARAMETER, 0);
+    const path = wide ? emu.memory.readUTF16String(name) : emu.memory.readCString(name), resolved = emu.resolvePath(path);
+    if (fs.getFileAttributes(resolved, emu.additionalFiles) === INVALID_FILE_ATTRIBUTES) return fail(ERROR_FILE_NOT_FOUND, 0);
+    // A relative path stays relative; dots have no other name
+    const dots = /(^|\\)\.\.?(\\|$)/.test(path);
+    const short = /^[A-Z]:\\/i.test(path) ? emu.shortPath(resolved) + (/[^:]\\$/.test(path) && !resolved.endsWith('\\') ? '\\' : '')
+      : dots ? path : emu.shortPath(resolved).split('\\').slice(-path.split('\\').length).join('\\');
+    if (!wide) return writeCString(buffer, short, size);
+    if (!buffer || size <= short.length) return short.length + 1;
+    emu.memory.writeUTF16String(buffer, short);
+    return short.length;
+  };
+  kernel32.register('GetShortPathNameW', 3, () => getShortPathName(true));
+  kernel32.register('GetShortPathNameA', 3, () => getShortPathName(false));
 
   // ---- Directory APIs ----
   const writeCString = (ptr: number, str: string, maxLen: number): number => {
@@ -907,74 +893,6 @@ export function registerFile(emu: Emulator): void {
     return path.length;
   });
 
-  kernel32.register('SearchPathA', 6, () => {
-    const lpPath = emu.readArg(0);
-    const lpFileName = emu.readArg(1);
-    const lpExtension = emu.readArg(2);
-    const nBufferLength = emu.readArg(3);
-    const lpBuffer = emu.readArg(4);
-    const lpFilePart = emu.readArg(5);
-    let fileName = lpFileName ? emu.memory.readCString(lpFileName) : '';
-    const ext = lpExtension ? emu.memory.readCString(lpExtension) : '';
-    if (ext && !fileName.includes('.')) fileName += ext;
-    const lowerName = fileName.toLowerCase();
-    let found = false;
-    for (const vf of fs.virtualFiles) {
-      if (vf.name.toLowerCase() === lowerName) { found = true; break; }
-    }
-    if (!found) {
-      for (const [name] of emu.additionalFiles) {
-        if (name.toLowerCase() === lowerName) { found = true; break; }
-      }
-    }
-    if (!found) return 0;
-    const fullPath = `C:\\WINDOWS\\${fileName}`;
-    const needed = encodeMBCS(fullPath).length + 1;
-    if (nBufferLength < needed) return needed;
-    if (lpBuffer) {
-      emu.memory.writeCString(lpBuffer, fullPath);
-      if (lpFilePart) {
-        const lastSlash = fullPath.lastIndexOf('\\');
-        emu.memory.writeU32(lpFilePart, lpBuffer + encodeMBCS(fullPath.slice(0, lastSlash + 1)).length);
-      }
-    }
-    return needed - 1;
-  });
-
-  kernel32.register('SearchPathW', 6, () => {
-    const lpPath = emu.readArg(0);
-    const lpFileName = emu.readArg(1);
-    const lpExtension = emu.readArg(2);
-    const nBufferLength = emu.readArg(3);
-    const lpBuffer = emu.readArg(4);
-    const lpFilePart = emu.readArg(5);
-    let fileName = lpFileName ? emu.memory.readUTF16String(lpFileName) : '';
-    const ext = lpExtension ? emu.memory.readUTF16String(lpExtension) : '';
-    if (ext && !fileName.includes('.')) fileName += ext;
-    const lowerName = fileName.toLowerCase();
-    let found = false;
-    for (const vf of fs.virtualFiles) {
-      if (vf.name.toLowerCase() === lowerName) { found = true; break; }
-    }
-    if (!found) {
-      for (const [name] of emu.additionalFiles) {
-        if (name.toLowerCase() === lowerName) { found = true; break; }
-      }
-    }
-    if (!found) return 0;
-    const fullPath = `C:\\WINDOWS\\${fileName}`;
-    const needed = fullPath.length + 1;
-    if (nBufferLength < needed) return needed;
-    if (lpBuffer) {
-      emu.memory.writeUTF16String(lpBuffer, fullPath);
-      if (lpFilePart) {
-        const lastSlash = fullPath.lastIndexOf('\\');
-        emu.memory.writeU32(lpFilePart, lpBuffer + (lastSlash + 1) * 2);
-      }
-    }
-    return fullPath.length;
-  });
-
   kernel32.register('GetCurrentDirectoryA', 2, () => {
     const bufSize = emu.readArg(0);
     const bufPtr = emu.readArg(1);
@@ -1020,7 +938,8 @@ export function registerFile(emu: Emulator): void {
     const lpPathName = emu.readArg(0);
     if (!lpPathName) return 0;
     const rawPath = isWide ? emu.memory.readUTF16String(lpPathName) : emu.memory.readCString(lpPathName);
-    const resolved = emu.resolvePath(rawPath).toUpperCase();
+    const resolved = emu.resolvePath(rawPath);
+    if (fs.getFileAttributes(resolved, emu.additionalFiles) !== INVALID_HANDLE_VALUE) return fail(ERROR_ALREADY_EXISTS, 0);
     return fs.createDirectory(resolved) ? 1 : 0;
   }
   kernel32.register('CreateDirectoryA', 2, () => doCreateDirectory(false));
@@ -1211,13 +1130,12 @@ export function registerFile(emu: Emulator): void {
       if (dstFile) return 0;
     }
 
-    if (!dstUpper.startsWith('D:\\')) return 0;
+    if (!storedPath(dstUpper).startsWith('D:\\') && !isMemoryPath(dstUpper)) return 0;
 
     const complete = emu.suspendCall();
     fs.fetchFileData(srcFile, emu.additionalFiles, resolvedSrc).then(ab => {
       const data = ab ? new Uint8Array(ab) : new Uint8Array(0);
-      const dstStoreName = resolvedDst.substring(3).replace(/\\/g, '/');
-      fs.saveVirtualFile(dstStoreName, data);
+      fs.writeFile(resolvedDst, data);
 
       complete(() => 1);
     });
@@ -1245,16 +1163,15 @@ export function registerFile(emu: Emulator): void {
     const srcFile = fs.findFile(resolvedSrc, emu.additionalFiles);
     if (!srcFile) return 0;
 
-    if (!dstUpper.startsWith('D:\\')) return 0;
+    if (!storedPath(dstUpper).startsWith('D:\\') && !isMemoryPath(dstUpper)) return 0;
 
     const complete = emu.suspendCall();
     fs.fetchFileData(srcFile, emu.additionalFiles, resolvedSrc).then(ab => {
       const data = ab ? new Uint8Array(ab) : new Uint8Array(0);
-      const dstStoreName = resolvedDst.substring(3).replace(/\\/g, '/');
-      fs.saveVirtualFile(dstStoreName, data);
+      fs.writeFile(resolvedDst, data);
 
       // Remove source from virtualFiles (if on D:\)
-      if (srcUpper.startsWith('D:\\')) {
+      if (storedPath(srcUpper).startsWith('D:\\')) {
         const srcRelPath = srcUpper.substring(3);
         fs.removeVirtualFile(srcRelPath, srcFile.name);
       } else if (isMemoryPath(srcUpper)) {
@@ -1302,19 +1219,16 @@ export function registerFile(emu: Emulator): void {
   // CreateDirectoryExW(lpTemplateDirectory, lpNewDirectory, lpSecurityAttributes) — 3 args
   kernel32.register('CreateDirectoryExW', 3, () => 0); // fail
 
-  // VerLanguageNameW(wLang, szLang, cchLang) — 3 args
-  kernel32.register('VerLanguageNameW', 3, () => {
-    const szLang = emu.readArg(1);
-    const cchLang = emu.readArg(2);
-    const name = 'English (United States)';
-    if (szLang && cchLang > 0) {
-      const len = Math.min(name.length, cchLang - 1);
-      for (let i = 0; i < len; i++) emu.memory.writeU16(szLang + i * 2, name.charCodeAt(i));
-      emu.memory.writeU16(szLang + len * 2, 0);
-      return len;
-    }
-    return 0;
-  });
+  // VerLanguageName(language, buffer, size)
+  const languageName = (wide: boolean) => () => {
+    const buffer = emu.readArg(1), size = emu.readArg(2), name = 'English (United States)';
+    if (!buffer || !size) return 0;
+    const text = name.slice(0, size - 1);
+    if (wide) emu.memory.writeUTF16String(buffer, text); else emu.memory.writeCString(buffer, text);
+    return text.length;
+  };
+  kernel32.register('VerLanguageNameA', 3, languageName(false));
+  kernel32.register('VerLanguageNameW', 3, languageName(true));
 
   // GetCompressedFileSizeW(lpFileName, lpFileSizeHigh) — 2 args
   kernel32.register('GetCompressedFileSizeW', 2, () => 0xFFFFFFFF); // INVALID_FILE_SIZE

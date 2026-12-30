@@ -1,3 +1,5 @@
+import { isComboBox } from '../user32/combo-parts';
+import type { WindowInfo } from '../user32/types';
 import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
 import { applyFont, fontPixelSize, knownCell, lineAscent } from '../../../gdi';
@@ -30,6 +32,12 @@ export function registerTextOut(emu: Emulator): void {
     if (rect && options & ETO_OPAQUE) {
       ctx.fillStyle = colorToCSS(dc.bkColor);
       ctx.fillRect(left, top, right - left, bottom - top);
+    }
+    // A program that subclasses a combo box may write the text of it by itself
+    const wnd = text && dc.hwnd ? emu.handles.get<WindowInfo>(dc.hwnd) : null;
+    if (wnd?.wndProc && !wnd.selfPainted && isComboBox(wnd)) {
+      wnd.selfPainted = true;
+      emu.notifyControlOverlays();
     }
     if (text) {
       applyFont(ctx, font);

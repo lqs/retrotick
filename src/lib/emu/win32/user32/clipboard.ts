@@ -1,3 +1,4 @@
+import { ansiLength } from '../../memory';
 import type { Emulator } from '../../emulator';
 
 export function registerClipboard(emu: Emulator): void {
@@ -44,9 +45,8 @@ export function registerClipboard(emu: Emulator): void {
         emu.memory.writeU16(handle + text.length * 2, 0);
         return handle;
       } else {
-        const handle = emu.allocHeap(text.length + 1);
-        for (let i = 0; i < text.length; i++) emu.memory.writeU8(handle + i, text.charCodeAt(i) & 0xFF);
-        emu.memory.writeU8(handle + text.length, 0);
+        const handle = emu.allocHeap(ansiLength(text) + 1);
+        emu.memory.writeCString(handle, text);
         return handle;
       }
     }

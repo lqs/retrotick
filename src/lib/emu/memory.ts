@@ -149,6 +149,18 @@ export function encodeMBCS(s: string, encoding = _ansiEncoding, unknown = 0x3F):
   return new Uint8Array(out);
 }
 
+/** Encode as many whole characters as fit into `size` bytes */
+export function fitMBCS(text: string, size: number): Uint8Array {
+  const bytes = encodeMBCS(text);
+  if (bytes.length <= size) return bytes;
+  let end = 0;
+  for (let next = 0; next <= size; next += isLeadByte(bytes[next]) ? 2 : 1) end = next;
+  return bytes.subarray(0, end);
+}
+
+/** Length in bytes in the ANSI code page */
+export const ansiLength = (text: string): number => encodeMBCS(text).length;
+
 /** Decode bytes in the ANSI code page or the encoding given */
 export function decodeMBCS(bytes: Uint8Array, encoding = _ansiEncoding): string {
   if (bytes.every(byte => byte < 0x80)) return asciiText(bytes);
@@ -334,14 +346,21 @@ export class Memory implements IMemory {
     }
   }
 
-  readCString(addr: number): string {
+  readCString(addr: number, maxLength = Infinity): string {
     const bytes: number[] = [];
-    for (let i = 0; ; i++) {
+    for (let i = 0; i < maxLength; i++) {
       const ch = this.readU8(addr + i);
       if (ch === 0) break;
       bytes.push(ch);
     }
     return decodeMBCS(new Uint8Array(bytes));
+  }
+
+  /** Bytes before the end of a string */
+  cStringLength(addr: number): number {
+    let length = 0;
+    while (this.readU8(addr + length) !== 0) length++;
+    return length;
   }
 
   /** Read `count` bytes as an MBCS string */
@@ -357,6 +376,15 @@ export class Memory implements IMemory {
     for (let i = 0; i < bytes.length; i++) {
       this.writeU8(addr + i, bytes[i]);
     }
+    this.writeU8(addr + bytes.length, 0);
+    return bytes.length;
+  }
+
+  /** Writes as many whole characters as `size` bytes hold with the NUL; returns their length in bytes */
+  writeAnsi(addr: number, text: string, size: number): number {
+    if (!addr || size <= 0) return 0;
+    const bytes = fitMBCS(text, size - 1);
+    for (let i = 0; i < bytes.length; i++) this.writeU8(addr + i, bytes[i]);
     this.writeU8(addr + bytes.length, 0);
     return bytes.length;
   }

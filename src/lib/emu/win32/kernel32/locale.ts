@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
-import { getAnsiCodePage, isLeadByte, leadByteRanges } from '../../memory';
+import { ansiLength, getAnsiCodePage, isLeadByte, leadByteRanges } from '../../memory';
+import { localePreset, registerLocaleInfo } from './locale-info';
 import { loadSettings, getLocalePreset } from '../../../regional-settings';
 
 export function registerLocale(emu: Emulator): void {
@@ -236,163 +237,7 @@ export function registerLocale(emu: Emulator): void {
     return n;
   });
 
-  function getLocaleDefaults(): Record<number, string> {
-    const preset = getLocalePreset(emu.configuredLcid);
-    return {
-      0x0001: '0',                      // LOCALE_ILANGUAGE
-      0x0002: preset.name,
-      0x000C: preset.listSep,
-      0x000D: preset.measure,
-      0x000E: preset.decimalSep,
-      0x000F: preset.thousandsSep,
-      0x0010: preset.grouping,
-      0x0011: preset.iDigits,
-      0x0012: preset.iLZero,
-      0x001D: preset.dateSep,
-      0x001E: preset.timeSep,
-      0x001F: preset.shortDate,
-      0x0020: preset.longDate,
-      0x0023: preset.iTime,
-      0x0025: preset.iTLZero,
-      0x0028: preset.am,
-      0x0029: preset.pm,
-      0x1003: preset.timeFormat,
-      0x1005: '0',                      // LOCALE_ITIMEMARKPOSN
-    };
-  }
-
-  const LOCALE_RETURN_NUMBER = 0x20000000;
-
-  kernel32.register('GetLocaleInfoA', 4, () => {
-    const _lcid = emu.readArg(0);
-    const lcType = emu.readArg(1);
-    const buf = emu.readArg(2);
-    const cchBuf = emu.readArg(3);
-    const defaults = getLocaleDefaults();
-    const key = lcType & 0xFFFF;
-    const hasKey = key in defaults;
-    if (!hasKey) return 0; // unknown locale type
-    const str = defaults[key];
-    if (lcType & LOCALE_RETURN_NUMBER) {
-      // Return numeric value as DWORD
-      const val = parseInt(str, 10) || 0;
-      if (cchBuf === 0) return 4; // sizeof(DWORD)
-      if (buf && cchBuf >= 4) emu.memory.writeU32(buf, val);
-      return 4;
-    }
-    if (cchBuf === 0) return str.length + 1;
-    if (buf && cchBuf > 0) {
-      for (let i = 0; i < Math.min(str.length, cchBuf - 1); i++) {
-        emu.memory.writeU8(buf + i, str.charCodeAt(i) & 0xFF);
-      }
-      emu.memory.writeU8(buf + Math.min(str.length, cchBuf - 1), 0);
-    }
-    return Math.min(str.length + 1, cchBuf);
-  });
-  kernel32.register('GetLocaleInfoW', 4, () => {
-    const _lcid = emu.readArg(0);
-    const lcType = emu.readArg(1);
-    const buf = emu.readArg(2);
-    const cchBuf = emu.readArg(3);
-    const defaults = getLocaleDefaults();
-    const key = lcType & 0xFFFF;
-    const hasKey = key in defaults;
-    if (!hasKey) return 0; // unknown locale type
-    const str = defaults[key];
-    if (lcType & LOCALE_RETURN_NUMBER) {
-      const val = parseInt(str, 10) || 0;
-      if (cchBuf === 0) return 2; // sizeof(DWORD) in WCHARs
-      if (buf && cchBuf >= 2) emu.memory.writeU32(buf, val);
-      return 2;
-    }
-    if (cchBuf === 0) return str.length + 1; // query size
-    if (buf && cchBuf > 0) {
-      for (let i = 0; i < Math.min(str.length, cchBuf - 1); i++) {
-        emu.memory.writeU16(buf + i * 2, str.charCodeAt(i));
-      }
-      emu.memory.writeU16(buf + Math.min(str.length, cchBuf - 1) * 2, 0);
-    }
-    return Math.min(str.length + 1, cchBuf);
-  });
-  // GetNumberFormatW: format a number string with locale-specific grouping/separators
-  // int GetNumberFormatW(LCID, DWORD, LPCWSTR lpValue, const NUMBERFMTW*, LPWSTR, int)
-  kernel32.register('GetNumberFormatW', 6, () => {
-    const _locale = emu.readArg(0);
-    const _dwFlags = emu.readArg(1);
-    const lpValue = emu.readArg(2);
-    const lpFormat = emu.readArg(3);
-    const lpBuf = emu.readArg(4);
-    const cchBuf = emu.readArg(5);
-
-    const valueStr = emu.memory.readUTF16String(lpValue);
-
-    // Parse format or use locale defaults
-    const nfPreset = getLocalePreset(emu.configuredLcid);
-    let numDigits = 0;
-    let leadingZero = 1;
-    let grouping = 3;
-    let decSep = nfPreset.decimalSep;
-    let thousandSep = nfPreset.thousandsSep;
-    let negOrder = 1;
-
-    if (lpFormat) {
-      numDigits = emu.memory.readU32(lpFormat);
-      leadingZero = emu.memory.readU32(lpFormat + 4);
-      grouping = emu.memory.readU32(lpFormat + 8);
-      const decSepPtr = emu.memory.readU32(lpFormat + 12);
-      const thousandSepPtr = emu.memory.readU32(lpFormat + 16);
-      negOrder = emu.memory.readU32(lpFormat + 20);
-      if (decSepPtr) decSep = emu.memory.readUTF16String(decSepPtr);
-      if (thousandSepPtr) thousandSep = emu.memory.readUTF16String(thousandSepPtr);
-    }
-
-    // Format the number
-    const num = parseFloat(valueStr);
-    const isNeg = num < 0;
-    const abs = Math.abs(num);
-    let formatted = abs.toFixed(numDigits);
-
-    // Apply thousand separators to integer part
-    const parts = formatted.split('.');
-    let intPart = parts[0];
-    if (grouping > 0 && thousandSep) {
-      let result = '';
-      let count = 0;
-      for (let i = intPart.length - 1; i >= 0; i--) {
-        if (count > 0 && count % grouping === 0) result = thousandSep + result;
-        result = intPart[i] + result;
-        count++;
-      }
-      intPart = result;
-    }
-    formatted = parts.length > 1 ? intPart + decSep + parts[1] : intPart;
-
-    // Handle leading zero
-    if (!leadingZero && formatted.startsWith('0' + decSep)) {
-      formatted = formatted.substring(1);
-    }
-
-    // Handle negative
-    if (isNeg) {
-      switch (negOrder) {
-        case 0: formatted = '(' + formatted + ')'; break;
-        case 1: formatted = '-' + formatted; break;
-        case 2: formatted = '- ' + formatted; break;
-        case 3: formatted = formatted + '-'; break;
-        case 4: formatted = formatted + ' -'; break;
-      }
-    }
-
-    if (cchBuf === 0) return formatted.length + 1;
-    if (lpBuf && cchBuf > 0) {
-      const toWrite = formatted.substring(0, cchBuf - 1);
-      for (let i = 0; i < toWrite.length; i++) {
-        emu.memory.writeU16(lpBuf + i * 2, toWrite.charCodeAt(i));
-      }
-      emu.memory.writeU16(lpBuf + toWrite.length * 2, 0);
-    }
-    return formatted.length + 1;
-  });
+  registerLocaleInfo(emu);
 
   kernel32.register('GetOEMCP', 0, () => {
     return getLocalePreset(emu.configuredLcid).oemCodePage;
@@ -531,14 +376,14 @@ export function registerLocale(emu: Emulator): void {
 
   // GetDateFormatW(LCID, DWORD dwFlags, SYSTEMTIME*, LPCWSTR lpFormat, LPWSTR, int)
   kernel32.register('GetDateFormatW', 6, () => {
-    const _lcid = emu.readArg(0);
+    const lcid = emu.readArg(0);
     const dwFlags = emu.readArg(1);
     const lpDate = emu.readArg(2);
     const lpFormat = emu.readArg(3);
     const lpBuf = emu.readArg(4);
     const cchBuf = emu.readArg(5);
 
-    const dfwPreset = getLocalePreset(emu.configuredLcid);
+    const dfwPreset = localePreset(emu, lcid);
     const st = readSystemTime(lpDate);
 
     let fmt: string;
@@ -565,14 +410,14 @@ export function registerLocale(emu: Emulator): void {
 
   // GetTimeFormatW(LCID, DWORD dwFlags, SYSTEMTIME*, LPCWSTR lpFormat, LPWSTR, int)
   kernel32.register('GetTimeFormatW', 6, () => {
-    const _lcid = emu.readArg(0);
+    const lcid = emu.readArg(0);
     const dwFlags = emu.readArg(1);
     const lpTime = emu.readArg(2);
     const lpFormat = emu.readArg(3);
     const lpBuf = emu.readArg(4);
     const cchBuf = emu.readArg(5);
 
-    const tfwPreset = getLocalePreset(emu.configuredLcid);
+    const tfwPreset = localePreset(emu, lcid);
     const st = readSystemTime(lpTime);
 
     let fmt: string;
@@ -593,121 +438,6 @@ export function registerLocale(emu: Emulator): void {
       emu.memory.writeU16(lpBuf + toWrite.length * 2, 0);
     }
     return result.length + 1;
-  });
-  kernel32.register('FormatMessageW', 7, () => {
-    const FORMAT_MESSAGE_FROM_STRING = 0x00000400;
-    const FORMAT_MESSAGE_FROM_HMODULE = 0x00000800;
-    const FORMAT_MESSAGE_FROM_SYSTEM = 0x00001000;
-    const FORMAT_MESSAGE_IGNORE_INSERTS = 0x00000200;
-    const FORMAT_MESSAGE_ARGUMENT_ARRAY = 0x00002000;
-    const FORMAT_MESSAGE_ALLOCATE_BUFFER = 0x00000100;
-    const RT_MESSAGETABLE = 11;
-
-    const dwFlags = emu.readArg(0);
-    const lpSource = emu.readArg(1);
-    const dwMessageId = emu.readArg(2);
-    const _dwLanguageId = emu.readArg(3);
-    const lpBuffer = emu.readArg(4);
-    const nSize = emu.readArg(5);
-    const vaArgs = emu.readArg(6);
-
-    // Try to find message from module's message table resource
-    let msgText: string | null = null;
-    if (dwFlags & FORMAT_MESSAGE_FROM_STRING) {
-      // lpSource is a pointer to the format string
-      if (lpSource) {
-        msgText = emu.memory.readUTF16String(lpSource);
-      }
-    } else if (dwFlags & (FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM)) {
-      // Find RT_MESSAGETABLE resource (ID 1 is typical)
-      const entry = emu.findResourceEntry(RT_MESSAGETABLE, 1);
-      if (entry) {
-        const dataAddr = (emu.pe.imageBase + entry.dataRva) >>> 0;
-        const numBlocks = emu.memory.readU32(dataAddr);
-        let blockOff = dataAddr + 4;
-        for (let i = 0; i < numBlocks; i++) {
-          const lowId = emu.memory.readU32(blockOff);
-          const highId = emu.memory.readU32(blockOff + 4);
-          const offsetToEntries = emu.memory.readU32(blockOff + 8);
-          blockOff += 12;
-          if (dwMessageId >= lowId && dwMessageId <= highId) {
-            // Walk entries from lowId to dwMessageId
-            let entryAddr = dataAddr + offsetToEntries;
-            for (let id = lowId; id <= highId; id++) {
-              const entryLen = emu.memory.readU16(entryAddr);
-              const flags = emu.memory.readU16(entryAddr + 2); // 0=ANSI, 1=Unicode
-              if (id === dwMessageId) {
-                if (flags & 1) {
-                  // Unicode
-                  let s = '';
-                  for (let k = 4; k < entryLen - 2; k += 2) {
-                    const ch = emu.memory.readU16(entryAddr + k);
-                    if (ch === 0) break;
-                    s += String.fromCharCode(ch);
-                  }
-                  msgText = s;
-                } else {
-                  // ANSI
-                  let s = '';
-                  for (let k = 4; k < entryLen - 1; k++) {
-                    const ch = emu.memory.readU8(entryAddr + k);
-                    if (ch === 0) break;
-                    s += String.fromCharCode(ch);
-                  }
-                  msgText = s;
-                }
-                break;
-              }
-              entryAddr += entryLen;
-            }
-            break;
-          }
-        }
-      }
-    }
-
-    if (msgText === null) return 0;
-
-    // Handle %0 — terminates output (truncate everything from %0 onwards)
-    const pctZeroIdx = msgText.indexOf('%0');
-    if (pctZeroIdx >= 0) msgText = msgText.substring(0, pctZeroIdx);
-
-    // Handle argument substitution unless IGNORE_INSERTS
-    if (!(dwFlags & FORMAT_MESSAGE_IGNORE_INSERTS) && vaArgs) {
-      // Replace %1, %2, etc. with arguments (treat as string pointers)
-      msgText = msgText.replace(/%(\d+)/g, (_match, numStr) => {
-        const idx = parseInt(numStr) - 1;
-        let argBase: number;
-        if (dwFlags & FORMAT_MESSAGE_ARGUMENT_ARRAY) {
-          // vaArgs points directly to an array of DWORD_PTR values
-          argBase = vaArgs;
-        } else {
-          // vaArgs is a va_list* — dereference once to get the args base
-          argBase = emu.memory.readU32(vaArgs);
-        }
-        const argVal = emu.memory.readU32(argBase + idx * 4);
-        if (argVal) {
-          try { return emu.memory.readUTF16String(argVal); } catch { /* */ }
-        }
-        return '';
-      });
-    }
-
-    // Write to buffer
-    if (dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER) {
-      const allocSize = (msgText.length + 1) * 2;
-      const bufAddr = emu.allocHeap(allocSize);
-      emu.memory.writeUTF16String(bufAddr, msgText);
-      emu.memory.writeU32(lpBuffer, bufAddr);
-    } else if (lpBuffer && nSize > 0) {
-      const toWrite = msgText.substring(0, nSize - 1);
-      emu.memory.writeUTF16String(lpBuffer, toWrite);
-    }
-    return msgText.length;
-  });
-  kernel32.register('FormatMessageA', 7, () => {
-    // Simplified A variant - return 0 (failure) for now
-    return 0;
   });
   kernel32.register('FoldStringW', 5, () => 0);
 
@@ -807,14 +537,14 @@ export function registerLocale(emu: Emulator): void {
 
   // GetDateFormatA(LCID, DWORD, SYSTEMTIME*, LPCSTR lpFormat, LPSTR, int)
   kernel32.register('GetDateFormatA', 6, () => {
-    const _lcid = emu.readArg(0);
+    const lcid = emu.readArg(0);
     const dwFlags = emu.readArg(1);
     const lpDate = emu.readArg(2);
     const lpFormat = emu.readArg(3);
     const lpBuf = emu.readArg(4);
     const cchBuf = emu.readArg(5);
 
-    const dfaPreset = getLocalePreset(emu.configuredLcid);
+    const dfaPreset = localePreset(emu, lcid);
     const st = readSystemTime(lpDate);
 
     let fmt: string;
@@ -828,27 +558,20 @@ export function registerLocale(emu: Emulator): void {
 
     const result = formatDatePicture(fmt, st, dfaPreset);
 
-    if (cchBuf === 0) return result.length + 1;
-    if (lpBuf && cchBuf > 0) {
-      const toWrite = result.substring(0, cchBuf - 1);
-      for (let j = 0; j < toWrite.length; j++) {
-        emu.memory.writeU8(lpBuf + j, toWrite.charCodeAt(j) & 0xFF);
-      }
-      emu.memory.writeU8(lpBuf + toWrite.length, 0);
-    }
-    return result.length + 1;
+    if (cchBuf !== 0) emu.memory.writeAnsi(lpBuf, result, cchBuf);
+    return ansiLength(result) + 1;
   });
 
   // GetTimeFormatA(LCID, DWORD, SYSTEMTIME*, LPCSTR lpFormat, LPSTR, int)
   kernel32.register('GetTimeFormatA', 6, () => {
-    const _lcid = emu.readArg(0);
+    const lcid = emu.readArg(0);
     const dwFlags = emu.readArg(1);
     const lpTime = emu.readArg(2);
     const lpFormat = emu.readArg(3);
     const lpBuf = emu.readArg(4);
     const cchBuf = emu.readArg(5);
 
-    const tfaPreset = getLocalePreset(emu.configuredLcid);
+    const tfaPreset = localePreset(emu, lcid);
     const st = readSystemTime(lpTime);
 
     let fmt: string;
@@ -860,15 +583,8 @@ export function registerLocale(emu: Emulator): void {
 
     const result = formatTimePicture(fmt, st, tfaPreset, dwFlags);
 
-    if (cchBuf === 0) return result.length + 1;
-    if (lpBuf && cchBuf > 0) {
-      const toWrite = result.substring(0, cchBuf - 1);
-      for (let j = 0; j < toWrite.length; j++) {
-        emu.memory.writeU8(lpBuf + j, toWrite.charCodeAt(j) & 0xFF);
-      }
-      emu.memory.writeU8(lpBuf + toWrite.length, 0);
-    }
-    return result.length + 1;
+    if (cchBuf !== 0) emu.memory.writeAnsi(lpBuf, result, cchBuf);
+    return ansiLength(result) + 1;
   });
 
   // EnumCalendarInfoW(lpCalInfoEnumProc, Locale, Calendar, CalType) → BOOL

@@ -204,6 +204,10 @@ export function registerString(emu: Emulator): void {
     return 0;
   });
 
+  kernel32.register('RtlFillMemory', 3, () => { // (destination, length, byte)
+    emu.memory.copyFrom(emu.readArg(0), new Uint8Array(emu.readArg(1)).fill(emu.readArg(2) & 0xFF));
+    return 0;
+  });
   kernel32.register('RtlZeroMemory', 2, () => {
     const dest = emu.readArg(0);
     const length = emu.readArg(1);

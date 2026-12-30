@@ -1,5 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { buildCharacterMap, CMAP_TAG } from './font-data';
+import { charsetOfCodePage } from './_helpers';
+import { getAnsiCodePage } from '../../memory';
 import { addedFamilies } from './font-resource';
 
 // EnumFonts, EnumFontFamilies and EnumFontFamiliesEx. All three report the same
@@ -20,6 +22,11 @@ const FONTS = [
   { face: 'Times New Roman', family: FF_ROMAN, fixed: false },
 ];
 
+/** Fonts that the East Asian versions of Windows have besides, by code page */
+const EAST_ASIAN_FONTS: Record<number, [serif: string, sans: string]> = {
+  932: ['ＭＳ 明朝', 'ＭＳ ゴシック'], 936: ['宋体', '黑体'], 949: ['바탕', '굴림'], 950: ['細明體', '微軟正黑體'],
+};
+
 const LF_FACE_OFFSET = 28;
 const LF_FACESIZE = 32, LF_FULLFACESIZE = 64;
 /** Characters in the strings of ENUMLOGFONTEX */
@@ -37,7 +44,9 @@ export function registerFontEnum(emu: Emulator): void {
     const mem = emu.memory;
     const charSize = wide ? 2 : 1;
     const logFontSize = LF_FACE_OFFSET + ENUM_STRINGS * charSize;
-    const all = [...FONTS, ...addedFamilies(emu).map(face => ({ face, family: FF_SWISS, fixed: false }))];
+    const codePage = getAnsiCodePage(), [serif, sans] = EAST_ASIAN_FONTS[codePage] ?? [];
+    const eastAsian = serif ? [{ face: serif, family: FF_MODERN, fixed: true }, { face: sans, family: FF_MODERN, fixed: true }] : [];
+    const all = [...eastAsian, ...FONTS, ...addedFamilies(emu).map(face => ({ face, family: FF_SWISS, fixed: false }))];
     const fonts = wanted ? all.filter(f => f.face.toLowerCase() === wanted.toLowerCase()) : all;
     const logFont = buffer ||= emu.allocHeap(LF_FACE_OFFSET + ENUM_STRINGS * 2 + NEWTEXTMETRICEX_SIZE);
     const metric = logFont + logFontSize;
@@ -47,6 +56,8 @@ export function registerFontEnum(emu: Emulator): void {
       mem.writeU32(logFont, HEIGHT);
       mem.writeU32(logFont + 4, AVERAGE_WIDTH);
       mem.writeU32(logFont + 16, FW_NORMAL);
+      const charset = eastAsian.some(font => font.face === face) ? charsetOfCodePage(codePage) : 0;
+      mem.writeU8(logFont + 23, charset);
       mem.writeU8(logFont + 27, family | (fixed ? FIXED_PITCH : VARIABLE_PITCH));
       let at = logFont + LF_FACE_OFFSET;
       for (const [text, size] of [[face, LF_FACESIZE], [face, LF_FULLFACESIZE], ['Regular', LF_FACESIZE], ['Western', LF_FACESIZE]] as const) {
@@ -64,6 +75,7 @@ export function registerFontEnum(emu: Emulator): void {
       const chars = [0x20, 0xFF, 0x3F, 0x20]; // first, last, default, break
       chars.forEach((ch, i) => wide ? mem.writeU16(metric + 44 + i * 2, ch) : mem.writeU8(metric + 44 + i, ch));
       mem.writeU8(metric + 44 + chars.length * charSize + 3, family | TMPF_VECTOR | TMPF_TRUETYPE | (fixed ? 0 : TMPF_VARIABLE));
+      mem.writeU8(metric + 44 + chars.length * charSize + 4, charset);
       result = emu.callWndProc(callback, logFont, metric, TRUETYPE_FONTTYPE, lParam) ?? 0;
       if (result === 0) break;
     }

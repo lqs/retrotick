@@ -1,5 +1,8 @@
+import { dialogPlace, templatePos } from './dialog-place';
+import { invalidate } from '../../update-area';
 import { type Emulator, type DialogControlInfo, type ControlOverlay, getNextCascadePos } from '../../emulator';
 import { announceDialogWindow, sendControlCreate } from './create-messages';
+import { loadMenu } from './menu-data';
 import type { WindowInfo } from './types';
 import { extractDialogs, parseDialogTemplate } from '../../../pe';
 import type { DialogTemplate } from '../../../pe/types';
@@ -10,17 +13,6 @@ import { endModalDialog, runModalLoop } from './modal-loop';
 import { getNonClientMetrics } from './_helpers';
 
 const RT_DIALOG = 5;
-
-/** A dialog template's MENU field is an ordinal ("#106") or a name. Return the
- *  numeric resource id so the chrome can show that specific menu bar; undefined
- *  when the dialog has no menu (most dialogs) or names it (rare for menus). */
-function parseMenuResId(menuName: string | null | undefined): number | undefined {
-  if (!menuName) return undefined;
-  const m = /^#(\d+)$/.exec(menuName);
-  if (m) return parseInt(m[1], 10);
-  const n = parseInt(menuName, 10);
-  return Number.isNaN(n) ? undefined : n;
-}
 
 export function registerDialog(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -200,8 +192,7 @@ export function registerDialog(emu: Emulator): void {
       parent: hwndParent,
       x: cascPos.x, y: cascPos.y, width, height,
       style: dlg.style, exStyle: dlg.exStyle,
-      title: dlg.title, visible: false, hMenu: 0,
-      menuResId: parseMenuResId(dlg.menuName),
+      title: dlg.title, visible: false, hMenu: dlg.menuName ? loadMenu(emu, 0, dlg.menuName.replace(/^(?=\d+$)/, '#')) : 0,
       extraBytes: new Uint8Array(30), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -488,14 +479,12 @@ export function registerDialog(emu: Emulator): void {
     };
 
     const cbExtra = Math.max(classInfo.cbWndExtra, 30); // at least DLGWINDOWEXTRA
-    const cascPos = !hwndParent ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: 0, y: 0 };
     const wnd: WindowInfo = {
       hwnd: 0, classInfo, wndProc,
       parent: hwndParent,
-      x: cascPos.x, y: cascPos.y, width, height,
+      ...dialogPlace(emu, hwndParent, dlg.style, templatePos(dlg.x, dluX), templatePos(dlg.y, dluY), width, height), width, height,
       style: dlg.style, exStyle: dlg.exStyle,
-      title: dlg.title, visible: false, hMenu: 0,
-      menuResId: parseMenuResId(dlg.menuName),
+      title: dlg.title, visible: false, hMenu: dlg.menuName ? loadMenu(emu, 0, dlg.menuName.replace(/^(?=\d+$)/, '#')) : 0,
       extraBytes: new Uint8Array(cbExtra), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -594,7 +583,7 @@ export function registerDialog(emu: Emulator): void {
     const parentIsWindow = hwndParent ? !!(emu.handles.get<WindowInfo>(hwndParent)?.classInfo) : false;
     const isTopLevel = width > 0 && height > 0 && (!(dlg.style & WS_CHILD) || !parentIsWindow);
     const currentMain = emu.mainWindow ? emu.handles.get(emu.mainWindow) as WindowInfo | undefined : null;
-    const shouldPromote = isTopLevel && (!currentMain || (width > currentMain.width || height > currentMain.height));
+    const shouldPromote = isTopLevel && (!currentMain?.wndProc || (width > currentMain.width || height > currentMain.height));
     // If promoting a WS_CHILD dialog whose parent isn't a real window, clear WS_CHILD
     // so it behaves as a top-level window (prevents SetWindowPos from shrinking it)
     if (shouldPromote && (dlg.style & WS_CHILD) && !parentIsWindow) {
@@ -613,8 +602,7 @@ export function registerDialog(emu: Emulator): void {
       // After WM_INITDIALOG, ensure the dialog is visible and painted
       if (shouldPromote) {
         wnd.visible = true;
-        wnd.needsPaint = true;
-        wnd.needsErase = true;
+        invalidate(wnd as WindowInfo, null, true);
         emu.onWindowChange?.(wnd as WindowInfo);
       }
       return hwnd;
@@ -754,10 +742,7 @@ export function registerDialog(emu: Emulator): void {
     const bufSize = emu.readArg(3);
     if (bufSize <= 0) return 0;
     const text = getDlgItemText(hwndDlg, controlId);
-    const maxChars = Math.min(text.length, bufSize - 1);
-    for (let i = 0; i < maxChars; i++) emu.memory.writeU8(bufPtr + i, text.charCodeAt(i) & 0xFF);
-    emu.memory.writeU8(bufPtr + maxChars, 0);
-    return maxChars;
+    return emu.memory.writeAnsi(bufPtr, text, bufSize);
   });
 
   user32.register('GetDlgItem', 2, () => {
@@ -924,14 +909,12 @@ export function registerDialog(emu: Emulator): void {
     };
 
     const cbExtra = Math.max(classInfo.cbWndExtra, 30);
-    const cascPos2 = !hwndParent ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: 0, y: 0 };
     const wnd: WindowInfo = {
       hwnd: 0, classInfo, wndProc,
       parent: hwndParent,
-      x: cascPos2.x, y: cascPos2.y, width, height,
+      ...dialogPlace(emu, hwndParent, dlg.style, templatePos(dlg.x, dluX), templatePos(dlg.y, dluY), width, height), width, height,
       style: dlg.style, exStyle: dlg.exStyle,
-      title: dlg.title, visible: false, hMenu: 0,
-      menuResId: parseMenuResId(dlg.menuName),
+      title: dlg.title, visible: false, hMenu: dlg.menuName ? loadMenu(emu, 0, dlg.menuName.replace(/^(?=\d+$)/, '#')) : 0,
       extraBytes: new Uint8Array(cbExtra), userData: 0, ownerThreadId: emu.currentThread?.id,
       children: new Map<number, number>(),
       dlgProc,
@@ -1010,8 +993,7 @@ export function registerDialog(emu: Emulator): void {
     const finish = () => {
       if (isTopLevel) {
         wnd.visible = true;
-        wnd.needsPaint = true;
-        wnd.needsErase = true;
+        invalidate(wnd as WindowInfo, null, true);
         emu.onWindowChange?.(wnd as WindowInfo);
       }
       return hwnd;

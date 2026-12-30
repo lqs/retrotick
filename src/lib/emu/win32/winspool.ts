@@ -14,6 +14,7 @@ export function registerWinspool(emu: Emulator): void {
   // GetDefaultPrinterW(pszBuffer, pcchBuffer) → BOOL
   winspool.register('GetDefaultPrinterW', 2, () => 0); // no printer
   // EnumPrintersW(Flags, Name, Level, pPrinterEnum, cbBuf, pcbNeeded, pcReturned) → BOOL
+  winspool.register('EnumPrintersA', 7, () => emu.apiDefs.get('WINSPOOL.DRV:EnumPrintersW')!.handler!(emu));
   winspool.register('EnumPrintersW', 7, () => {
     const pcbNeeded = emu.readArg(5);
     const pcReturned = emu.readArg(6);

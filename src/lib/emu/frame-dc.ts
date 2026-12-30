@@ -2,6 +2,7 @@ import type { Emulator } from './emulator';
 import type { DCInfo } from './win32/gdi32/types';
 import type { WindowInfo } from './win32/user32/types';
 import { getNonClientMetrics } from './win32/user32/_helpers';
+import { resetSurface } from './window-surface';
 import { OPAQUE, R2_COPYPEN } from './win32/types';
 
 /** What a program has drawn on the frame of its main window; transparent everywhere else */
@@ -73,6 +74,7 @@ export function releaseFrameDC(emu: Emulator, hdc: number): boolean {
   if (wnd && emu.canvas && emu.canvasCtx) {
     const [x, y, width, height] = clientArea(emu, wnd);
     const ctx = emu.canvasCtx;
+    resetSurface(ctx);
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);

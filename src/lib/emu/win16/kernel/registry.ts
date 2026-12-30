@@ -1,9 +1,8 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import type { KernelState } from './index';
-import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_MORE_DATA } from '../../win32/types';
+import { ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_MORE_DATA, REG_SZ } from '../../win32/types';
 
 const ERROR_BADKEY = 2;
-const REG_SZ = 1;
 
 export function registerKernelRegistry(kernel: Win16Module, emu: Emulator, _state: KernelState): void {
   const store = () => emu.registryStore;
@@ -16,11 +15,7 @@ export function registerKernelRegistry(kernel: Win16Module, emu: Emulator, _stat
     if (!s) return ERROR_BADKEY;
     const name = s.enumKey(hKey, dwIndex);
     if (name === null) return ERROR_NO_MORE_ITEMS;
-    if (lpName) {
-      const len = Math.min(name.length, cbName - 1);
-      for (let i = 0; i < len; i++) emu.memory.writeU8(lpName + i, name.charCodeAt(i));
-      emu.memory.writeU8(lpName + len, 0);
-    }
+    emu.memory.writeAnsi(lpName, name, cbName);
     return ERROR_SUCCESS;
   }, 216);
 
@@ -126,9 +121,7 @@ export function registerKernelRegistry(kernel: Win16Module, emu: Emulator, _stat
     // Write value name
     if (lpName && lpcbName) {
       const maxLen = emu.memory.readU32(lpcbName);
-      const len = Math.min(val.name.length, maxLen);
-      for (let i = 0; i < len; i++) emu.memory.writeU8(lpName + i, val.name.charCodeAt(i));
-      emu.memory.writeU8(lpName + len, 0);
+      const len = emu.memory.writeAnsi(lpName, val.name, maxLen);
       emu.memory.writeU32(lpcbName, len);
     }
     // Write type

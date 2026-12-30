@@ -1,3 +1,6 @@
+import { MdiWindow } from './MdiWindow';
+import { MdiButtons } from './MdiButtons';
+import { moveMdiChild } from '../lib/emu/win32/user32/mdi-client';
 import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'preact/hooks';
 import type { PEInfo, MenuResult } from '../lib/pe/types';
 import { parsePE, parseCOM, extractMenus, extractIcons } from '../lib/pe';
@@ -7,6 +10,7 @@ import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import { WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_INITMENU, WM_INITMENUPOPUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
 import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
+import { noteTextSelections, useProgramMenus } from './program-menus';
 import { MenuLayer } from './MenuLayer';
 import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth } from './win2k/Window';
 import { getClientSize, getNonClientMetrics } from '../lib/emu/win32/user32/_helpers';
@@ -168,6 +172,13 @@ function renderMdiChildOverlay(
   zIndex?: number,
 ) {
   const emu = emuRef.current;
+  if (!emu?.isNE && mdiDrag && mdiResize) {
+    return (
+      <MdiWindow ctrl={ctrl} emuRef={emuRef} move={mdiDrag} resize={mdiResize} zIndex={zIndex ?? 15}>
+        {ctrl.mdiChildren?.map(child => renderControlOverlay(child, emuRef, setPressedControl, pressedControl, _onResizeStart))}
+      </MdiWindow>
+    );
+  }
   const isWin16 = !!emu?.isNE;
   const { bw, captionH } = getNonClientMetrics(ctrl.style, false, isWin16);
   const isMaximized = !!ctrl.isMdiMaximized;
@@ -184,9 +195,9 @@ function renderMdiChildOverlay(
     const mdiClient = emu.handles.get<WindowInfo>(childWnd.parent);
     if (!mdiClient) return;
     // Already active? skip
-    if ((mdiClient as any).mdiActiveChild === ctrl.childHwnd) return;
+    if (mdiClient.mdiActiveChild === ctrl.childHwnd) return;
     // Set active child
-    (mdiClient as any).mdiActiveChild = ctrl.childHwnd;
+    mdiClient.mdiActiveChild = ctrl.childHwnd;
     // Move to end of childList for z-ordering
     if (mdiClient.childList) {
       const idx = mdiClient.childList.indexOf(ctrl.childHwnd);
@@ -385,6 +396,9 @@ function renderMdiChildOverlay(
 
 // --- Main EmulatorView ---
 
+/** The message about libraries that were missing when the program started */
+const MISSING_DLLS_BOX = -99;
+
 export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, commandLine, onStop, onFocus, onReady, onRunExe, onOpenHelp, onSetupEmulator, audioContext: sharedAudioContext, onTitleChange, onIconChange, onMinimize, onRegisterCloseHandler, processRegistry, zIndex = 100, focused = true, minimized: minimizedProp }: EmulatorViewProps) {
   const exeBaseName = exeName.split(/[/\\]/).pop() || exeName;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -397,6 +411,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   // show-first-resource behavior so apps that render without a tracked main
   // window don't lose their menu.
   const [activeMenuResId, setActiveMenuResId] = useState(-2);
+  const programMenus = useProgramMenus(emuRef);
   // True when the main window is skinned/shaped (SetWindowRgn) → render borderless.
   const [shapedWindow, setShapedWindow] = useState(false);
   const detectedLang = langToHtmlLang(detectPELanguageId(peInfo.resources)) || undefined;
@@ -422,6 +437,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const [resetCount, setResetCount] = useState(0);
   const [windowReady, setWindowReady] = useState(false);
   const [hasMainWindow, setHasMainWindow] = useState(false);
+  const [mainWindowHidden, setMainWindowHidden] = useState(false);
   const [isConsole, setIsConsole] = useState(false);
   const [consoleZoom, setConsoleZoom] = useState<1 | 2>(1);
   const [consoleSmooth, setConsoleSmooth] = useState(true);
@@ -436,6 +452,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fsScale, setFsScale] = useState(1);
   const [crashInfo, setCrashInfo] = useState<{ eip: string; description: string } | null>(null);
+  const missingDllsBoxRef = useRef(false);
   const [messageBoxes, setMessageBoxes] = useState<{ id: number; caption: string; text: string; type: number; isExit?: boolean }[]>([]);
   const [commonDialog, setCommonDialog] = useState<CommonDialogRequest | null>(null);
   const [findTerm, setFindTerm] = useState('');
@@ -569,6 +586,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       // Set up registry store with IndexedDB persistence
       const regStore = new RegistryStore();
       if (regData) regStore.deserialize(regData);
+      regStore.addSystemValues();
       regStore.onChange = () => registrySaver.schedule(() => regStore.serialize());
       emu.registryStore = regStore;
 
@@ -670,6 +688,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       emu.onWindowChange = (wnd: WindowInfo) => {
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
         setHasMainWindow(true);
+        if (emu.mainWindow && wnd.hwnd !== emu.mainWindow) return; // other windows have frames of their own
+        setMainWindowHidden(!!emu.mainWindow && !wnd.visible);
         setWindowTitle(wnd.title);
         onTitleChange?.(wnd.title);
         // A program that has the whole screen still gets a frame on our desktop
@@ -681,8 +701,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         if (emu.mainWindow && wnd.hwnd === emu.mainWindow) {
           const classMenu = wnd.classInfo?.menuName;
           let id = 0;
-          if (wnd.menuResId) id = wnd.menuResId;                       // dialog template MENU
-          else if (classMenu && classMenu > 0 && classMenu < 0x10000) id = classMenu; // class MAKEINTRESOURCE menu
+          programMenus.update();
+          if (classMenu && classMenu > 0 && classMenu < 0x10000) id = classMenu; // class MAKEINTRESOURCE menu
           else if (wnd.hMenu) id = -1;                                 // SetMenu/CreateWindow hMenu, id unknown
           setActiveMenuResId(id);
           setShapedWindow(!!wnd.shaped);
@@ -708,12 +728,14 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       emu.onCloseDialog = () => setDialogInfo(null);
       emu.onControlsChanged = (controls: ControlOverlay[]) => setControlOverlays(controls);
       emu.onPopupsChanged = setPopups;
-      emu.onMenuChanged = () => setMenus(prev => [...prev]);
+      programMenus.attach(emu);
+      if (emu.isNE) emu.onMenuChanged = () => setMenus(prev => [...prev]);
       emu.onShowCommonDialog = (req) => {
         setCommonDialog(req);
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
       };
       emu.onShowMessageBox = (id, caption, text, type) => {
+        if (!emu.mainWindow) setHasMainWindow(false); // it has been destroyed
         setMessageBoxes(prev => [...prev, { id, caption, text, type }]);
         // Programs like winver.exe show a message box without creating a main window.
         // Ensure the UI becomes visible so the message box can be seen.
@@ -744,6 +766,11 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           setMessageBoxes(prev => [...prev, { id: -1, caption: exeBaseName, text: t().processExited.replace('{0}', String(emu.exitCode)), type: 0 /* MB_OK */, isExit: true }]);
           return;
         }
+        // The program may have ended because of the missing libraries: leave the message up
+        if (missingDllsBoxRef.current) {
+          setMessageBoxes(prev => prev.map(box => box.id === MISSING_DLLS_BOX ? { ...box, isExit: true } : box));
+          return;
+        }
         onStop();
       };
       if (onOpenHelp) {
@@ -755,11 +782,13 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         // A launcher often has no window of its own
         onReady?.();
         const childPe = /\.com$/i.test(child.path) ? parseCOM(child.data) : parsePE(child.data);
-        onRunExe?.(child.data, childPe, emu.additionalFiles, child.path, child.args, childEmu => {
+        onRunExe?.(child.data, childPe, child.libraries, child.path, child.args, childEmu => {
           childEmu.currentDrive = child.currentDrive;
           childEmu.currentDirs = new Map(child.currentDirs);
+          childEmu.fs.externalFiles = child.memoryFiles;
           childEmu.envVars = new Map(child.envVars);
           childEmu.onProcessEnd = child.exited;
+          childEmu.onReady = child.ready;
           child.terminate = () => childEmu.onExit?.();
         });
       };
@@ -786,6 +815,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         childEmu.fs = emu.fs;
         childEmu.currentDrive = child.currentDrive;
         childEmu.currentDirs = child.currentDirs;
+        childEmu.fs.externalFiles = child.memoryFiles;
         childEmu.envVars = child.envVars;
 
         // Apply DOS settings BEFORE load() — setupDosEnvironment in load() reads these flags
@@ -877,9 +907,12 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         initialLoadDone = true;
         if (emu.missingDlls.length > 0) {
           const s = t();
-          const dlls = emu.missingDlls.join(', ');
+          const dlls = emu.missingDlls.map(name => name.toUpperCase()).join(', ');
+          missingDllsBoxRef.current = true;
+          setWindowReady(true);
+          onReady?.();
           setMessageBoxes(prev => [...prev, {
-            id: -99,
+            id: MISSING_DLLS_BOX,
             caption: exeBaseName,
             text: `${s.missingDlls.replace('{0}', dlls)}\n\n${s.missingDllsHint}`,
             type: 0x30, /* MB_ICONWARNING */
@@ -1055,8 +1088,10 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         if (emu) {
           const childWnd = emu.handles.get<WindowInfo>(md.hwnd);
           if (childWnd) {
-            childWnd.x = md.startWndX + e.clientX - md.startX;
-            childWnd.y = md.startWndY + e.clientY - md.startY;
+            const x = md.startWndX + e.clientX - md.startX, y = md.startWndY + e.clientY - md.startY;
+            if (!emu.isNE) { moveMdiChild(emu, childWnd, x, y, childWnd.width, childWnd.height); return; }
+            childWnd.x = x;
+            childWnd.y = y;
             // Trigger main window repaint so canvas content follows the MDI child
             const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
             if (mainWnd) mainWnd.needsPaint = true;
@@ -1088,6 +1123,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
             if (mr.edge.includes('n')) { h = mr.startH - dy; wy = mr.startWndY + dy; }
             if (w < 80) { if (mr.edge.includes('w')) wx -= 80 - w; w = 80; }
             if (h < 40) { if (mr.edge.includes('n')) wy -= 40 - h; h = 40; }
+            if (!emu.isNE) { moveMdiChild(emu, childWnd, wx, wy, w, h); return; }
             childWnd.x = wx;
             childWnd.y = wy;
             childWnd.width = w;
@@ -1261,12 +1297,13 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   // The menu bar shows the window's actual menu (by resource id), or nothing when
   // the window has no menu — PE menu resources alone don't imply a menu bar.
   const displayMenus = useMemo<MenuResult[]>(() => {
+    if (programMenus.bar) return programMenus.bar.length ? [{ id: null, name: null, languageId: 0, menu: { isExtended: false, items: programMenus.bar } }] : [];
     if (menus.length === 0) return [];
     if (activeMenuResId === 0) return [];                 // main window resolved, no menu
     if (activeMenuResId === -1 || activeMenuResId === -2) return [menus[0]]; // has-menu / not-yet-resolved → legacy
     const m = menus.find(x => x.id === activeMenuResId);
     return m ? [m] : [menus[0]];
-  }, [menus, activeMenuResId]);
+  }, [menus, activeMenuResId, programMenus.bar]);
 
   const handleMenuCommand = useCallback((id: number) => {
     const emu = emuRef.current;
@@ -1277,35 +1314,26 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const handleMenuOpen = useCallback((index: number) => {
     const emu = emuRef.current;
     if (!emu || !emu.mainWindow) return;
+    if (programMenus.bar) { programMenus.openMenu(programMenus.bar[index].handle ?? 0, index); return; }
     const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
     if (!wnd?.wndProc) return;
     const hMenu = wnd.hMenu || 0;
     console.log(`[MENU] handleMenuOpen index=${index} hMenu=0x${hMenu.toString(16)} wndProc=0x${wnd.wndProc.toString(16)}`);
-    // Sync DOM textarea selection to emulator state before WM_INITMENU
-    // (apps like Notepad call EM_GETSEL during WM_INITMENU to enable/disable Cut/Copy/Delete)
-    for (const [, child] of emu.handles.findByType<WindowInfo>('window')) {
-      if (child.classInfo?.className?.toUpperCase() === 'EDIT' && child.domInput) {
-        child.editSelStart = child.domInput.selectionStart ?? 0;
-        child.editSelEnd = child.domInput.selectionEnd ?? 0;
-      }
-    }
+    noteTextSelections(emu);
     // Send WM_INITMENU (some apps use this) then WM_INITMENUPOPUP
     const savedESP = emu.cpu.reg[4];
     const savedEIP = emu.cpu.eip;
     const savedWaiting = emu.waitingForMessage;
     emu.waitingForMessage = false;
-    const callWndProc = emu.isNE
-      ? (wp: number, hw: number, m: number, w: number, l: number) => emu.callWndProc16(wp, hw, m, w, l)
-      : (wp: number, hw: number, m: number, w: number, l: number) => emu.callWndProc(wp, hw, m, w, l);
-    callWndProc(wnd.wndProc, emu.mainWindow, WM_INITMENU, hMenu, 0);
+    emu.callWndProc16(wnd.wndProc, emu.mainWindow, WM_INITMENU, hMenu, 0);
     // Get submenu handle for INITMENUPOPUP
     const menuData = hMenu ? emu.handles.get<{ items: { hSubMenu: number }[] }>(hMenu) : null;
     const hSubMenu = menuData?.items?.[index]?.hSubMenu || 0;
-    callWndProc(wnd.wndProc, emu.mainWindow, WM_INITMENUPOPUP, hSubMenu, index);
+    emu.callWndProc16(wnd.wndProc, emu.mainWindow, WM_INITMENUPOPUP, hSubMenu, index);
     emu.cpu.reg[4] = savedESP;
     emu.cpu.eip = savedEIP;
     emu.waitingForMessage = savedWaiting;
-  }, []);
+  }, [programMenus]);
 
   const onTitleBarMouseDown = useCallback((e: PointerEvent) => {
     // Don't start drag on caption buttons
@@ -1458,83 +1486,10 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const hasModalDialog = !!(messageBoxes.length > 0 || dialogInfo || commonDialog || mainDisabled);
   const parentFocused = focused && !hasModalDialog;
 
-  // Programs like winver.exe / ssmaze.scr /c have no main window — only show the message box / dialog
-  if (!hasMainWindow && !isConsole && windowReady) {
-    return (
-      <>
-        {dialogInfo && (
-          <EmulatorDialog
-            info={dialogInfo}
-            emuRef={emuRef}
-            focused={focused}
-            lang={detectedLang}
-            onDismiss={(action, values) => {
-              emuRef.current?.dismissDialog(action, values);
-              setDialogInfo(null);
-            }}
-          />
-        )}
-        {messageBoxes.map(mb => (
-          <MessageBox
-            key={mb.id}
-            caption={mb.caption}
-            text={mb.text}
-            type={mb.type}
-            focused={focused}
-            onDismiss={(btnId) => {
-              const isExit = mb.isExit;
-              emuRef.current?.dismissMessageBox(mb.id, btnId);
-              setMessageBoxes(prev => prev.filter(m => m.id !== mb.id));
-              if (isExit) onStop();
-            }}
-          />
-        ))}
-        {commonDialog?.type === 'about' && (
-          <AboutDialog
-            caption={commonDialog.caption}
-            extraInfo={commonDialog.extraInfo}
-            otherText={commonDialog.otherText}
-            focused={focused}
-            flashTrigger={modalFlashTrigger}
-            onDismiss={() => { commonDialog.onDismiss(); setCommonDialog(null); }}
-          />
-        )}
-        {commonDialog?.type === 'find' && (
-          <FindDialog
-            findTerm={findTerm}
-            onTermChange={setFindTerm}
-            onFindNext={handleFindNext}
-            onClose={() => { commonDialog.onClose(); setCommonDialog(null); setFindTerm(''); }}
-            focused={focused}
-          />
-        )}
-        {commonDialog?.type === 'find-replace' && (
-          <FindReplaceDialog
-            findTerm={findTerm}
-            replaceTerm={replaceTerm}
-            onFindChange={setFindTerm}
-            onReplaceChange={setReplaceTerm}
-            onFindNext={handleFindNext}
-            onReplace={handleReplace}
-            onReplaceAll={handleReplaceAll}
-            onClose={() => { commonDialog.onClose(); setCommonDialog(null); setFindTerm(''); setReplaceTerm(''); }}
-            focused={focused}
-          />
-        )}
-        {(commonDialog?.type === 'file-open' || commonDialog?.type === 'file-save') && emuRef.current && (
-          <FileDialog
-            mode={commonDialog.type === 'file-open' ? 'open' : 'save'}
-            filter={commonDialog.filter}
-            initialFileName={commonDialog.type === 'file-save' ? commonDialog.defaultName : undefined}
-            fileManager={emuRef.current.fs}
-            additionalFiles={emuRef.current.additionalFiles}
-            focused={focused}
-            onResult={(result) => { commonDialog.onResult(result); setCommonDialog(null); }}
-          />
-        )}
-      </>
-    );
-  }
+  // Programs like winver.exe / ssmaze.scr /c have no main window — only the message box / dialog shows.
+  // The frame stays in the page, hidden: a window created later draws on its canvas.
+  const noWindow = (!hasMainWindow || mainWindowHidden) && !isConsole && windowReady;
+  const dialogParent = noWindow ? undefined : desktopRef;
 
   // Console window is always 640×480 — text modes scale their natural 720×400
   // (or 640×400) surface up to fill the 4:3 client area, matching real CRTs.
@@ -1543,6 +1498,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
 
   return (
     <div ref={desktopRef} style={{ position: 'absolute', left: `${windowPos.x}px`, top: `${windowPos.y}px`, zIndex, visibility: windowReady ? 'visible' : 'hidden', display: minimizedProp ? 'none' : undefined, touchAction: 'none' }} onPointerDown={onFocus}>
+      {programMenus.popupElement()}
+      <div style={{ display: noWindow ? 'none' : 'contents' }}>
       <Window
         title={windowTitle}
         style={windowStyle}
@@ -1558,7 +1515,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         borderless={shapedWindow}
         menus={
           <MenuLayer emu={emuRef.current} width={canvasSize.w}>
-            <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} />
+            <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} onOpenSubmenu={programMenus.bar ? programMenus.openSubmenu : undefined}
+              buttons={programMenus.maximizedChild ? <MdiButtons onCommand={command => emuRef.current?.postMessage(programMenus.maximizedChild, WM_SYSCOMMAND, command, 0)} /> : undefined} />
           </MenuLayer>
         }
         onClose={() => {
@@ -1632,6 +1590,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           )}
         </div>
       </Window>
+      </div>
       {popups.map(p => (
         <PopupFrame
           key={p.hwnd}
@@ -1649,7 +1608,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           emuRef={emuRef}
           focused={focused}
           flashTrigger={modalFlashTrigger}
-          parentRef={desktopRef}
+          parentRef={dialogParent}
           lang={detectedLang}
           onDismiss={(action, values) => {
             emuRef.current?.dismissDialog(action, values);
@@ -1665,10 +1624,12 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           type={mb.type}
           focused={focused}
           flashTrigger={modalFlashTrigger}
-          parentRef={desktopRef}
+          parentRef={dialogParent}
           onDismiss={(btnId) => {
             emuRef.current?.dismissMessageBox(mb.id, btnId);
             setMessageBoxes(prev => prev.filter(m => m.id !== mb.id));
+            if (mb.id === MISSING_DLLS_BOX) missingDllsBoxRef.current = false;
+            if (mb.isExit) onStop();
           }}
         />
       ))}
@@ -1679,7 +1640,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           otherText={commonDialog.otherText}
           focused={focused}
           flashTrigger={modalFlashTrigger}
-          parentRef={desktopRef}
+          parentRef={dialogParent}
           onDismiss={() => { commonDialog.onDismiss(); setCommonDialog(null); }}
         />
       )}
@@ -1690,7 +1651,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           onFindNext={handleFindNext}
           onClose={() => { commonDialog.onClose(); setCommonDialog(null); setFindTerm(''); }}
           focused={focused}
-          parentRef={desktopRef}
+          parentRef={dialogParent}
         />
       )}
       {commonDialog?.type === 'find-replace' && (
@@ -1704,7 +1665,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           onReplaceAll={handleReplaceAll}
           onClose={() => { commonDialog.onClose(); setCommonDialog(null); setFindTerm(''); setReplaceTerm(''); }}
           focused={focused}
-          parentRef={desktopRef}
+          parentRef={dialogParent}
         />
       )}
       {(commonDialog?.type === 'file-open' || commonDialog?.type === 'file-save') && emuRef.current && (
@@ -1715,7 +1676,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           fileManager={emuRef.current.fs}
           additionalFiles={emuRef.current.additionalFiles}
           focused={focused}
-          parentRef={desktopRef}
+          parentRef={dialogParent}
           onResult={(result) => { commonDialog.onResult(result); setCommonDialog(null); }}
         />
       )}

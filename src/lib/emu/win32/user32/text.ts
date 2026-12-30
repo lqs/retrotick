@@ -1,3 +1,4 @@
+import { invalidate } from '../../update-area';
 import type { Emulator } from '../../emulator';
 import { decodeMBCS, encodeMBCS, isLeadByte } from '../../memory';
 import { readTextA } from '../gdi32/_helpers';
@@ -21,7 +22,7 @@ export function registerText(emu: Emulator): void {
           emu.onWindowChange?.(wnd);
         } else if (wnd.parent && wnd.parent === emu.mainWindow) {
           const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
-          if (parentWnd) { parentWnd.needsPaint = true; }
+          if (parentWnd) { invalidate(parentWnd); }
         }
         emu.notifyControlOverlays();
       }
@@ -42,7 +43,7 @@ export function registerText(emu: Emulator): void {
           emu.onWindowChange?.(wnd);
         } else if (wnd.parent && wnd.parent === emu.mainWindow) {
           const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
-          if (parentWnd) { parentWnd.needsPaint = true; }
+          if (parentWnd) { invalidate(parentWnd); }
         }
         emu.notifyControlOverlays();
       }
@@ -207,23 +208,23 @@ export function registerText(emu: Emulator): void {
     return previous;
   });
 
-  user32.register('OemToCharA', 2, () => 1);
-
-  // CharToOemA(LPCSTR, LPSTR) — copy src to dest (identity for ASCII)
-  user32.register('CharToOemA', 2, () => {
-    const src = emu.readArg(0);
-    const dst = emu.readArg(1);
-    if (src && dst) {
-      let i = 0;
-      while (true) {
-        const ch = emu.memory.readU8(src + i);
-        emu.memory.writeU8(dst + i, ch);
-        if (ch === 0) break;
-        i++;
-      }
-    }
+  const copyChars = () => { // (source, destination, count)
+    emu.memory.copyFrom(emu.readArg(1), emu.memory.slice(emu.readArg(0), emu.readArg(2)).slice());
     return 1;
-  });
+  };
+  user32.register('CharToOemBuffA', 3, copyChars);
+  user32.register('OemToCharBuffA', 3, copyChars);
+
+  const copyText = () => { // (source, destination)
+    const from = emu.readArg(0), to = emu.readArg(1);
+    if (!from || !to) return 0;
+    let length = 0;
+    while (emu.memory.readU8(from + length)) length++;
+    emu.memory.copyFrom(to, emu.memory.slice(from, length + 1).slice());
+    return 1;
+  };
+  user32.register('CharToOemA', 2, copyText);
+  user32.register('OemToCharA', 2, copyText);
 
   user32.register('CharUpperW', 1, () => {
     const p = emu.readArg(0);

@@ -38,7 +38,7 @@ function nearestIndex(table: RGB[], r: number, g: number, b: number): number {
 }
 
 /** Current pixels of a bitmap, which live in the DC while it is selected into one */
-function readPixels(emu: Emulator, hbm: number, bmp: BitmapInfo): Uint8ClampedArray {
+export function readPixels(emu: Emulator, hbm: number, bmp: BitmapInfo): Uint8ClampedArray {
   const holder = emu.handles.findByType<DCInfo>('dc').map(([, dc]) => dc)
     .find(dc => dc.selectedBitmap === hbm && dc.canvas !== emu.canvas
       && dc.canvas.width === bmp.width && dc.canvas.height === bmp.height);

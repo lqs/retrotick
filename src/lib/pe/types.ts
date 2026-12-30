@@ -128,6 +128,8 @@ export interface MenuItem {
   isGrayed: boolean;
   isDefault: boolean;
   children: MenuItem[] | null;
+  /** Handle of the menu with the children, in a running program */
+  handle?: number;
 }
 
 export interface MenuTemplate {

@@ -21,6 +21,9 @@ interface ComboBoxProps {
   onOpen?: () => void;
   /** Makes the text part editable (CBS_DROPDOWN); text then holds its content */
   onTextChange?: (text: string) => void;
+  onInputRef?: (input: HTMLInputElement | null) => void;
+  /** Shows what is below the text part */
+  clear?: boolean;
   font?: string;
   disabled?: boolean;
   /** Custom renderer for dropdown list items. Receives (index, text). */
@@ -33,7 +36,7 @@ interface ComboBoxProps {
   fontColor?: string | null;
 }
 
-export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextChange, font, disabled, text, fontCSS, fontColor, renderItem, renderSelected }: ComboBoxProps) {
+export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextChange, onInputRef, clear, font, disabled, text, fontCSS, fontColor, renderItem, renderSelected }: ComboBoxProps) {
   // Display-only mode: no items, just show text
   if (!items || (items.length === 0 && !onTextChange)) {
     const displayFont = font || fontCSS || '11px/1 "Tahoma", "MS Sans Serif", sans-serif';
@@ -144,7 +147,7 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextCh
           border: '1px solid',
           borderColor: '#808080 #FFF #FFF #808080',
           boxShadow: 'inset 1px 1px 0 #404040',
-          background: disabled ? '#C0C0C0' : '#FFF',
+          background: clear ? undefined : disabled ? '#C0C0C0' : '#FFF',
           cursor: 'default', userSelect: 'none',
         }}
         onClick={toggleOpen}
@@ -160,6 +163,7 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextCh
         }}>
           {onTextChange ? (
             <input
+              ref={onInputRef}
               value={text ?? ''}
               disabled={disabled}
               onClick={(e) => e.stopPropagation()}

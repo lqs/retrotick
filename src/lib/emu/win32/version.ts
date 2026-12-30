@@ -10,6 +10,7 @@ export function registerVersion(emu: Emulator): void {
     return 0; // no version info available
   });
 
+  for (const name of ['VerLanguageNameA', 'VerLanguageNameW']) version.register(name, 3, emu.apiDefs.get(`KERNEL32.DLL:${name}`)!.handler!);
   version.register('GetFileVersionInfoA', 4, () => 0); // failure
   version.register('VerQueryValueA', 4, () => 0); // failure
 

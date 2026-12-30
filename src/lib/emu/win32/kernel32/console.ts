@@ -497,14 +497,7 @@ export function registerConsole(emu: Emulator): void {
   kernel32.register('GetConsoleTitleA', 2, () => {
     const lpTitle = emu.readArg(0);
     const nSize = emu.readArg(1);
-    if (lpTitle && nSize > 0) {
-      const title = emu.consoleTitle;
-      const len = Math.min(title.length, nSize - 1);
-      for (let i = 0; i < len; i++) emu.memory.writeU8(lpTitle + i, title.charCodeAt(i) & 0xFF);
-      emu.memory.writeU8(lpTitle + len, 0);
-      return len;
-    }
-    return 0;
+    return emu.memory.writeAnsi(lpTitle, emu.consoleTitle, nSize);
   });
 
   // SetConsoleCP(wCodePageID) → BOOL
@@ -549,6 +542,7 @@ export function registerConsole(emu: Emulator): void {
 
   // SetFileApisToOEM() → void
   kernel32.register('SetFileApisToOEM', 0, () => 0);
+  kernel32.register('SetFileApisToANSI', 0, () => 0);
 
   // Comm port stubs — no serial ports available
   kernel32.register('GetCommModemStatus', 2, () => 0);

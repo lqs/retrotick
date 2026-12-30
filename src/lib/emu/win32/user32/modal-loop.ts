@@ -1,6 +1,8 @@
+import { takePaint } from '../../update-area';
 import { translateMessage } from './translate-message';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
+import { moveBy, restoreState, saveState } from '../../window-surface';
 import { IDOK, WM_COMMAND, WM_DRAWITEM, WM_PAINT, WM_QUIT } from '../types';
 
 type DialogState = NonNullable<Emulator['dialogState']>;
@@ -25,8 +27,7 @@ function drawOwnerButtons(emu: Emulator, dialog: WindowInfo, onOwnCanvas: boolea
     if (!onOwnCanvas && !child.domCanvas) continue;
     const hdc = emu.getWindowDC(child.domCanvas ? hwnd : dialog.hwnd);
     const dc = child.domCanvas ? null : emu.getDC(hdc);
-    dc?.ctx.save();
-    dc?.ctx.translate(child.x, child.y);
+    if (dc) { saveState(dc); moveBy(dc, child.x, child.y); }
 
     if (!emu.drawItemStructAddr) emu.drawItemStructAddr = emu.allocHeap(SIZEOF_DRAWITEMSTRUCT);
     const state = (child.style & WS_DISABLED ? ODS_DISABLED : 0) | (child._odsSelected ? ODS_SELECTED : 0);
@@ -34,7 +35,7 @@ function drawOwnerButtons(emu: Emulator, dialog: WindowInfo, onOwnCanvas: boolea
     [ODT_BUTTON, controlId, 0, ODA_DRAWENTIRE, state, hwnd, hdc, 0, 0, child.width, child.height, 0]
       .forEach((value, i) => emu.memory.writeU32(emu.drawItemStructAddr + i * 4, value));
     emu.callWndProc(dialog.wndProc, dialog.hwnd, WM_DRAWITEM, controlId, emu.drawItemStructAddr);
-    dc?.ctx.restore();
+    if (dc) restoreState(dc);
   }
 }
 
@@ -68,6 +69,7 @@ export function runModalLoop(emu: Emulator, state: DialogState, onOwnCanvas: boo
   const next = (): number | undefined => {
     const wnd = dialog();
     if (state.ended || !wnd) return finish();
+    if (emu.sentWaiting) return emu.runSent(next);
 
     const msg = emu.messageQueue.shift();
     if (msg?.message === WM_QUIT) { // meant for the outer loop
@@ -80,7 +82,7 @@ export function runModalLoop(emu: Emulator, state: DialogState, onOwnCanvas: boo
     }
 
     if (onOwnCanvas && wnd.needsPaint) {
-      wnd.needsPaint = false;
+      takePaint(wnd);
       return emu.tailCallWndProc(wnd.wndProc, state.hwnd, WM_PAINT, 0, 0, () => {
         emu.notifyControlOverlays();
         return next();
@@ -109,7 +111,7 @@ export function runModalLoop(emu: Emulator, state: DialogState, onOwnCanvas: boo
     if (thread) thread._onMessageAvailable = wake;
     pollTimer = setInterval(() => {
       if ((thread?.wndProcDepth ?? 0) > 0) return;
-      if (state.ended || thread?.messageQueue.length || needsDrawing(dialog())) wake();
+      if (state.ended || thread?.messageQueue.length || thread?.sent.length || needsDrawing(dialog())) wake();
     }, POLL_MS);
     return undefined;
   };

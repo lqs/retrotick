@@ -3,10 +3,11 @@ import { Window, WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, WS_THIC
 import { MenuDropdown } from './win2k/MenuBar';
 import { DesktopIcon, INTERNAL_MIME, FOLDER_ICON_16 } from './DesktopIcon';
 import {
-  getItemsInFolder, addFile, renameEntry,
-  isFolder, displayName, getFile, listFileMetadata, readDroppedItems,
+  getItemsInFolder, renameEntry,
+  isFolder, displayName, getFile, listFileMetadata,
   dispatchDesktopFilesChanged,
 } from '../lib/file-store';
+import { storeDroppedItems } from '../lib/dropped-files';
 import { isExeFile, openWithDefaultApp } from '../lib/file-utils';
 import { useFolderTools } from '../hooks/useFolderTools';
 import type { ClipboardState } from '../hooks/useClipboard';
@@ -273,7 +274,7 @@ export function FolderWindow({
         const metas = await listFileMetadata();
         const dllExts = new Set(['dll', 'ocx', 'drv', 'vxd', 'cpl']);
         const siblingDlls = metas.filter(m =>
-          m.name !== item.name && m.name.startsWith(prefix) &&
+          m.name !== item.name && m.name.startsWith(prefix) && !m.name.slice(prefix.length).includes('/') &&
           dllExts.has((m.name.split('.').pop() ?? '').toLowerCase()));
         const additional = new Map<string, ArrayBuffer>();
         await Promise.all(siblingDlls.map(async m => {
@@ -314,8 +315,7 @@ export function FolderWindow({
       return;
     }
     if (!e.dataTransfer) return;
-    const droppedItems = await readDroppedItems(e.dataTransfer, prefix);
-    for (const item of droppedItems) await addFile(item.path, item.data);
+    await storeDroppedItems(e.dataTransfer, prefix);
     await fm.loadItems();
   }
 

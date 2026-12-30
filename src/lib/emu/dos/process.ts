@@ -1,5 +1,6 @@
 import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
+import { encodeMBCS } from '../memory';
 import { HIGH_LOAD_SEG, isExePacked, parseMzImage, relocateMzImage, type MzImage } from '../mz-loader';
 import { dosResolvePath } from './path';
 import { getSyncFileData } from './file';
@@ -158,7 +159,7 @@ function createEnvironment(cpu: CPU, emu: Emulator, source: number, path: string
   let size = 0;
   while (size < MAX_ENVIRONMENT && cpu.mem.readU16(from + size) !== 0) size++;
   const variables = cpu.mem.slice(from, size + 2);
-  const suffix = Uint8Array.from([1, 0, ...[...path].map(c => c.charCodeAt(0)), 0]);
+  const suffix = Uint8Array.from([1, 0, ...encodeMBCS(emu.shortPath(path)), 0]);
   const segment = allocateMemory(emu, Math.ceil((variables.length + suffix.length) / PARAGRAPH), currentPsp(emu));
   if (!segment) return 0;
   cpu.mem.copyFrom(segment * PARAGRAPH, variables);

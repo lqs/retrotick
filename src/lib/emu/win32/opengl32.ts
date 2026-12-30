@@ -1,4 +1,5 @@
 import type { Emulator } from '../emulator';
+import { resetSurface } from '../window-surface';
 import { GL1Context } from './gl-context';
 
 // Helper: read a float from stack arg (passed as 32-bit IEEE 754)
@@ -808,6 +809,7 @@ export function registerOpengl32(emu: Emulator): void {
         emu.syncDCToCanvas(currentHdc);
         return;
       }
+      resetSurface(emu.canvasCtx);
       emu.canvasCtx.drawImage(glc.canvas, sx, srcY, sw, sh, 0, 0, emu.canvas.width, emu.canvas.height);
     }
   };

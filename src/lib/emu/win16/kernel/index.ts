@@ -14,6 +14,7 @@ import { registerKernelProfile } from './profile';
 import { registerKernelDos } from './dos';
 import { registerKernelError } from './error';
 import { registerKernelRegistry } from './registry';
+import { registerGenericThunks } from './generic-thunks';
 import { registerKernelMisc } from './misc';
 
 /** Shared state across all KERNEL sub-modules */
@@ -62,15 +63,16 @@ export function registerWin16Kernel(emu: Emulator): void {
 
   registerKernelMemory(kernel, emu, state);
   registerKernelSelectors(kernel, emu);
-  registerKernelFile(kernel, emu, state);
+  registerKernelFile(kernel, emu);
   registerKernelModule(kernel, emu, state);
   registerKernelTask(kernel, emu, state);
   registerKernelString(kernel, emu, state);
   registerKernelAtom(kernel, emu, state);
   registerKernelResource(kernel, emu, state);
-  registerKernelProfile(kernel, emu, state);
+  registerKernelProfile(kernel, emu);
   registerKernelDos(kernel, emu, state);
   registerKernelError(kernel, emu, state);
   registerKernelRegistry(kernel, emu, state);
   registerKernelMisc(kernel, emu, state);
+  registerGenericThunks(kernel, emu);
 }

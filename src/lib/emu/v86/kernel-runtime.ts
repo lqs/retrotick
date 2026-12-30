@@ -5,6 +5,7 @@
 // M2 drives a single process; the structure (procs[]/current) extends to the
 // concurrent multi-process scheduler in M6 without reshaping.
 
+import { takePaint } from '../update-area';
 import { InterruptControllers } from '../machine/pic';
 import { FrameAllocator } from './frame';
 import { AddressSpace, buildSharedKernelTables, type SharedKernel } from './addrspace';
@@ -130,6 +131,7 @@ export class KernelRuntime implements KernelMemHost {
     private _apiR0esp = 0;       // outer api_entry ring0 frame base
     private _cbDepth = 0;        // nesting depth of in-flight callbacks
     private _cbReturnEax = 0;    // last wndproc return value captured at cbret
+    private _calledProc: KProc | null = null; // waiting thread that runs a callback for another one
     private _handlerActive = false;  // true only while synchronously inside h.handler()
     private _handlerUserESP = 0;     // the live user ESP at the current handler's entry
     private pic!: InterruptControllers;
@@ -850,7 +852,7 @@ export class KernelRuntime implements KernelMemHost {
     /** Point the emulator's per-thread state at the running thread, or at the main one while idle */
     syncThread(emu: { currentThread: Thread | null }): void {
         const cur = this.current;
-        const proc = cur && !this._idle && cur.emu === emu && cur.state === 'running' ? cur : this.procByEmu(emu);
+        const proc = cur && !this._idle && cur.emu === emu && (cur.state === 'running' || cur === this._calledProc) ? cur : this.procByEmu(emu);
         if (proc) emu.currentThread = proc.thread;
     }
 
@@ -889,7 +891,7 @@ export class KernelRuntime implements KernelMemHost {
                             // invalidation. An animating app re-invalidates in its handler
                             // (needsPaint→true again) and keeps getting frames; a static
                             // app paints once and the pump goes quiet for it.
-                            w.needsPaint = false;
+                            takePaint(w);
                             emu.postMessage(h, 0x000F /* WM_PAINT */, 0, 0);
                             posted = true;
                             break;
@@ -1059,9 +1061,11 @@ export class KernelRuntime implements KernelMemHost {
      *  `int 0x2F` drops the nesting level; then restore the saved ring0 frame +
      *  CPU regs (and re-park if we were idle) so the suspended GetMessage stays
      *  exactly where it was. */
-    callRing3Callback(addr: number, args: number[], targetEmu?: unknown, maxIterations = 500_000): number {
+    callRing3Callback(addr: number, args: number[], targetEmu?: unknown, thread: Thread | null = null, maxIterations = 500_000): number {
         const cpu = this.cpu;
-        const proc = this.callingProc(targetEmu);
+        // A procedure of another thread's window runs on that thread, on top of the call it waits in
+        const other = thread ? this.procs.find(p => p.thread === thread && p.state === 'blocked' && p.parkedR0esp !== 0) : undefined;
+        const proc = other ?? this.callingProc(targetEmu);
         if (!proc || proc.state === 'zombie') return 0;
 
         // Determine a SAFE source for the ring3 user ESP. Only two states are safe:
@@ -1080,6 +1084,8 @@ export class KernelRuntime implements KernelMemHost {
 
         const prev = this.current;
         const switched = proc !== prev;
+        const outer = this._handlerActive && switched ? { apiR0esp: this._apiR0esp, tssEsp0: this._tssEsp0, handlerUserESP: this._handlerUserESP, called: this._calledProc } : null;
+        if (outer) { this._handlerActive = false; this._calledProc = proc; }
         if (switched) this.switchTo(proc); // CR3 / FS to the target process
         // Even without a switch, the parked CPU's segment state may be stale
         // (snapshot not restored while idle). Re-establish this process's FS=TEB
@@ -1105,7 +1111,7 @@ export class KernelRuntime implements KernelMemHost {
         const RING0_SLICE = 0x400;
         const frameBase = (activeHandler ? this._apiR0esp : proc.parkedR0esp) >>> 0;
         const esp0 = (frameBase - RING0_SLICE) >>> 0;
-        const prevEsp0 = this._tssEsp0;   // outer level's trap stack — restored on return
+        const prevEsp0 = outer?.tssEsp0 ?? this._tssEsp0;   // outer level's trap stack — restored on return
         this._tssEsp0 = esp0;
         patchTssEsp0(this.emu, esp0);
 
@@ -1131,6 +1137,7 @@ export class KernelRuntime implements KernelMemHost {
 
         const terminatedInside = (): boolean => (proc.state as KProcState) === 'zombie';
         proc.thread.wndProcDepth++;
+        const endCallback = proc.thread.beginCallback();
         const targetDepth = this._cbDepth;
         this._cbDepth = targetDepth + 1;
         this._idle = false;
@@ -1158,6 +1165,7 @@ export class KernelRuntime implements KernelMemHost {
         this._cbBusy = prevCbBusy;
         this.cpu.in_hlt[0] = 0;
         proc.thread.wndProcDepth--;
+        endCallback();
         if (this._cbDepth > targetDepth) {
             // The callback didn't return normally. Two cases:
             //  (a) the process was already terminated inside the callback (an
@@ -1192,7 +1200,12 @@ export class KernelRuntime implements KernelMemHost {
         cpu.reg32[0] = ret; // callStdcall reads emu.cpu.reg[0]
 
         if (switched && prev && prev.state !== 'zombie') this.switchTo(prev);
-        if (!activeHandler) {
+        if (outer) { // the handler that called goes on
+            this._handlerActive = true; this._apiR0esp = outer.apiR0esp; this._handlerUserESP = outer.handlerUserESP; this._calledProc = outer.called;
+            this._tssEsp0 = outer.tssEsp0;
+            patchTssEsp0(this.emu, outer.tssEsp0);
+            proc.emu?.runInThread(proc.thread, () => proc.emu?.flushPendingMessage()); // messages that came meanwhile
+        } else if (!activeHandler) {
             // Synchronous callback fired against a parked process (render
             // WM_CTLCOLOR*/WM_DRAWITEM, menu WM_INITMENU). It MUST be transparent:
             // restore exactly to the parked-idle state. Inline scheduling here

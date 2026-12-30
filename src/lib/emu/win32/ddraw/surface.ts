@@ -1,6 +1,8 @@
 import type { ComMethods } from '../com-object';
 import { IID_IDIRECT3DTEXTURE, IID_IDIRECT3DTEXTURE2 } from '../d3d/constants';
+import { STOCK_BASE } from '../gdi32/_helpers';
 import type { DCInfo } from '../gdi32/types';
+import { BLACK_PEN, SYSTEM_FONT, WHITE_BRUSH } from '../types';
 import {
   DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED, DDERR_INVALIDPARAMS, DDERR_INVALIDRECT, DDERR_NOCLIPPERATTACHED, DDERR_NOCOLORKEY,
   DDERR_NODC, DDERR_NOOVERLAYHW, DDERR_NOPALETTEATTACHED, DDERR_NORASTEROPHW, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_NOTLOCKED,
@@ -174,7 +176,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
       canvasCtx.putImageData(before, 0, 0);
       const dc: DCInfo = {
         canvas, ctx: canvasCtx, hwnd: 0,
-        selectedBitmap: 0, selectedPen: 0, selectedBrush: 0, selectedFont: 0, selectedPalette: 0,
+        selectedBitmap: 0, selectedPen: STOCK_BASE + BLACK_PEN, selectedBrush: STOCK_BASE + WHITE_BRUSH, selectedFont: STOCK_BASE + SYSTEM_FONT, selectedPalette: 0,
         textColor: 0, bkColor: WHITE, bkMode: OPAQUE_BACKGROUND, penPosX: 0, penPosY: 0, rop2: R2_COPYPEN,
         sharpText: s.sourceKey !== undefined,
       };

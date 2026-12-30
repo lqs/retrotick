@@ -1,3 +1,4 @@
+import { encodeMBCS } from '../memory';
 import type { Emulator } from '../emulator';
 import type { WindowInfo } from './user32/types';
 
@@ -28,13 +29,12 @@ export function registerComdlg32(emu: Emulator): void {
 
   function writePathToBuffer(path: string, filePtr: number, nMaxFile: number, isWide: boolean): void {
     if (!filePtr || nMaxFile <= 0) return;
-    const toWrite = path.substring(0, nMaxFile - 1);
     if (isWide) {
+      const toWrite = path.substring(0, nMaxFile - 1);
       for (let i = 0; i < toWrite.length; i++) emu.memory.writeU16(filePtr + i * 2, toWrite.charCodeAt(i));
       emu.memory.writeU16(filePtr + toWrite.length * 2, 0);
     } else {
-      for (let i = 0; i < toWrite.length; i++) emu.memory.writeU8(filePtr + i, toWrite.charCodeAt(i) & 0xFF);
-      emu.memory.writeU8(filePtr + toWrite.length, 0);
+      emu.memory.writeAnsi(filePtr, path, nMaxFile);
     }
   }
 
@@ -59,7 +59,7 @@ export function registerComdlg32(emu: Emulator): void {
 
     if (!emu.onShowCommonDialog) return 0;
 
-    const complete = emu.suspendCall();
+    const complete = emu.suspendCall(true);
     emu.onShowCommonDialog({
       type: 'file-open',
       filter: filter || undefined,
@@ -109,7 +109,7 @@ export function registerComdlg32(emu: Emulator): void {
 
     if (!emu.onShowCommonDialog) return 0;
 
-    const complete = emu.suspendCall();
+    const complete = emu.suspendCall(true);
     emu.onShowCommonDialog({
       type: 'file-save',
       filter: filter || undefined,
@@ -247,24 +247,23 @@ export function registerComdlg32(emu: Emulator): void {
 
     return findDlgHwnd;
   });
+  comdlg32.register('PrintDlgA', 1, () => 0); // cancelled
+  comdlg32.register('PrintDlgW', 1, () => 0);
   comdlg32.register('PrintDlgExW', 1, () => 1); // E_FAIL
-  comdlg32.register('GetFileTitleW', 3, () => {
-    const lpszFile = emu.readArg(0);
-    const lpszTitle = emu.readArg(1);
-    const cchSize = emu.readArg(2);
-    if (!lpszFile) return -1;
-    const fullPath = emu.memory.readUTF16String(lpszFile);
-    // Extract filename from path (after last \ or /)
-    const lastSep = Math.max(fullPath.lastIndexOf('\\'), fullPath.lastIndexOf('/'));
-    const title = lastSep >= 0 ? fullPath.substring(lastSep + 1) : fullPath;
-    if (!lpszTitle || cchSize === 0) return title.length + 1;
-    const toWrite = title.substring(0, cchSize - 1);
-    for (let i = 0; i < toWrite.length; i++) {
-      emu.memory.writeU16(lpszTitle + i * 2, toWrite.charCodeAt(i));
-    }
-    emu.memory.writeU16(lpszTitle + toWrite.length * 2, 0);
-    return 0;
-  });
+  for (const wide of [false, true]) {
+    comdlg32.register(`GetFileTitle${wide ? 'W' : 'A'}`, 3, () => { // (path, buffer, size)
+      const path = emu.readArg(0), buffer = emu.readArg(1), size = emu.readArg(2) & 0xFFFF;
+      const title = !path ? '' : (wide ? emu.memory.readUTF16String(path) : emu.memory.readCString(path)).replace(/^.*[\\/:]/, '');
+      if (!title || /[*?]/.test(title)) return 0xFFFFFFFF;
+      const bytes = wide ? null : encodeMBCS(title), needed = (bytes?.length ?? title.length) + 1;
+      if (!buffer || size < needed) return needed;
+      if (bytes) {
+        emu.memory.copyFrom(buffer, bytes);
+        emu.memory.writeU8(buffer + bytes.length, 0);
+      } else emu.memory.writeUTF16String(buffer, title);
+      return 0;
+    });
+  }
   comdlg32.register('PageSetupDlgW', 1, () => 0);
   comdlg32.register('CommDlgExtendedError', 0, () => 0);
 }

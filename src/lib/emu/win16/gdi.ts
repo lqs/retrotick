@@ -5,7 +5,7 @@ import { fillTextBitmap } from '../emu-render';
 import { decodeDib } from '../../pe/decode-dib';
 import { dcGetImageData, dcPutImageData } from '../emu-window';
 import { makeFont, toCSSFont } from '../../gdi';
-import { getAnsiCodePage } from '../memory';
+import { getAnsiCodePage, isLeadByte } from '../memory';
 import { colorToCSS, isDCMonochrome, monoThreshold, brushToFillStyle } from './gdi-helpers';
 import { drawWithRop2, rectBounds, rop3ToRop2, sourceRop3ToRop2, R2_COPYPEN, R2_NOT } from '../gdi-rop2';
 import { stretchBlt } from '../stretch';
@@ -678,10 +678,7 @@ export function registerWin16Gdi(emu: Emulator): void {
     const [hdc, x, y, lpString, nCount] = emu.readPascalArgs16([2, 2, 2, 4, 2]);
     const dc = emu.getDC(hdc);
     if (dc && lpString && nCount > 0) {
-      let text = '';
-      for (let i = 0; i < nCount; i++) {
-        text += String.fromCharCode(emu.memory.readU8(lpString + i));
-      }
+      const text = emu.memory.readBytesMBCS(lpString, nCount);
       const fontSize = getFontSize(hdc);
       dc.ctx.font = getFontCSS(hdc);
       if (dc.bkMode === OPAQUE) {
@@ -1517,8 +1514,7 @@ export function registerWin16Gdi(emu: Emulator): void {
     const dc = emu.getDC(hdc);
     let width = nCount * Math.round(fontSize * 0.5);
     if (dc && lpString && nCount > 0) {
-      let text = '';
-      for (let i = 0; i < nCount; i++) text += String.fromCharCode(emu.memory.readU8(lpString + i));
+      const text = emu.memory.readBytesMBCS(lpString, nCount);
       dc.ctx.font = getFontCSS(hdc);
       width = Math.ceil(dc.ctx.measureText(text).width);
     }
@@ -1925,15 +1921,13 @@ export function registerWin16Gdi(emu: Emulator): void {
         // Per-character positioning via lpDx array (each entry is INT16)
         let cx = xPos;
         for (let i = 0; i < cbCount; i++) {
-          const ch = String.fromCharCode(emu.memory.readU8(lpString + i));
-          fillTextBitmap(dc.ctx, ch, cx, yPos);
+          const size = isLeadByte(emu.memory.readU8(lpString + i)) && i + 1 < cbCount ? 2 : 1;
+          fillTextBitmap(dc.ctx, emu.memory.readBytesMBCS(lpString + i, size), cx, yPos);
           cx += emu.memory.readI16(lpDx + i * 2);
+          if (size === 2) cx += emu.memory.readI16(lpDx + ++i * 2);
         }
       } else {
-        let text = '';
-        for (let i = 0; i < cbCount; i++) {
-          text += String.fromCharCode(emu.memory.readU8(lpString + i));
-        }
+        const text = emu.memory.readBytesMBCS(lpString, cbCount);
         fillTextBitmap(dc.ctx, text, xPos, yPos);
       }
     }
@@ -2451,8 +2445,7 @@ export function registerWin16Gdi(emu: Emulator): void {
       const dc = emu.getDC(hdc);
       let width = cbString * Math.round(fontSize * 0.5);
       if (dc && lpString && cbString > 0) {
-        let text = '';
-        for (let i = 0; i < cbString; i++) text += String.fromCharCode(emu.memory.readU8(lpString + i));
+        const text = emu.memory.readBytesMBCS(lpString, cbString);
         dc.ctx.font = getFontCSS(hdc);
         width = Math.ceil(dc.ctx.measureText(text).width);
       }

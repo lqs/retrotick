@@ -15,7 +15,9 @@ export interface IMemory {
     writeU32(addr: number, val: number): void;
     writeI16(addr: number, val: number): void;
     writeI32(addr: number, val: number): void;
-    readCString(addr: number): string;
+    readCString(addr: number, maxLength?: number): string;
+    cStringLength(addr: number): number;
+    writeAnsi(addr: number, text: string, size: number): number;
     writeCString(addr: number, s: string): number;
     readUTF16String(addr: number): string;
     writeUTF16String(addr: number, s: string): void;

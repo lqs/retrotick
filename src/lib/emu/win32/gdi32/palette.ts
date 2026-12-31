@@ -1,6 +1,8 @@
 import type { Emulator } from '../../emulator';
 import type { PaletteInfo, DCInfo } from './types';
-import { refreshPalettePixels } from './_helpers';
+import { deviceDepth, SYSTEM_PALETTE } from '../../device-palette';
+import { DEFAULT_PALETTE } from '../types';
+import { refreshPalettePixels, STOCK_BASE } from './_helpers';
 
 export function registerPalette(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -27,8 +29,9 @@ export function registerPalette(emu: Emulator): void {
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
     const old = dc.selectedPalette;
-    dc.selectedPalette = hPal;
-    return old;
+    dc.selectedPalette = hPal === STOCK_BASE + DEFAULT_PALETTE ? 0 : hPal;
+    dc.palette = emu.handles.get<PaletteInfo>(dc.selectedPalette);
+    return old || STOCK_BASE + DEFAULT_PALETTE;
   });
 
   gdi32.register('RealizePalette', 1, () => 0);
@@ -73,7 +76,13 @@ export function registerPalette(emu: Emulator): void {
     return count;
   });
 
-  gdi32.register('GetSystemPaletteEntries', 4, () => 0);
+  gdi32.register('GetSystemPaletteEntries', 4, () => { // (hdc, first, count, entries)
+    const first = emu.readArg(1), to = emu.readArg(3), colors = SYSTEM_PALETTE.slice(first, first + emu.readArg(2));
+    if (deviceDepth(emu) > 8) return 0;
+    if (!to) return SYSTEM_PALETTE.length;
+    colors.forEach((color, i) => emu.memory.copyFrom(to + i * 4, Uint8Array.of(color >> 16, color >> 8, color, 0)));
+    return colors.length;
+  });
 
   gdi32.register('AnimatePalette', 4, () => {
     // AnimatePalette(hPal, iStartIndex, cEntries, ppe)
@@ -123,30 +132,17 @@ export function registerPalette(emu: Emulator): void {
   });
 
   gdi32.register('CreateHalftonePalette', 1, () => {
-    // Return a pseudo palette handle with 256 halftone entries
-    const entries = new Uint8Array(256 * 4);
+    const entries = Uint8Array.from(SYSTEM_PALETTE.flatMap(color => [color >> 16, (color >> 8) & 0xFF, color & 0xFF, 0]));
     const pal: PaletteInfo = { entries, count: 256 };
     return emu.handles.alloc('palette', pal);
   });
 
-  gdi32.register('ResizePalette', 2, () => 1);
-}
-
-/** Resolve palette colors for SetDIBitsToDevice / StretchDIBits when fuUsage == DIB_PAL_COLORS */
-export function resolvePaletteColors(
-  emu: Emulator, dc: DCInfo, bmiPtr: number, biSize: number, numColors: number,
-): [number, number, number][] {
-  const pal = emu.handles.get<PaletteInfo>(dc.selectedPalette);
-  const result: [number, number, number][] = [];
-  const paletteOffset = bmiPtr + biSize;
-  for (let i = 0; i < numColors; i++) {
-    // DIB_PAL_COLORS: color table is array of WORD indices into the logical palette
-    const idx = emu.memory.readU16(paletteOffset + i * 2);
-    if (pal && idx < pal.count) {
-      result.push([pal.entries[idx * 4], pal.entries[idx * 4 + 1], pal.entries[idx * 4 + 2]]);
-    } else {
-      result.push([0, 0, 0]);
-    }
-  }
-  return result;
+  gdi32.register('ResizePalette', 2, () => { // (palette, entries)
+    const pal = emu.handles.get<PaletteInfo>(emu.readArg(0)), count = emu.readArg(1);
+    if (!pal || !count) return 0;
+    const entries = new Uint8Array(count * 4);
+    entries.set(pal.entries.subarray(0, entries.length));
+    Object.assign(pal, { entries, count });
+    return 1;
+  });
 }

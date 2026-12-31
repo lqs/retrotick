@@ -1,3 +1,4 @@
+import { invalidate } from '../lib/emu/update-area';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Emulator, PopupWindow } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
@@ -27,7 +28,11 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
   // The control and input code addresses emu.mainWindow; give it this window instead
   const view = useMemo(() => ({
     current: emu && new Proxy(emu, {
-      get: (target, prop) => prop === 'mainWindow' ? hwnd : target[prop as keyof Emulator],
+      get(target, prop) {
+        if (prop === 'mainWindow') return hwnd;
+        if (prop === 'notifyControlOverlays') return () => emu.notifyControlOverlays(); // about all windows, as they really are
+        return target[prop as keyof Emulator];
+      },
     }),
   }), [emu, hwnd]);
 
@@ -38,8 +43,7 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
     canvas.width = clientW;
     canvas.height = clientH;
     wnd.domCanvas = canvas;
-    wnd.needsPaint = true;
-    wnd.needsErase = true;
+    invalidate(wnd, null, true);
     emu.postMessage(hwnd, WM_NULL, 0, 0); // wake GetMessage so it paints
     return () => { if (wnd.domCanvas === canvas) wnd.domCanvas = undefined; };
   }, [emu, hwnd, clientW, clientH]);

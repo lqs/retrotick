@@ -4,6 +4,8 @@ import { setFaceMetrics } from '../../../gdi';
 const TRUETYPE_VERSIONS = new Set([0x00010000, 0x74727565, 0x4F54544F]); // 1.0, 'true', 'OTTO'
 const NAME_TAG = 0x6E616D65, HEAD_TAG = 0x68656164, OS2_TAG = 0x4F532F32, HHEA_TAG = 0x68686561;
 const NAME_FAMILY = 1, PLATFORM_MACINTOSH = 1, ENGLISH = 0x409;
+const WEIGHT_CLASS = 4, SELECTION = 62, SELECTION_ITALIC = 1; // in the OS/2 table
+const DEFAULT_WEIGHT = 400;
 const TABLE_RECORDS = 12, SIZEOF_TABLE_RECORD = 16, NAME_RECORDS = 6, SIZEOF_NAME_RECORD = 12;
 
 interface AddedFont { family: string; face: FontFace; count: number }
@@ -17,7 +19,7 @@ const fontsOf = (emu: Emulator): Map<string, AddedFont> => {
 };
 export const addedFamilies = (emu: Emulator): string[] => [...new Set([...fontsOf(emu).values()].map(font => font.family))];
 
-interface FontFile { family: string; ascent: number; descent: number }
+export interface FontFile { family: string; ascent: number; descent: number; weight: number; italic: boolean }
 
 /** What a TrueType or OpenType file says about its font, or null if it is something else */
 export function readFontFile(data: ArrayBuffer): FontFile | null {
@@ -35,7 +37,13 @@ export function readFontFile(data: ArrayBuffer): FontFile | null {
     const unitsPerEm = view.getUint16(head + 18);
     // Windows takes usWinAscent and usWinDescent
     const [ascent, descent] = os2 ? [view.getUint16(os2 + 74), view.getUint16(os2 + 76)] : hhea ? [view.getInt16(hhea + 4), -view.getInt16(hhea + 6)] : [0, 0];
-    return ascent + descent > 0 ? { family, ascent: ascent / unitsPerEm, descent: descent / unitsPerEm } : null;
+    if (ascent + descent <= 0) return null;
+    const weight = os2 ? view.getUint16(os2 + WEIGHT_CLASS) : DEFAULT_WEIGHT;
+    return {
+      family, ascent: ascent / unitsPerEm, descent: descent / unitsPerEm,
+      weight: weight >= 1 && weight <= 1000 ? weight : DEFAULT_WEIGHT,
+      italic: !!os2 && (view.getUint16(os2 + SELECTION) & SELECTION_ITALIC) !== 0,
+    };
   } catch {
     return null; // cut off
   }
@@ -53,16 +61,19 @@ function familyOf(view: DataView, table: number): string {
   return found.sort((a, b) => a.rank - b.rank)[0]?.text ?? '';
 }
 
+export async function addFontData(data: ArrayBuffer, font: FontFile): Promise<FontFace> {
+  const face = await new FontFace(font.family, data, { weight: String(font.weight), style: font.italic ? 'italic' : 'normal' }).load();
+  document.fonts.add(face);
+  setFaceMetrics(font.family, font);
+  return face;
+}
+
 async function loadFont(emu: Emulator, path: string): Promise<AddedFont | null> {
   const file = emu.fs.findFile(path, emu.additionalFiles);
   const data = file && await emu.fs.fetchFileData(file, emu.additionalFiles, path);
   const font = data && readFontFile(data);
   if (!font) return null;
-  const { family } = font;
-  const face = await new FontFace(family, data).load();
-  document.fonts.add(face);
-  setFaceMetrics(family, font);
-  return { family, face, count: 1 };
+  return { family: font.family, face: await addFontData(data, font), count: 1 };
 }
 
 export function registerFontResource(emu: Emulator): void {

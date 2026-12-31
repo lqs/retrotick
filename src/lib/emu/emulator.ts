@@ -29,8 +29,10 @@ import { renderChildControls as _renderChildControls, notifyControlOverlays as _
 import type { ScrollBarView } from './win32/user32/scroll-bars';
 import { initMenuPopup } from './win32/user32/menu-bar';
 import { menuItems } from './win32/user32/menu-data';
-import { shownHeight, clientInset, isTransparentToMouse } from './win32/user32/_helpers';
-import { getDC as _getDC, getWindowDC as _getWindowDC, promoteToMainWindow as _promoteToMainWindow, setupCanvasSize as _setupCanvasSize, beginPaint as _beginPaint, endPaint as _endPaint, syncDCToCanvas as _syncDCToCanvas, releaseChildDC as _releaseChildDC, dispatchToSehHandler as _dispatchToSehHandler, getBrush as _getBrush, getPen as _getPen, loadBitmapResource as _loadBitmapResource, loadBitmapResourceFromModule as _loadBitmapResourceFromModule, loadBitmapResourceByName as _loadBitmapResourceByName, loadStringResource as _loadStringResource, loadIconResource as _loadIconResource } from './emu-window';
+import { shownHeight, clientInset, clientOrigin, isTransparentToMouse } from './win32/user32/_helpers';
+import { LocalHeaps } from './win16/kernel/local-heap';
+import { getWin32WindowDC, releaseWin32DC } from './win32/gdi32/window-dc';
+import { getDC as _getDC, promoteToMainWindow as _promoteToMainWindow, setupCanvasSize as _setupCanvasSize, beginPaint as _beginPaint, endPaint as _endPaint, syncDCToCanvas as _syncDCToCanvas, dispatchToSehHandler as _dispatchToSehHandler, getBrush as _getBrush, getPen as _getPen, loadBitmapResource as _loadBitmapResource, loadBitmapResourceFromModule as _loadBitmapResourceFromModule, loadBitmapResourceByName as _loadBitmapResourceByName, loadStringResource as _loadStringResource, loadIconResource as _loadIconResource } from './emu-window';
 import { emuLoad, emuFindResourceEntry } from './emu-load';
 import { raiseSehException as _raiseSehException } from './win32/kernel32/process';
 import { allocNeHeap } from './ne-heap';
@@ -430,8 +432,6 @@ export class Emulator {
   _emsHandleNames?: Map<number, string>; // EMS 4.0 handle names (AH=53)
   _dosDTA = 0;
   _dosDtaSeg?: number;
-  /** Win16 local heap relocation tracking (set by kernel/memory.ts) */
-  _localRelocations?: Map<number, number>;
   _dosDtaOfs?: number;
   _dosPSP = 0;
   _dosLoadSegment = 0;
@@ -443,7 +443,7 @@ export class Emulator {
   _dosLoLAddr = 0;
   _dosImageSize = 0;
   _dosMcbFirstSeg = 0;
-  _dosFindState: { entries: { name: string; size: number; isDir: boolean }[]; index: number; pattern: string } | null = null;
+  _dosFindState: { entries: { name: string; size: number; isDir: boolean; isLabel?: boolean }[]; index: number; pattern: string } | null = null;
   _dosFileOpenPending = false;
   _dosLastTimerTick = 0;
   _eipHistIdx = 0;
@@ -788,19 +788,14 @@ export class Emulator {
   heapPtr = 0;
   heapAllocSizes = new Map<number, number>();
 
-  // NE local heap (within data segment)
-  localHeapBase = 0;  // linear address of local heap start
-  localHeapPtr = 0;   // current allocation pointer
-  localHeapEnd = 0;   // linear address of local heap end
-
-  // Per-segment local heaps (selector → {ptr, end})
-  segLocalHeaps = new Map<number, { ptr: number; end: number }>();
+  /** Local heaps of a Win16 program and its libraries */
+  localHeaps = new LocalHeaps(this);
 
   // Per-segment static data end offsets (selector → end of initialized data)
   segStaticEnd = new Map<number, number>();
 
   // NE DLL resources (for LoadBitmap etc. to search across DLLs)
-  neDllResources: Array<{ resources: NEResourceEntry[]; arrayBuffer: ArrayBuffer }> = [];
+  neDllResources: Array<{ instance: number; path: string; resources: NEResourceEntry[]; arrayBuffer: ArrayBuffer }> = [];
 
   // NE DLL data segment selectors (for correct DS when calling DLL wndProcs)
   neDllDataSegs = new Set<number>();
@@ -926,7 +921,6 @@ export class Emulator {
 
   /** Callback to show browser file picker (open/save). Returns file info or null if cancelled. */
   onFileDialog?: (type: 'open' | 'save', filter?: string, title?: string) => Promise<{ name: string; data: ArrayBuffer } | null>;
-  menuItems?: MenuItem[];
 
   // Shared process registry (set by host to share across emulator instances)
   processRegistry?: ProcessRegistry;
@@ -940,6 +934,11 @@ export class Emulator {
   exeName = '';
   /** Full path of the loaded EXE (e.g. "D:\\subdir\\some.exe"), set at load time */
   exePath = '';
+  /** The whole command line. The path comes first in quotes, as from Explorer, so that nothing in it is taken for a switch. */
+  get fullCommandLine(): string {
+    const program = `"${this.exePath || this.exeName}"`;
+    return this.commandLine ? `${program} ${this.commandLine}` : program;
+  }
 
   // Dialog state — stack supports nested dialogs
   dialogState: {
@@ -1045,13 +1044,8 @@ export class Emulator {
         const prevStackDepth = this._dialogStack.length;
         this.waitingForMessage = false;
         const buttonHwnd = dlgWnd?.children?.get(action) ?? 0;
-        if (this.ne) {
-          // Win16: wParam = controlId, lParam = MAKELONG(hwndCtl, BN_CLICKED=0)
-          this.callWndProc16(wndProc, ds.hwnd, WM_COMMAND, action, buttonHwnd & 0xFFFF);
-        } else {
-          // Win32: wParam = MAKEWPARAM(controlId, BN_CLICKED=0); lParam = button hwnd
-          this.callWndProc(wndProc, ds.hwnd, WM_COMMAND, action, buttonHwnd);
-        }
+        // wParam = MAKEWPARAM(controlId, BN_CLICKED=0); lParam = button hwnd
+        this.callWndProc(wndProc, ds.hwnd, WM_COMMAND, action, buttonHwnd);
         // The dlgProc may open a NESTED modal dialog while handling the click
         // (e.g. a multi-page wizard whose "Next" pushes the next page as a fresh
         // DialogBoxParam). That nested dialog suspends the CPU at a deeper frame;
@@ -1176,52 +1170,6 @@ export class Emulator {
     return emuFindResourceEntry(this, typeId, nameId);
   }
 
-  // NE local heap allocation (returns offset within data segment)
-  allocLocal(size: number): number {
-    if (size === 0) size = 1;
-    const aligned = (size + 3) & ~3;
-
-    // Check if current DS has a per-segment local heap
-    const ds = this.cpu.ds;
-    const segHeap = this.segLocalHeaps.get(ds);
-    if (segHeap) {
-      let addr = segHeap.ptr;
-      if (addr + aligned > segHeap.end) {
-        // Expand heap end within the 64KB segment space
-        const segBase = this.cpu.segBases.get(ds) ?? 0;
-        if ((addr + aligned - segBase) > 0x10000) return 0;
-        segHeap.end = addr + aligned;
-      }
-      segHeap.ptr += aligned;
-      for (let i = 0; i < aligned; i++) this.memory.writeU8(addr + i, 0);
-      // Return offset within segment (not low 16 bits of linear address)
-      const segBase = this.cpu.segBases.get(ds) ?? 0;
-      return (addr - segBase) & 0xFFFF;
-    }
-
-    // Fall back to default DGROUP local heap
-    const addr = this.localHeapPtr;
-    if (addr + aligned > this.localHeapEnd) {
-      // Auto-grow heap within the 64KB segment, like Windows 3.x
-      // If SS == DS, heap must not collide with stack (grows down from top)
-      const dsBase = this.ne ? (this.cpu.segBases.get(this.cpu.ds) ?? 0) : 0;
-      let maxEnd = dsBase + 0x10000;
-      if (this.ne) {
-        const ssBase = this.cpu.segBases.get(this.cpu.ss) ?? 0;
-        if (ssBase === dsBase && this.ne.stackSize > 0) {
-          // Stack bottom = stackTop - stackSize; leave 256-byte guard
-          const stackBottom = this.ne.stackTop - this.ne.stackSize;
-          maxEnd = Math.min(maxEnd, stackBottom - 256);
-        }
-      }
-      if (addr + aligned > maxEnd) return 0; // truly out of memory
-      this.localHeapEnd = addr + aligned;
-    }
-    this.localHeapPtr += aligned;
-    for (let i = 0; i < aligned; i++) this.memory.writeU8(addr + i, 0);
-    return addr & 0xFFFF; // return offset within segment
-  }
-
   // Public API for kernel32 heap
   allocHeap(size: number): number {
     if (size === 0) size = 1;
@@ -1335,23 +1283,6 @@ export class Emulator {
       offset += sizes[i];
     }
     return result;
-  }
-
-  loadNEString(uID: number): string {
-    if (!this.ne) return '';
-    const blockID = Math.floor(uID / 16) + 1;
-    const indexInBlock = uID % 16;
-    const entry = this.ne.resources.find(r => r.typeID === 6 && r.id === blockID);
-    if (!entry) return '';
-    const data = new Uint8Array(this.arrayBuffer, entry.fileOffset, entry.length);
-    let off = 0;
-    for (let i = 0; i < indexInBlock; i++) {
-      if (off >= data.length) return '';
-      off += 1 + data[off];
-    }
-    if (off >= data.length) return '';
-    const len = data[off];
-    return decodeMBCS(data.subarray(off + 1, off + 1 + len));
   }
 
   /** Whether the current thread created a window */
@@ -1502,7 +1433,7 @@ export class Emulator {
   getDC(hdc: number): DCInfo | null { return _getDC(this, hdc); }
   promoteToMainWindow(hwnd: number, wnd: WindowInfo): void { _promoteToMainWindow(this, hwnd, wnd); }
   setupCanvasSize(cw: number, ch: number): void { _setupCanvasSize(this, cw, ch); }
-  getWindowDC(hwnd: number): number { return _getWindowDC(this, hwnd); }
+  getWindowDC(hwnd: number): number { return getWin32WindowDC(this, hwnd); }
   beginPaint(hwnd: number, erase = true): number { return _beginPaint(this, hwnd, erase); }
   endPaint(hwnd: number, hdc: number): void { _endPaint(this, hwnd, hdc); }
   renderChildControls(hwnd: number): void { _renderChildControls(this, hwnd); }
@@ -1537,7 +1468,7 @@ export class Emulator {
       const parent = this.handles.get<WindowInfo>(parentHwnd);
       if (!parent?.childList) return { hwnd: parentHwnd, x: cx, y: cy };
       // Win32 keeps the topmost child first, Win16 here last
-      const inset = this.isNE ? { x: 0, y: 0 } : clientInset(parent);
+      const inset = clientInset(parent);
       if (parentHwnd !== main) { cx -= inset.x; cy -= inset.y; }
       for (let n = 0; n < parent.childList.length; n++) {
         const i = this.isNE ? parent.childList.length - 1 - n : n;
@@ -1559,7 +1490,7 @@ export class Emulator {
   initMenuPopup(hwnd: number, menu: number, index: number, bar = 0): void { initMenuPopup(this, hwnd, menu, index, bar); }
   notifyControlOverlays(): void { _notifyControlOverlays(this); }
   syncDCToCanvas(hdc: number): void { _syncDCToCanvas(this, hdc); }
-  releaseChildDC(hdc: number): void { _releaseChildDC(this, hdc); }
+  releaseChildDC(hdc: number): void { releaseWin32DC(this, hdc); }
   dispatchToSehHandler(frameAddr: number): void { _dispatchToSehHandler(this, frameAddr); }
   /** Build EXCEPTION_RECORD/CONTEXT and dispatch to the SEH chain. The live CPU
    *  must already hold the faulting user context (the kernel #PF path sets it).
@@ -1567,11 +1498,14 @@ export class Emulator {
   raiseSehException(code: number, flags: number, params: number[], addr: number): undefined {
     return _raiseSehException(this, code, flags, params, addr);
   }
+  /** Where the client area of a window begins on the screen */
+  originOnScreen(hwnd: number): { x: number; y: number } { return clientOrigin(this, this.handles.get<WindowInfo>(hwnd)); }
   getBrush(handle: number): BrushInfo | null { return _getBrush(this, handle); }
   getPen(handle: number): PenInfo | null { return _getPen(this, handle); }
-  loadBitmapResource(resourceId: number): number { return _loadBitmapResource(this, resourceId); }
+  /** `instance`: the module of a Win16 program */
+  loadBitmapResource(resourceId: number, instance = 0): number { return _loadBitmapResource(this, resourceId, instance); }
   loadBitmapResourceFromModule(hInstance: number, resourceId: number): number { return _loadBitmapResourceFromModule(this, hInstance, resourceId); }
-  loadBitmapResourceByName(name: string): number { return _loadBitmapResourceByName(this, name); }
+  loadBitmapResourceByName(name: string, instance = 0): number { return _loadBitmapResourceByName(this, name, instance); }
   loadStringResource(id: number): string | null { return _loadStringResource(this, id); }
   loadIconResource(resourceId: number): number { return _loadIconResource(this, resourceId); }
 
@@ -1664,6 +1598,7 @@ export class Emulator {
 
   callWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number | undefined {
     if (this.isARM) return emuCallWndProcARM(this, wndProc, hwnd, message, wParam, lParam);
+    if (this.isNE) return emuCallWndProc16(this, wndProc, hwnd, message, wParam, lParam);
     return emuCallWndProc(this, wndProc, hwnd, message, wParam, lParam, this.otherOwner(this.handles.get<WindowInfo>(hwnd)));
   }
 

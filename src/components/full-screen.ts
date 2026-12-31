@@ -10,6 +10,8 @@ const keyboard = (): KeyboardLock | undefined => (navigator as Navigator & { key
 /** From this many device pixels for each pixel of the picture, uneven pixels are not noticed any more */
 const SHARP_FROM = 3;
 const MEASURE_MS = 250;
+/** A program that changes the display mode can be without the screen for a moment */
+const MODE_CHANGE_MS = 500;
 
 interface Stage { left: number; top: number; scale: number }
 
@@ -20,8 +22,8 @@ function fit(width: number, height: number, shown: number): Stage {
 }
 
 /**
- * Showing one program on the whole screen, as large as its proportions allow. One that takes the screen for itself
- * gets it at once, or at the next click or key if the browser wants one first; the user can always go back to a window.
+ * Showing one program on the whole screen, as large as its proportions allow. Only the user
+ * starts this; it ends when a program that had the screen for itself goes back to a window.
  */
 export function useFullScreen({ root, picture, width, height, takesScreen, focused, dialogOpen, onBeyond }: {
   root: RefObject<HTMLDivElement | null>;
@@ -38,24 +40,24 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
 }): { active: boolean; toggle: () => void; movePointer: (dx: number, dy: number) => boolean; rootStyle: CSSProperties; stageStyle: CSSProperties; pictureRendering: 'pixelated' | 'auto' } {
   const [active, setActive] = useState(false);
   const [stage, setStage] = useState<Stage>({ left: 0, top: 0, scale: 1 });
-  const wanted = useRef(false);
   const area = useRef({ left: 0, top: 0, right: 0, bottom: 0, scale: 1 });
-  const move = useRef<((dx: number, dy: number) => boolean) | null>(null);
+  const pointer = useRef<ReturnType<typeof lockPointer> | null>(null);
   const beyond = useRef(onBeyond);
   beyond.current = onBeyond;
 
   const enter = useCallback(async () => {
     if (!root.current?.requestFullscreen) return;
-    await root.current.requestFullscreen({ navigationUI: 'hide' });
+    // Asked for first: the full screen uses up the click that allows both
+    void Promise.resolve(root.current.requestPointerLock?.()).catch(() => { /* at the next click */ });
+    try { await root.current.requestFullscreen({ navigationUI: 'hide' }); } catch (e) { document.exitPointerLock?.(); throw e; }
     await keyboard()?.lock?.(['Escape']).catch(() => { /* Esc leaves the full screen then */ });
   }, []);
   const leave = useCallback(() => {
     if (root.current && document.fullscreenElement === root.current) void document.exitFullscreen();
   }, []);
   const movePointer = useCallback((dx: number, dy: number): boolean =>
-    move.current?.(dx * area.current.scale, dy * area.current.scale) ?? false, []);
+    pointer.current?.move(dx * area.current.scale, dy * area.current.scale) ?? false, []);
   const toggle = useCallback(() => {
-    wanted.current = false;
     if (document.fullscreenElement) leave();
     else enter().catch(() => { /* the browser does not allow it */ });
   }, [enter, leave]);
@@ -65,30 +67,20 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
     const onChange = (): void => {
       const now = !!root.current && document.fullscreenElement === root.current;
       if (was && !now) keyboard()?.unlock?.();
-      if (now) wanted.current = false;
       setActive(was = now);
     };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  const hadScreen = useRef(false);
   useEffect(() => {
-    if (!takesScreen) return;
-    wanted.current = true;
-    const tryIt = (): void => { if (wanted.current) enter().catch(() => { /* at the next click or key */ }); };
-    tryIt();
-    const onInput = (e: Event): void => {
-      if (e.type === 'keyup' || root.current?.contains(e.target as Node)) tryIt();
-    };
-    // Browsers count these as the user's consent
-    const events = ['pointerup', 'keyup'] as const;
-    for (const type of events) window.addEventListener(type, onInput, true);
-    return () => {
-      for (const type of events) window.removeEventListener(type, onInput, true);
-      wanted.current = false;
-      leave();
-    };
-  }, [takesScreen, enter, leave]);
+    const had = hadScreen.current;
+    hadScreen.current = takesScreen;
+    if (!had || takesScreen) return;
+    const timer = setTimeout(leave, MODE_CHANGE_MS);
+    return () => clearTimeout(timer);
+  }, [takesScreen, leave]);
 
   // Another program has come to the front, which could not be seen
   useEffect(() => { if (!focused) leave(); }, [focused, leave]);
@@ -98,9 +90,10 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
     const measured = new PictureHeight();
     let shown = height;
     const place = (): void => {
-      const next = fit(width, height, shown);
+      const next = fit(width, height, shown), before = area.current;
       // Also the lines that are not shown: the program may count from the first of them, or from the first of its picture
       area.current = { left: next.left, top: next.top, right: next.left + width * next.scale, bottom: next.top + height * next.scale, scale: next.scale };
+      pointer.current?.areaChanged(before);
       setStage(next);
     };
     place();
@@ -118,9 +111,8 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
 
   useEffect(() => {
     if (!active || dialogOpen || !root.current) return;
-    const pointer = lockPointer(root.current, () => area.current, (dx, dy) => beyond.current(dx, dy));
-    move.current = pointer.move;
-    return () => { move.current = null; pointer.end(); };
+    const locked = pointer.current = lockPointer(root.current, () => area.current, (dx, dy) => beyond.current(dx, dy));
+    return () => { pointer.current = null; locked.end(); };
   }, [active, dialogOpen]);
 
   return {

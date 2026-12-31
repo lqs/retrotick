@@ -127,6 +127,8 @@ export const WS_MAXIMIZEBOX = 0x00010000;
 export const WS_OVERLAPPEDWINDOW = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 
 // Extended window styles
+// Style of the progress bar
+export const PBS_SMOOTH = 1;
 // Styles of the animation control
 export const ACS_CENTER = 1, ACS_TRANSPARENT = 2, ACS_AUTOPLAY = 4;
 
@@ -556,6 +558,7 @@ export const VK_RETURN = 0x0D;
 export const VK_SHIFT = 0x10;
 export const VK_ESCAPE = 0x1B;
 export const VK_CONTROL = 0x11;
+export const VK_MENU = 0x12;
 export const VK_F4 = 0x73;
 export const VK_F6 = 0x75;
 

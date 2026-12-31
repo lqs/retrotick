@@ -88,7 +88,7 @@ export function capBtnText(label: string, onClick?: () => void, active?: boolean
 
 export const svgMin = "<svg width='6' height='2' xmlns='http://www.w3.org/2000/svg'><rect width='6' height='2' fill='#000'/></svg>";
 export const svgMax = "<svg width='9' height='9' xmlns='http://www.w3.org/2000/svg'><path fill-rule='evenodd' d='M0 0h9v9H0V0zm1 2h7v6H1V2z' fill='#000'/></svg>";
-export const svgRestore = "<svg width='9' height='9' xmlns='http://www.w3.org/2000/svg'><path fill-rule='evenodd' d='M2 0h7v7H7v2H0V2h2V0zm1 2h4v1H3v3H2V2h1zm-1 2h5v4H1V4h1zm0 1v2h4V5H2z' fill='#000'/></svg>";
+export const svgRestore = "<svg width='8' height='9' xmlns='http://www.w3.org/2000/svg'><path fill='#000' d='M2 0h6v2H2zM2 2h1v1H2zM7 2h1v4H7zM6 5h1v1H6zM0 3h6v2H0zM0 5h1v4H0zM5 5h1v4H5zM1 8h4v1H1z'/></svg>";
 export const svgClose = "<svg width='8' height='7' xmlns='http://www.w3.org/2000/svg'><path fill-rule='evenodd' d='M0 0h2v1h1v1h2V1h1V0h2v1H7v1H6v1H5v1h1v1h1v1h1v1H6V6H5V5H3v1H2v1H0V6h1V5h1V4h1V3H2V2H1V1H0V0z' fill='#000'/></svg>";
 export const svgHelp = "<svg width='6' height='9' xmlns='http://www.w3.org/2000/svg'><path fill='#000' d='M0 1h2v2H0zM1 0h4v1H1zM4 1h2v2H4zM3 3h2v1H3zM2 4h2v2H2zM2 7h2v2H2z'/></svg>";
 export const svgFullscreen = "<svg width='9' height='9' xmlns='http://www.w3.org/2000/svg'><path fill='#000' d='M0 0h4v1H1v3H0V0zm5 0h4v4H8V1H5V0zM0 5h1v3h3v1H0V5zm8 0h1v4H5V8h3V5z'/></svg>";

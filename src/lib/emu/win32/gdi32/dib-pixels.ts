@@ -72,8 +72,11 @@ export function encodeDibRow(px: Uint8ClampedArray, offset: number, count: numbe
 
 const SIZEOF_BITMAPCOREHEADER = 12;
 
-/** A DIB as a file has it, header, colors and pixels in one: the pixels follow the colors, or are elsewhere */
-export function packedDib(emu: Emulator, header: number, bits = 0): Uint8Array {
+/**
+ * A DIB as a file has it, header, colors and pixels in one: the pixels follow the colors, or are elsewhere.
+ * `table`: the colors as 0xRRGGBB, where those in memory may be numbers of a palette (`usesPalette`)
+ */
+export function packedDib(emu: Emulator, header: number, bits = 0, table: number[] = [], usesPalette = false): Uint8Array {
   const { memory } = emu, size = memory.readU32(header), core = size === SIZEOF_BITMAPCOREHEADER;
   const width = core ? memory.readU16(header + 4) : Math.abs(memory.readI32(header + 4));
   const height = core ? memory.readU16(header + 6) : Math.abs(memory.readI32(header + 8));
@@ -83,6 +86,8 @@ export function packedDib(emu: Emulator, header: number, bits = 0): Uint8Array {
   const pixels = (!core && memory.readU32(header + 20)) || strideOf(width, depth) * height;
   const dib = new Uint8Array(start + pixels);
   dib.set(memory.slice(header, start));
-  dib.set(memory.slice(bits || header + start, pixels), start);
+  const inMemory = usesPalette ? size + masks + colors * 2 : start;
+  table.forEach((color, i) => dib.set([color & 0xFF, (color >> 8) & 0xFF, color >> 16], size + masks + i * (core ? 3 : 4)));
+  dib.set(memory.slice(bits || header + inMemory, pixels), start);
   return dib;
 }

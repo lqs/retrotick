@@ -3,7 +3,9 @@ import type { DCInfo } from './win32/gdi32/types';
 import type { WindowInfo } from './win32/user32/types';
 import { getNonClientMetrics } from './win32/user32/_helpers';
 import { resetSurface } from './window-surface';
-import { OPAQUE, R2_COPYPEN } from './win32/types';
+import { STOCK_BASE } from './win32/gdi32/_helpers';
+import { resetWindowDC } from './win32/gdi32/dc-state';
+import { BLACK_PEN, OPAQUE, R2_COPYPEN, WHITE_BRUSH } from './win32/types';
 
 /** What a program has drawn on the frame of its main window; transparent everywhere else */
 interface Frame {
@@ -51,8 +53,7 @@ export function getFrameDC(emu: Emulator, hwnd: number): number {
   const dc: DCInfo = {
     canvas: frame.canvas, ctx: frame.ctx, hwnd,
     selectedBitmap: 0,
-    selectedPen: emu.isNE ? 0x8007 : 0x80000007,    // BLACK_PEN
-    selectedBrush: emu.isNE ? 0x8000 : 0x80000000,  // WHITE_BRUSH
+    selectedPen: STOCK_BASE + BLACK_PEN, selectedBrush: STOCK_BASE + WHITE_BRUSH,
     selectedFont: 0, selectedPalette: 0,
     textColor: 0, bkColor: 0xFFFFFF, bkMode: OPAQUE,
     penPosX: 0, penPosY: 0, rop2: R2_COPYPEN,
@@ -66,8 +67,9 @@ export function getFrameDC(emu: Emulator, hwnd: number): number {
 export function releaseFrameDC(emu: Emulator, hdc: number): boolean {
   const frame = frames.get(emu);
   if (!frame || !hdc || frame.hdc !== hdc) return false;
-  const saves = emu.getDC(hdc)?.saveLevel ?? 0;
-  for (let i = 0; i <= saves; i++) frame.ctx.restore();
+  const dc = emu.getDC(hdc);
+  if (dc) resetWindowDC(dc);
+  frame.ctx.restore();
   frame.hdc = 0;
   emu.handles.free(hdc);
   const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);

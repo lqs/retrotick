@@ -8,11 +8,16 @@ import type { RegionInfo } from '../gdi32/types';
 import { ERROR_REGION, WM_ERASEBKGND, WM_PAINT, WS_CHILD } from '../types';
 import type { WindowInfo } from './types';
 
-const RDW_INVALIDATE = 1, RDW_INTERNALPAINT = 2, RDW_ERASE = 4, RDW_VALIDATE = 8, RDW_ALLCHILDREN = 0x80, RDW_UPDATENOW = 0x100;
+const RDW_INVALIDATE = 1, RDW_INTERNALPAINT = 2, RDW_ERASE = 4, RDW_VALIDATE = 8, RDW_ALLCHILDREN = 0x80;
+export const RDW_UPDATENOW = 0x100;
+
+/** Has the program erase the background, and goes on with its answer */
+type Erase = (wnd: WindowInfo, hdc: number, after: (erased: number) => number) => number | undefined;
 
 /** Begin painting: the DC is limited to the area to paint, and its background erased by the window if need be */
 export function startPaint(
   emu: Emulator, hwnd: number, begun: (hdc: number, box: Box, stillToErase: boolean) => number,
+  erase: Erase = (wnd, hdc, after) => emu.tailCallWndProc(wnd.wndProc, hwnd, WM_ERASEBKGND, hdc, 0, after),
 ): number | undefined {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
   if (!wnd) return begun(emu.beginPaint(hwnd, false), [0, 0, 0, 0], false);
@@ -20,7 +25,7 @@ export function startPaint(
   if (!area.length) invalidate(wnd); // painting without having been asked to: allow all of it
   const box = bounds(updateArea(wnd)), hdc = emu.beginPaint(hwnd, mustErase && !wnd.wndProc);
   if (!mustErase || !wnd.wndProc) return begun(hdc, box, false);
-  return emu.tailCallWndProc(wnd.wndProc, hwnd, WM_ERASEBKGND, hdc, 0, erased => begun(hdc, box, !erased));
+  return erase(wnd, hdc, erased => begun(hdc, box, !erased));
 }
 
 export function registerUpdateRegion(emu: Emulator): void {
@@ -33,9 +38,11 @@ export function registerUpdateRegion(emu: Emulator): void {
     return left < right && top < bottom ? boxShape(left, top, right, bottom) : [];
   };
 
+  // Many 32-bit programs invalidate while they paint, and would never stop; a 16-bit one may open a dialog there
+  const accepts = (wnd: WindowInfo) => emu.isNE || !wnd.painting;
   const invalidateArea = (read: () => Shape | null) => () => {
     const wnd = theWindow();
-    if (wnd && !wnd.painting) invalidate(wnd, read(), !!emu.readArg(2));
+    if (wnd && accepts(wnd)) invalidate(wnd, read(), !!emu.readArg(2));
     return wnd || !emu.readArg(0) ? 1 : 0;
   };
   const validateArea = (read: () => Shape | null) => () => {
@@ -73,7 +80,7 @@ export function registerUpdateRegion(emu: Emulator): void {
     const area = region(2)?.shape ?? fromRect();
     const mark = (target: WindowInfo, part: Shape | null): void => {
       if (flags & RDW_VALIDATE) validate(target, part);
-      else if (flags & (RDW_INVALIDATE | RDW_INTERNALPAINT) && !target.painting) invalidate(target, part, !!(flags & RDW_ERASE));
+      else if (flags & (RDW_INVALIDATE | RDW_INTERNALPAINT) && accepts(target)) invalidate(target, part, !!(flags & RDW_ERASE));
       if (!(flags & RDW_ALLCHILDREN)) return;
       for (const hwnd of target.childList ?? []) {
         const child = emu.handles.get<WindowInfo>(hwnd);

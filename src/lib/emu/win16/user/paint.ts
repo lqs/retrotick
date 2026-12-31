@@ -1,41 +1,34 @@
 import { releaseFrameDC } from '../../frame-dc';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
-import { getClientSize, getNonClientMetrics } from '../../win32/user32/_helpers';
+import { getClientSize } from '../../win32/user32/_helpers';
+import { WM_ERASEBKGND, WM_PAINT, WS_CHILD } from '../../win32/types';
+import { RDW_UPDATENOW, startPaint } from '../../win32/user32/update-region';
+import { continueWith16 } from '../../emu-exec16';
+import { takePaint } from '../../update-area';
+import { Scratch } from '../shared';
+import { defaultDialogMessage } from './dialog-messages';
 import { ansiLength } from '../../memory';
 import type { Win16UserHelpers } from './index';
 
 // Win16 USER module — Painting & DC
 
+const SIZEOF_PAINTSTRUCT_16 = 32;
+/** Arguments that the functions take off the stack */
+const BEGIN_PAINT_BYTES = 6, REDRAW_WINDOW_BYTES = 10;
+
 export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win16UserHelpers): void {
+  const wideRect = new Scratch(emu);
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 32: GetWindowRect(hWnd, lpRect_ptr) — 6 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('GetWindowRect', 6, () => {
     const [hWnd, lpRect] = emu.readPascalArgs16([2, 4]);
-    if (lpRect) {
-      const targetHwnd = hWnd || emu.mainWindow;
-      const wnd = emu.handles.get<WindowInfo>(targetHwnd);
+    if (lpRect && !hWnd) h.writeRect(lpRect, 0, 0, emu.screenWidth, emu.screenHeight);
+    else if (lpRect) {
+      const wnd = emu.handles.get<WindowInfo>(hWnd);
       if (wnd) {
-        // Convert to screen coordinates by walking parent chain.
-        // Use wnd.parent (not WS_CHILD flag) because some controls
-        // like ToolbarWindow are children but lack WS_CHILD style.
-        let sx = wnd.x || 0, sy = wnd.y || 0;
-        let cur = wnd.parent ? emu.handles.get<WindowInfo>(wnd.parent) : null;
-        while (cur) {
-          if (cur.parent) {
-            // Intermediate parent: add its client-relative position
-            sx += cur.x || 0;
-            sy += cur.y || 0;
-          } else {
-            // Top-level parent: add screen position + client area offset
-            const { bw, captionH, menuH } = getNonClientMetrics(cur.style, cur.hMenu !== 0, true);
-            sx += (cur.x || 0) + bw;
-            sy += (cur.y || 0) + bw + captionH + menuH;
-            break;
-          }
-          cur = cur.parent ? emu.handles.get<WindowInfo>(cur.parent) : null;
-        }
+        const parent = wnd.style & WS_CHILD ? h.clientOrigin(wnd.parent) : { x: 0, y: 0 }, sx = parent.x + wnd.x, sy = parent.y + wnd.y;
         h.writeRect(lpRect, sx, sy, sx + wnd.width, sy + wnd.height);
       } else {
         h.writeRect(lpRect, 0, 0, 640, 480);
@@ -49,12 +42,12 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
   // ───────────────────────────────────────────────────────────────────────────
   user.register('GetClientRect', 6, () => {
     const [hWnd, lpRect] = emu.readPascalArgs16([2, 4]);
-    if (lpRect) {
-      const targetHwnd = hWnd || emu.mainWindow;
-      if (targetHwnd === emu.mainWindow && emu.canvas) {
+    if (lpRect && !hWnd) h.writeRect(lpRect, 0, 0, emu.screenWidth, emu.screenHeight);
+    else if (lpRect) {
+      if (hWnd === emu.mainWindow && emu.canvas) {
         h.writeRect(lpRect, 0, 0, emu.canvas.width, emu.canvas.height);
       } else {
-        const wnd = emu.handles.get<WindowInfo>(targetHwnd);
+        const wnd = emu.handles.get<WindowInfo>(hWnd);
         if (wnd) {
           const { cw, ch } = getClientSize(wnd.style, !!wnd.hMenu, wnd.width, wnd.height, true);
           h.writeRect(lpRect, 0, 0, cw, ch);
@@ -66,10 +59,6 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
     return 1;
   }, 33);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 34: EnableWindow(hWnd, bEnable) — 4 bytes
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('EnableWindow', 4, () => 0, 34);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 38: GetWindowTextLength(hWnd) — 2 bytes
@@ -84,26 +73,16 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
   // Ordinal 39: BeginPaint(hWnd, lpPaint_ptr) — 6 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('BeginPaint', 6, () => {
-    const [hWnd, lpPaint] = emu.readPascalArgs16([2, 4]);
-    const targetHwnd = hWnd || emu.mainWindow;
-    const wndBP = emu.handles.get<WindowInfo>(targetHwnd);
-    const hdc = emu.beginPaint(targetHwnd);
-    if (wndBP) { wndBP.needsPaint = false; wndBP.needsErase = false; }
-    if (lpPaint) {
-      emu.memory.writeU16(lpPaint, hdc);
-      emu.memory.writeU16(lpPaint + 2, 0);
-      let cw = 640, ch = 480;
-      if (targetHwnd === emu.mainWindow && emu.canvas) {
-        cw = emu.canvas.width; ch = emu.canvas.height;
-      } else {
-        const wnd = emu.handles.get<WindowInfo>(targetHwnd);
-        if (wnd) { cw = wnd.width; ch = wnd.height; }
-      }
-      h.writeRect(lpPaint + 4, 0, 0, cw, ch);
-      emu.memory.writeU16(lpPaint + 12, 0);
-      emu.memory.writeU16(lpPaint + 14, 0);
-    }
-    return hdc;
+    const [window, at] = emu.readPascalArgs16([2, 4]), hwnd = window || emu.mainWindow;
+    return startPaint(emu, hwnd, (hdc, [left, top, right, bottom], stillToErase) => {
+      if (!at) return hdc;
+      emu.memory.fill(at, SIZEOF_PAINTSTRUCT_16, 0);
+      emu.memory.writeU16(at, hdc);
+      emu.memory.writeU16(at + 2, stillToErase ? 1 : 0);
+      h.writeRect(at + 4, left, top, right, bottom);
+      return hdc;
+    }, (wnd, hdc, after) => continueWith16(emu, wnd.wndProc, [hwnd, WM_ERASEBKGND, hdc, 0], BEGIN_PAINT_BYTES,
+      erased => after(erased & 0xFFFF || (wnd.dlgProc ? defaultDialogMessage(emu, hwnd, WM_ERASEBKGND, hdc) : 0))));
   }, 39);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -121,9 +100,7 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
   // ───────────────────────────────────────────────────────────────────────────
   user.register('GetDC', 2, () => {
     const hWnd = emu.readArg16(0);
-    const dc = emu.getWindowDC(hWnd || emu.mainWindow);
-    // console.log(`[WIN16] GetDC hwnd=0x${(hWnd || emu.mainWindow).toString(16)} → dc=${dc}`);
-    return dc;
+    return emu.getWindowDC(hWnd); // 0: the screen
   }, 66);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -144,43 +121,22 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
       const wnd = emu.handles.get<WindowInfo>(hWnd);
       if (wnd && wnd.needsPaint && wnd.wndProc) {
         // UpdateWindow sends WM_PAINT synchronously (bypasses queue)
-        wnd.needsPaint = false;
-        wnd.needsErase = false;
-        return emu.tailCallWndProc16(wnd.wndProc, hWnd, 0x000F, 0, 0);
+        takePaint(wnd);
+        return emu.tailCallWndProc16(wnd.wndProc, hWnd, WM_PAINT, 0, 0);
       }
     }
     return 0;
   }, 124);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 125: InvalidateRect(hWnd, lpRect_ptr, bErase) — 8 bytes (2+4+2)
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('InvalidateRect', 8, () => {
-    const [hWnd, _lpRect, bErase] = emu.readPascalArgs16([2, 4, 2]);
-    if (hWnd) {
-      const wnd = emu.handles.get<WindowInfo>(hWnd);
-      if (wnd) {
-        wnd.needsPaint = true;
-        if (bErase) wnd.needsErase = true;
-      }
-    }
-    return 1;
-  }, 125);
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 127: ValidateRect(hWnd, lpRect) — 6 bytes (2+4)
-  // ───────────────────────────────────────────────────────────────────────────
-  // Clear the pending paint/erase flags (mirrors win32 ValidateRect). The stub
-  // `() => 1` left needsPaint set, so an app that validated its own region kept
-  // getting WM_PAINT re-synthesized. lpRect is ignored — we track a whole-window
-  // invalid flag, not a region, same as InvalidateRect here.
-  user.register('ValidateRect', 6, () => {
-    const [hWnd] = emu.readPascalArgs16([2, 4]);
-    const wnd = emu.handles.get<WindowInfo>(hWnd);
-    if (wnd) {
-      wnd.needsPaint = false;
-      wnd.needsErase = false;
-    }
-    return 1;
-  }, 127);
+  // (window, rectangle, region, flags)
+  user.register('RedrawWindow', REDRAW_WINDOW_BYTES, () => {
+    const [hwnd, rect, region, flags] = emu.readPascalArgs16([2, 4, 2, 2]);
+    const area = rect ? wideRect.get() : 0;
+    for (let i = 0; area && i < 4; i++) emu.memory.writeU32(area + i * 4, emu.memory.readI16(rect + i * 2) >>> 0);
+    const result = emu.callApi('USER32.DLL:RedrawWindow', hwnd, area, region, flags & ~RDW_UPDATENOW);
+    const wnd = emu.handles.get<WindowInfo>(hwnd);
+    if (!(flags & RDW_UPDATENOW) || !wnd?.needsPaint || !wnd.visible || !wnd.wndProc || wnd.painting) return result;
+    takePaint(wnd);
+    return continueWith16(emu, wnd.wndProc, [hwnd, WM_PAINT, 0, 0], REDRAW_WINDOW_BYTES, () => 1);
+  }, 290);
 }

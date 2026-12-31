@@ -1,7 +1,8 @@
 import type { Emulator } from '../../emulator';
 import { applyFont, fontPixelSize, type GdiCtx } from '../../../gdi';
 import { fillTextBitmap } from '../../emu-render';
-import { colorToCSS, getDCFont } from '../gdi32/_helpers';
+import { getDCFont } from '../gdi32/_helpers';
+import { drawingColor } from '../gdi32/monochrome';
 import {
   OPAQUE, DT_CENTER, DT_RIGHT, DT_VCENTER, DT_BOTTOM, DT_WORDBREAK, DT_SINGLELINE,
   DT_EXPANDTABS, DT_NOCLIP, DT_CALCRECT, DT_NOPREFIX, DT_END_ELLIPSIS, DT_WORD_ELLIPSIS,
@@ -97,10 +98,10 @@ export function drawText(emu: Emulator, hdc: number, text: string, rectPtr: numb
     const w = Math.ceil(ctx.measureText(line).width);
     const x = format & DT_CENTER ? left + Math.trunc((width - w) / 2) : format & DT_RIGHT ? right - w : left;
     if (dc.bkMode === OPAQUE) {
-      ctx.fillStyle = colorToCSS(dc.bkColor);
+      ctx.fillStyle = drawingColor(dc, dc.bkColor);
       ctx.fillRect(x, y, w, lineH);
     }
-    ctx.fillStyle = colorToCSS(dc.textColor);
+    ctx.fillStyle = drawingColor(dc, dc.textColor);
     fillTextBitmap(ctx, line, x, y + lineH / 2, !dc.sharpText);
     if (underline >= 0) {
       const ux = Math.round(x + ctx.measureText(line.slice(0, underline)).width);

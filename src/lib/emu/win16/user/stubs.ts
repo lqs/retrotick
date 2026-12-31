@@ -8,13 +8,7 @@ export function registerWin16UserStubs(emu: Emulator, user: Win16Module): void {
 
   user.register('ReplyMessage', 4, () => 0, 115);
   user.register('QuerySendMessage', 10, () => 0, 184);
-  user.register('GrayString', 22, () => 0, 185);
-  user.register('DialogBoxIndirect', 10, () => -1, 218);
-  user.register('CreateDialogIndirect', 12, () => 0, 219);
-  user.register('LoadMenuIndirect', 4, () => emu.handles.alloc('menu', { items: [] }), 220);
   user.register('LockInput', 6, () => 1, 226);
-  user.register('DialogBoxIndirectParam', 14, () => -1, 240);
-  user.register('CreateDialogIndirectParam', 16, () => 0, 242);
   user.register('ExitWindowsExec', 8, () => 0, 246);
   user.register('SendDriverMessage', 12, () => 0, 251);
   user.register('GetDriverModuleHandle', 2, () => 0, 254);
@@ -25,12 +19,8 @@ export function registerWin16UserStubs(emu: Emulator, user: Win16Module): void {
   user.register('SetSystemMenu', 4, () => 0, 280);
   user.register('EnableHardwareInput', 2, () => 1, 331);
   user.register('GetQueueStatus', 2, () => 0, 334);
-  user.register('GetInputState', 0, () => 0, 335);
-  user.register('CopyIcon', 4, lastWordArg, 368);
-  user.register('CopyCursor', 4, lastWordArg, 369);
+
   user.register('GetPriorityClipboardFormat', 6, () => 0, 402); // 0 = clipboard is empty
-  user.register('CreateCursor', 18, () => 0, 406);
-  user.register('DestroyIcon', 2, () => 1, 457);
 
   // GetDCEx(hWnd, hrgnClip, flags) — 8 bytes (2+2+4)
   user.register('GetDCEx', 8, () => {

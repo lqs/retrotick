@@ -15,10 +15,9 @@ export function noteTextSelections(emu: Emulator): void {
   }
 }
 
-/** The menus of a Win32 program, which it may change at any time */
+/** The menus of a program, which it may change at any time */
 export function useProgramMenus(emuRef: { current: Emulator | null }) {
-  /** Items of the menu bar; null for programs whose menus come from their resources */
-  const [bar, setBar] = useState<MenuItem[] | null>(null);
+  const [bar, setBar] = useState<MenuItem[]>([]);
   /** Window of an MDI program that fills the main window, or 0 */
   const [maximizedChild, setMaximizedChild] = useState(0);
   const [popup, setPopup] = useState<PopupMenu | null>(null);
@@ -27,9 +26,9 @@ export function useProgramMenus(emuRef: { current: Emulator | null }) {
   const refresh = useCallback(() => {
     frame.current = 0;
     const emu = emuRef.current;
-    if (!emu || emu.isNE) return;
+    if (!emu) return;
     setBar(emu.menuBarOf(emu.mainWindow));
-    setMaximizedChild(maximizedMdiChild(emu, emu.mainWindow));
+    setMaximizedChild(emu.isNE ? 0 : maximizedMdiChild(emu, emu.mainWindow));
   }, [emuRef]);
 
   /** Programs change menus item by item: show the result once */
@@ -39,7 +38,7 @@ export function useProgramMenus(emuRef: { current: Emulator | null }) {
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   const attach = useCallback((emu: Emulator) => {
-    setBar(null);
+    setBar([]);
     emu.onMenuChanged = update;
     emu.onPopupMenu = setPopup;
   }, [update]);

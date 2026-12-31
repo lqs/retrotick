@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { leaveSurface, placeDC, visiblePart, type Placement } from '../../window-surface';
 import { SYSTEM_FONT, BLACK_PEN, OPAQUE, R2_COPYPEN, WHITE_BRUSH, WS_CHILD } from '../types';
-import { getClientSize } from '../user32/_helpers';
+import { clientOrigin, getClientSize } from '../user32/_helpers';
 import type { WindowInfo } from '../user32/types';
 import { STOCK_BASE } from './_helpers';
 import { combine, inBoth, move, shapeOf } from './region-shape';
@@ -33,13 +33,16 @@ function surfaceRoot(emu: Emulator, wnd: WindowInfo): WindowInfo {
 function placementOf(emu: Emulator, hwnd: number): Placement {
   const onMain = (): Placement => ({ canvas: emu.canvas!, ctx: emu.canvasCtx!, x: 0, y: 0, visible: null });
   const wnd = emu.handles.get<WindowInfo>(hwnd);
-  if (!wnd) return onMain();
+  if (!wnd) { // the screen, of which there is what shows in the main window
+    const { x, y } = clientOrigin(emu, emu.handles.get<WindowInfo>(emu.mainWindow));
+    return { ...onMain(), x: -x, y: -y };
+  }
   const root = surfaceRoot(emu, wnd);
   let place: Placement;
   if (root.domCanvas) place = whole(root.domCanvas);
   else if (root.hwnd === emu.mainWindow && emu.canvas && emu.canvasCtx) place = onMain();
   else {
-    const { cw, ch } = getClientSize(root.style, root.hMenu !== 0, root.width, root.height, false, root.shaped);
+    const { cw, ch } = getClientSize(root.style, root.hMenu !== 0, root.width, root.height, emu.isNE, root.shaped);
     let canvas = hidden.get(root);
     if (!canvas || canvas.width !== cw || canvas.height !== ch) hidden.set(root, canvas = new OffscreenCanvas(cw, ch));
     place = whole(canvas);

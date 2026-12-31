@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'preact/hooks';
 import type { PEInfo } from '../lib/pe';
 import type { MenuItem } from '../lib/pe/types';
-import { getRootItems, renameEntry, isFolder, displayName, getFile, listFileMetadata, dispatchDesktopFilesChanged } from '../lib/file-store';
+import { getRootItems, renameEntry, isFolder, displayName, getFile, dispatchDesktopFilesChanged } from '../lib/file-store';
 import { storeDroppedItems } from '../lib/dropped-files';
 import type { Emulator } from '../lib/emu/emulator';
-import { isExeFile, openWithDefaultApp } from '../lib/file-utils';
+import { openStoredFile } from '../lib/open-program';
 import { useFolderTools } from '../hooks/useFolderTools';
 import type { ClipboardState } from '../hooks/useClipboard';
 import { useRubberBand } from '../hooks/useRubberBand';
@@ -162,34 +162,12 @@ export function Desktop({ onRunExe, onViewResources, onOpenFolder, onShowDisplay
     await fm.loadItems();
   }
 
-  async function runExeWithArgs(name: string, commandLine?: string) {
-    const data = await getFile(name);
-    if (!data) return;
-    const result = isExeFile(data, name);
-    if (result.ok && result.peInfo) {
-      // Only pre-load sibling DLLs (not all files) — everything else is lazy-loaded via onFileRequest
-      const metas = await listFileMetadata();
-      const dllExts = new Set(['dll', 'ocx', 'drv', 'vxd', 'cpl']);
-      const siblingDlls = metas.filter(m =>
-        m.name !== name && !m.name.includes('/') &&
-        dllExts.has((m.name.split('.').pop() ?? '').toLowerCase()));
-      const additional = new Map<string, ArrayBuffer>();
-      await Promise.all(siblingDlls.map(async m => {
-        const buf = await getFile(m.name);
-        if (buf) additional.set(m.name, buf);
-      }));
-      onRunExe(data, result.peInfo, additional.size > 0 ? additional : undefined, name, commandLine);
-    } else {
-      const metas = await listFileMetadata();
-      const opened = await openWithDefaultApp(name, metas, onRunExe, getFile);
-      if (!opened) onViewResources(data, name);
-    }
-  }
+  const openFile = (name: string, commandLine?: string) =>
+    openStoredFile(name, onRunExe, { commandLine, otherwise: data => onViewResources(data, name) });
 
   async function handleOpen(name: string, fileIsFolder: boolean) {
     if (fileIsFolder) { onOpenFolder(name); return; }
-    const isScr = name.toLowerCase().endsWith('.scr');
-    await runExeWithArgs(name, isScr ? '/s' : undefined);
+    await openFile(name);
   }
 
   async function handleViewResources(name: string) {
@@ -344,7 +322,7 @@ export function Desktop({ onRunExe, onViewResources, onOpenFolder, onShowDisplay
               onCommand={(id) => {
                 fm.setContextMenu(null);
                 if (id === CMD_OPEN) handleOpen(item.name, item.isFolder);
-                else if (id === CMD_CONFIGURE) runExeWithArgs(item.name, '/c');
+                else if (id === CMD_CONFIGURE) openFile(item.name, '/c');
                 else if (id === CMD_VIEW) handleViewResources(item.name);
                 else if (id === CMD_CUT) onCut([...fm.selected], '');
                 else if (id === CMD_COPY) onCopy([...fm.selected], '');

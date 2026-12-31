@@ -32,7 +32,7 @@ No test runner or linter scripts are configured.
 
 A program started with CreateProcess gets a window and an emulator of its own (`emu.onCreateProcess`), or shares the console of its parent (`emu.onCreateChildConsole`); without a UI it runs on the parent's kernel.
 
-An API handler that calls guest code as its last step should use `emu.tailCallWndProc`, and one that waits should use `emu.parkThen` (or `emu.suspendCall`, when it only waits for a result); `callWndProc`/`callCallback` run the guest synchronously, where nothing can wait. `emu.callApi('GDI32.DLL:LineTo', ...args)` calls another API that returns at once.
+An API handler that calls guest code as its last step should use `emu.tailCallWndProc`, and one that waits should use `emu.parkThen` (or `emu.suspendCall`, when it only waits for a result); `callWndProc`/`callCallback` run the guest synchronously, where nothing can wait. In Win16 the last step is `continueWith16` (`emu-exec16.ts`). `emu.callApi('GDI32.DLL:LineTo', ...args)` calls another API that returns at once.
 
 **Emulator Core** (`src/lib/emu/`):
 - `memory.ts` — Base class for guest memory (sparse storage of its own) with string and ANSI code page support
@@ -41,9 +41,12 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `pe-loader.ts` / `ne-loader.ts` / `mz-loader.ts` — Load PE32, NE (16-bit), and MZ (DOS) executables into memory
 - `emu-exec.ts`, `emu-exec16.ts`, `emu-exec-dos.ts`, `emu-exec-arm.ts` — run loop, callWndProc(), completeThunk() per kind of program
 - `emu-load.ts` — load() and findResourceEntry()
+- `ne-libraries.ts` — libraries of Win16 programs, loaded at the start or by LoadLibrary (`win16/kernel/load-library.ts`)
 - `emu-thunks-pe.ts` — Win32 thunk table builder, IAT verification, TEB init
 - `emu-thunks-ne.ts` — Win16 thunk table builder, resource string reader
 - `emu-render.ts` — fillTextBitmap, renderChildControls, sendDrawItem
+- `device-caps.ts`, `device-palette.ts` — what the screen can do, and its palette, for Win16 and Win32
+- `ne-resources.ts` — resources of Win16 programs and libraries
 - `frame-dc.ts` — GetWindowDC: drawing on the frame and menu bar of the main window
 - `emu-window.ts` — DC management, canvas setup, SEH dispatch, resource loading
 - `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks
@@ -54,7 +57,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `short-names.ts` — the 8.3 names that DOS and Win16 programs see for long file names
 - `ini-files.ts` (with `src/lib/ini-text.ts`) — INI files for Win16 and Win32
 - `text-encoding.ts` — ANSI code pages; `rect-list.ts` — lists of boxes
-- `window-surface.ts` — several DCs on one canvas, and which part of a window shows; `update-area.ts` — what a window has to repaint (never set `needsPaint` directly in Win32 code)
+- `window-surface.ts` — several DCs on one canvas, and which part of a window shows; `update-area.ts` — what a window has to repaint (never set `needsPaint` directly)
 - `code-page.ts` — choosing the ANSI code page from a program's or DLL's text
 - `key-translation.ts` — scan codes, virtual keys and characters, for Win16 and Win32
 - `cp437.ts` — CP437 (DOS) character encoding table
@@ -62,8 +65,8 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
 - `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
-- `user32/` — accelerators, char-types, clipboard, create-window, cursor, display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, timer, toolbar, window-long, wndproc
-- `gdi32/` — clip, region-shape, bitmap, brush, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
+- `user32/` — accelerators, char-types, clipboard, create-window, cursor, display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, text-output, timer, toolbar, window-long, wndproc
+- `gdi32/` — clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs; `file-dialog.ts` — IFileOpenDialog and IFileSaveDialog; `file-picker.ts` — what both use; `shell-item.ts` — IShellItem
@@ -77,7 +80,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `dsound/` — DirectSound buffers mixed into Web Audio
 - `dinput/` — DirectInput keyboard and mouse
 - `amstream/` — films (AVI) played through the multimedia streaming interfaces
-- `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed (`waves.ts`, `tones.ts`, `drums.ts`)
+- `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed, in workers (`sound-store.ts`). Real instruments (`real-tones.ts`) are added up from partials and noise (`additive.ts`) by the levels in `public/midi/instruments.json` (`measured.ts` explains them); the others come from formulas (`tones.ts`, `waves.ts`)
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
 - `ole32.ts`, `ole/` — COM/OLE: compound files, storages, streams, monikers
 - `oleaut32.ts`, `automation/` — BSTR, VARIANT, safe arrays, type libraries
@@ -92,13 +95,16 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 
 **Win16 API Stubs** (`src/lib/emu/win16/`): Windows 3.x NE executable support:
 - `open-file.ts` — OpenFile, _lopen and _lcreat
-- `kernel/` — atom, dos, error, file, generic-thunks, memory, misc, module, profile, registry, resource, string, task
-- `user/` — dialog, menu, message, misc, paint, pending-paint, rect, resource, window
-- `gdi.ts` — graphics device interface
+- `kernel/` — atom, dos, error, file, generic-thunks, load-library, local-heap, memory, misc, module, profile, registry, resource, string, task
+- `shared.ts` — functions that Win16 and Win32 have in common are written once, for Win32; its tables say how the arguments are widened. `shared-gdi.ts` and `user/shared-user.ts` list them. Write a function of its own for Win16 only when it calls the program back or has another structure (`gdi-structures.ts`)
+- `user/` — destroy-window, dialog, dialog-box (creation from templates), dialog-messages, directory-listing, edit-messages, icon, list-messages, mdi-messages, message, message-receiver, misc, modal-dialog, paint, pending-paint, rect, resource, system-classes, window, window-words
+- `gdi.ts` — the rest of the graphics device interface
 - `shell.ts`, `commdlg.ts`, `commctrl.ts`, `mmsystem.ts`, `keyboard.ts`, `ddeml.ts`, `win87em.ts`
 - `lzexpand.ts`, `sound.ts`, `ver.ts`, `sconfig.ts` (Workgroup Security)
 
-**UI Components** (`src/components/`): Display components per resource type. `win2k/` contains 24 widgets mimicking Windows 2000 UI (Window, Button, Edit, ListBox, ListView, TreeView, ComboBox, TabControl, MenuBar, Taskbar, MessageBox, etc.). `EmulatorView.tsx` renders emulated programs via Canvas + HTML controls. `full-screen.ts` shows a program that takes the screen on the whole screen, with the mouse locked (`locked-pointer.ts`). `App.tsx` manages the desktop, taskbar, and multi-window state.
+**UI Components** (`src/components/`): Display components per resource type. `win2k/` contains 24 widgets mimicking Windows 2000 UI (Window, Button, Edit, ListBox, ListView, TreeView, ComboBox, TabControl, MenuBar, Taskbar, MessageBox, etc.). `EmulatorView.tsx` renders emulated programs via Canvas + HTML controls. `ConsoleView.tsx` shows DOS programs and Win32 consoles; `console-text.ts` draws their text with the bitmap font of a PC. `full-screen.ts` shows a program on the whole screen when the user presses the button in its title bar, with the mouse locked (`locked-pointer.ts`). `App.tsx` manages the desktop, taskbar, and multi-window state.
+
+**Welcome window**: `WelcomeWindow.tsx` shows the programs of `src/lib/example-programs.ts`; the chosen ones are downloaded to the desktop with one button, and a click on one that is there starts it. They are on static.retrotick.com under `apps/`, as `<id>.bin` (made by `scripts/pack-program.mjs`, read by `src/lib/tar.ts`) and `<id>.png`. Everything that opens a stored file goes through `src/lib/open-program.ts`.
 
 **Files from the user**: `src/lib/dropped-files.ts` stores what is dropped on the desktop or a folder; an `.iso` becomes a folder (`disc-image.ts`).
 

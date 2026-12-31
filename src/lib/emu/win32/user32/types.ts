@@ -31,6 +31,12 @@ export interface WindowInfo {
   /** Set once EndDialog was called for this dialog */
   endedDialog?: { result: number };
   hwnd: number;
+  /** The program or library it was created for (Win16) */
+  hInstance?: number;
+  /** Has the frame of a Win16 program's window */
+  win16?: boolean;
+  /** A toolbar's own idea of its height, when it was given less */
+  internalHeight?: number;
   classInfo: WndClassInfo;
   wndProc: number;
   rawWndProc?: number;

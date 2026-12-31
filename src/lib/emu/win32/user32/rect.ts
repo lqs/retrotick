@@ -6,10 +6,17 @@ import { WS_CAPTION, WS_CHILD, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME } from '../
 export function registerRect(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
+  // GetDesktopWindow returns 0 here, and the desktop is as large as the screen
+  const writeScreenRect = (address: number): number => {
+    [0, 0, emu.screenWidth, emu.screenHeight].forEach((edge, i) => emu.memory.writeU32(address + i * 4, edge));
+    return 1;
+  };
+
   // Client rect
   user32.register('GetClientRect', 2, () => {
     const hwnd = emu.readArg(0);
     const rectPtr = emu.readArg(1);
+    if (!hwnd) return writeScreenRect(rectPtr);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
     const { cw, ch } = clientSize(wnd);
@@ -24,6 +31,7 @@ export function registerRect(emu: Emulator): void {
   user32.register('GetWindowRect', 2, () => {
     const hwnd = emu.readArg(0);
     const rectPtr = emu.readArg(1);
+    if (!hwnd) return writeScreenRect(rectPtr);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
     // The position of a child window is relative to the client area of its parent

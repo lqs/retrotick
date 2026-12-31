@@ -1,9 +1,10 @@
 import { brushFill } from './brush-fill';
+import { deviceColor, drawingColor } from './monochrome';
 import type { Emulator } from '../../emulator';
 import type { PaletteInfo, BitmapInfo, DCInfo } from './types';
 import {
   ALTERNATE, WINDING, PS_NULL, OPAQUE } from '../types';
-import { colorToCSS, isPaletteIndex, getPaletteIdx, resolveColor, ensurePalIndexBuf } from './_helpers';
+import { isPaletteIndex, getPaletteIdx, resolveColor, ensurePalIndexBuf } from './_helpers';
 import { drawWithRop2, R2_COPYPEN } from '../../gdi-rop2';
 
 function bresenhamLine(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number): void {
@@ -39,6 +40,8 @@ function bresenhamLinePal(
     if (e2 < dx) { err += dx; y0 += sy; }
   }
 }
+
+const BLACKONWHITE = 1;
 
 const fillRule = (dc: DCInfo): CanvasFillRule => (dc.polyFillMode === WINDING ? 'nonzero' : 'evenodd');
 
@@ -98,7 +101,7 @@ export function registerDraw(emu: Emulator): void {
           bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
         }
       } else {
-        dc.ctx.fillStyle = colorToCSS(pen.color);
+        dc.ctx.fillStyle = drawingColor(dc, pen.color);
         bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, x, y);
       }
     }
@@ -128,7 +131,7 @@ export function registerDraw(emu: Emulator): void {
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
       // Pixel-perfect rectangle border (no anti-aliasing)
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       dc.ctx.fillRect(left, top, right - left, 1);           // top
       dc.ctx.fillRect(left, bottom - 1, right - left, 1);    // bottom
       dc.ctx.fillRect(left, top, 1, bottom - top);           // left
@@ -148,7 +151,7 @@ export function registerDraw(emu: Emulator): void {
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
 
-    dc.ctx.fillStyle = colorToCSS(color);
+    dc.ctx.fillStyle = drawingColor(dc, color);
     dc.ctx.fillRect(x, y, 1, 1);
     emu.syncDCToCanvas(hdc);
     return color;
@@ -214,7 +217,7 @@ export function registerDraw(emu: Emulator): void {
     if (!dc || count < 2) return 0;
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       let prevX = emu.memory.readI32(ptsPtr);
       let prevY = emu.memory.readI32(ptsPtr + 4);
       for (let i = 1; i < count; i++) {
@@ -238,7 +241,7 @@ export function registerDraw(emu: Emulator): void {
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
       // Flatten bezier into line segments and draw without anti-aliasing
-      const penColor = pen.color;
+      const penColor = deviceColor(dc, pen.color);
       const r = penColor & 0xFF, g = (penColor >> 8) & 0xFF, b = (penColor >> 16) & 0xFF;
       const cw = (dc.canvas as OffscreenCanvas).width || 640;
       const ch = (dc.canvas as OffscreenCanvas).height || 480;
@@ -320,7 +323,7 @@ export function registerDraw(emu: Emulator): void {
     }
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       let prevX = emu.memory.readI32(ptsPtr);
       let prevY = emu.memory.readI32(ptsPtr + 4);
       for (let i = 1; i < count; i++) {
@@ -335,7 +338,12 @@ export function registerDraw(emu: Emulator): void {
     emu.syncDCToCanvas(hdc);
     return 1;
   });
-  gdi32.register('SetStretchBltMode', 2, () => 1);
+  gdi32.register('SetStretchBltMode', 2, () => { // (hdc, mode)
+    const dc = emu.getDC(emu.readArg(0)), before = dc?.stretchBltMode ?? BLACKONWHITE;
+    if (!dc) return 0;
+    dc.stretchBltMode = emu.readArg(1);
+    return before;
+  });
 
   const AD_COUNTERCLOCKWISE = 1;
 
@@ -349,7 +357,7 @@ export function registerDraw(emu: Emulator): void {
   gdi32.register('GetPolyFillMode', 1, () => emu.getDC(emu.readArg(0))?.polyFillMode ?? ALTERNATE);
   gdi32.register('SetArcDirection', 2, () => AD_COUNTERCLOCKWISE);
 
-  gdi32.register('GetStretchBltMode', 1, () => 1); // BLACKONWHITE
+  gdi32.register('GetStretchBltMode', 1, () => emu.getDC(emu.readArg(0))?.stretchBltMode ?? BLACKONWHITE);
   gdi32.register('GetTextColor', 1, () => {
     const hdc = emu.readArg(0);
     const dc = emu.getDC(hdc);
@@ -438,7 +446,7 @@ export function registerDraw(emu: Emulator): void {
     if (!dc || nPolys === 0) return 0;
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       let ptOff = 0;
       for (let p = 0; p < nPolys; p++) {
         const cnt = emu.memory.readU32(countsPtr + p * 4);
@@ -487,7 +495,7 @@ export function registerDraw(emu: Emulator): void {
       dc.ctx.fill(fillRule(dc));
     }
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       for (const points of polygons) {
         points.forEach(({ x, y }, i) => {
           const next = points[(i + 1) % points.length];
@@ -519,7 +527,7 @@ export function registerDraw(emu: Emulator): void {
     }
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -558,7 +566,7 @@ export function registerDraw(emu: Emulator): void {
     }
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      ctx.strokeStyle = colorToCSS(pen.color);
+      ctx.strokeStyle = drawingColor(dc, pen.color);
       ctx.lineWidth = Math.max(1, pen.width);
       ctx.stroke();
     }
@@ -588,7 +596,7 @@ export function registerDraw(emu: Emulator): void {
     dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, true);
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -612,13 +620,13 @@ export function registerDraw(emu: Emulator): void {
     // Draw line from current position to arc start
     const arcStartX = cx + rx * Math.cos(startAngle);
     const arcStartY = cy + ry * Math.sin(startAngle);
-    dc.ctx.fillStyle = colorToCSS(emu.getPen(dc.selectedPen)?.color ?? 0);
+    dc.ctx.fillStyle = drawingColor(dc, emu.getPen(dc.selectedPen)?.color ?? 0);
     bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, Math.round(arcStartX), Math.round(arcStartY));
     dc.ctx.beginPath();
     dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, true);
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -653,7 +661,7 @@ export function registerDraw(emu: Emulator): void {
     }
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -684,7 +692,7 @@ export function registerDraw(emu: Emulator): void {
     }
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -700,7 +708,7 @@ export function registerDraw(emu: Emulator): void {
     const color = emu.readArg(3);
     const dc = emu.getDC(hdc);
     if (!dc) return 0;
-    dc.ctx.fillStyle = colorToCSS(color);
+    dc.ctx.fillStyle = drawingColor(dc, color);
     dc.ctx.fillRect(x, y, 1, 1);
     emu.syncDCToCanvas(hdc);
     return 1;
@@ -715,7 +723,7 @@ export function registerDraw(emu: Emulator): void {
     if (!dc || count < 3 || count % 3 !== 0) return 0;
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.beginPath();
       dc.ctx.moveTo(dc.penPosX, dc.penPosY);
@@ -746,7 +754,7 @@ export function registerDraw(emu: Emulator): void {
     if (!dc || count === 0) return 0;
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       let prevX = dc.penPosX, prevY = dc.penPosY;
       for (let i = 0; i < count; i++) {
         const nx = emu.memory.readI32(ptsPtr + i * 8);
@@ -803,7 +811,7 @@ export function registerDraw(emu: Emulator): void {
       }
     }
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -864,14 +872,14 @@ export function registerDraw(emu: Emulator): void {
     const arcStartY = Math.round(y - radius * Math.sin(startRad));
     const pen = emu.getPen(dc.selectedPen);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.fillStyle = colorToCSS(pen.color);
+      dc.ctx.fillStyle = drawingColor(dc, pen.color);
       bresenhamLine(dc.ctx, dc.penPosX, dc.penPosY, arcStartX, arcStartY);
     }
     dc.ctx.beginPath();
     // Canvas arc is clockwise, GDI angle is counter-clockwise
     dc.ctx.arc(x, y, radius, -startRad, -(startRad + sweepRad), sweepDeg > 0);
     if (pen && pen.style !== PS_NULL) {
-      dc.ctx.strokeStyle = colorToCSS(pen.color);
+      dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
       dc.ctx.stroke();
     }
@@ -905,7 +913,7 @@ function floodFillImpl(
   // Fill color from the DC's current brush
   const brush = emu.getBrush(dc.selectedBrush);
   if (!brush || brush.isNull) return;
-  const fR = brush.color & 0xFF, fG = (brush.color >> 8) & 0xFF, fB = (brush.color >> 16) & 0xFF;
+  const fill = deviceColor(dc, brush.color), fR = fill & 0xFF, fG = (fill >> 8) & 0xFF, fB = (fill >> 16) & 0xFF;
 
   const pixelAt = (px_: number, py: number) => {
     const off = (py * w + px_) * 4;

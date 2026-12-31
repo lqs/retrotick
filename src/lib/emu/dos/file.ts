@@ -12,6 +12,8 @@ const LINE_FEED = 0x0A;
 /** Files live in memory, so they must not grow without bounds */
 const MAX_FILE_SIZE = 512 * 1024 * 1024;
 const CF = 0x001;
+/** The lower ones are the standard devices */
+const FIRST_FILE_HANDLE = 5;
 
 /** Read a NUL-terminated string from DS:DX. */
 function readDsDxString(cpu: CPU, maxLen = 128): string {
@@ -28,6 +30,22 @@ function allocDosHandle(emu: Emulator): number {
     return emu._dosFreedHandles.shift()!;
   }
   return emu._dosNextHandle++;
+}
+
+/** Give an open file a handle. INT 21h and the Win16 functions share it, with its position. */
+export function openDosFile(emu: Emulator, file: OpenFile & { data: Uint8Array }, name = file.path): number {
+  const handle = allocDosHandle(emu), shared = Object.assign(file, { name });
+  emu._dosFiles.set(handle, shared);
+  emu.handles.set(handle, 'file', shared);
+  return handle;
+}
+
+export function closeDosFile(emu: Emulator, handle: number): void {
+  const file = emu.handles.get<OpenFile>(handle);
+  if (file) emu.fs.persistOnClose(file);
+  const known = emu._dosFiles.delete(handle) || file;
+  emu.handles.free(handle);
+  if (known && handle >= FIRST_FILE_HANDLE) emu._dosFreedHandles.push(handle);
 }
 
 // ---- INT 21h file handlers ----
@@ -58,10 +76,8 @@ export function dosGetDTA(cpu: CPU, emu: Emulator): void {
 export function dosCreateFile(cpu: CPU, emu: Emulator): void {
   const name = readDsDxString(cpu);
   const resolved = dosResolvePath(emu, name);
-  const handle = allocDosHandle(emu);
   const emptyData = new Uint8Array(0);
-  emu.handles.set(handle, 'file', { path: resolved, access: 0x40000000, pos: 0, data: emptyData, size: 0, modified: true } as OpenFile);
-  emu._dosFiles.set(handle, { data: emptyData, pos: 0, name });
+  const handle = openDosFile(emu, { path: resolved, access: 0x40000000, pos: 0, data: emptyData, size: 0, modified: true }, name);
   // Register in virtual FS so the file is visible
   const fs = emu.fs;
   if (storedPath(resolved.toUpperCase()).startsWith('D:\\')) {
@@ -102,10 +118,8 @@ function openFileByPath(cpu: CPU, emu: Emulator, name: string, resolved: string)
     // Try synchronous path first (additionalFiles / externalFiles are in memory)
     const syncData = getSyncFileData(fs, fileInfo, emu, resolved);
     if (syncData) {
-      const handle = allocDosHandle(emu);
       const data = syncData;
-      emu._dosFiles.set(handle, { data, pos: 0, name });
-      emu.handles.set(handle, 'file', { path: resolved, access: 0x80000000, pos: 0, data, size: data.length, modified: false });
+      const handle = openDosFile(emu, { path: resolved, access: 0x80000000, pos: 0, data, size: data.length, modified: false }, name);
       cpu.setReg16(EAX, handle);
       cpu.setFlag(CF, false);
       return;
@@ -115,10 +129,8 @@ function openFileByPath(cpu: CPU, emu: Emulator, name: string, resolved: string)
     const baseName2 = resolved.replace(/^.*[\\\/]/, '').toUpperCase();
     for (const [key, buf] of emu.additionalFiles) {
       if (key.toUpperCase() === baseName2 || key.toUpperCase().endsWith('\\' + baseName2) || key.toUpperCase().endsWith('/' + baseName2)) {
-        const handle = allocDosHandle(emu);
         const data = new Uint8Array(buf);
-        emu._dosFiles.set(handle, { data, pos: 0, name });
-        emu.handles.set(handle, 'file', { path: resolved, access: 0x80000000, pos: 0, data, size: data.length, modified: false });
+        const handle = openDosFile(emu, { path: resolved, access: 0x80000000, pos: 0, data, size: data.length, modified: false }, name);
         cpu.setReg16(EAX, handle);
         cpu.setFlag(CF, false);
         return;
@@ -152,9 +164,7 @@ function openFileByPath(cpu: CPU, emu: Emulator, name: string, resolved: string)
     if (dirInfo) {
       const dirData = getSyncFileData(fs, dirInfo, emu, dirResolved);
       if (dirData) {
-        const handle = allocDosHandle(emu);
-        emu._dosFiles.set(handle, { data: dirData, pos: 0, name: cleanName });
-        emu.handles.set(handle, 'file', { path: dirResolved, access: 0x80000000, pos: 0, data: dirData, size: dirData.length, modified: false });
+        const handle = openDosFile(emu, { path: dirResolved, access: 0x80000000, pos: 0, data: dirData, size: dirData.length, modified: false }, cleanName);
         cpu.setReg16(EAX, handle);
         cpu.setFlag(CF, false);
         return;
@@ -194,13 +204,7 @@ export function dosOpenFile(cpu: CPU, emu: Emulator): void {
 
 /** 0x3E: Close file */
 export function dosCloseFile(cpu: CPU, emu: Emulator): void {
-  const h = cpu.getReg16(EBX);
-  const f = emu._dosFiles.get(h);
-  emu._dosFiles.delete(h);
-  const of = emu.handles.get<OpenFile>(h);
-  if (of) emu.fs.persistOnClose(of);
-  emu.handles.free(h);
-  if (h >= 5) emu._dosFreedHandles.push(h);
+  closeDosFile(emu, cpu.getReg16(EBX));
   cpu.setFlag(CF, false);
 }
 
@@ -430,7 +434,7 @@ export function dosIoctl(cpu: CPU, emu: Emulator): void {
       cpu.mem.writeU16(addr + 0, 0);     // info level
       cpu.mem.writeU32(addr + 2, 0x12345678); // serial number
       // Volume label (11 bytes)
-      const label = 'RETROTICK   ';
+      const label = VOLUME_LABEL.padEnd(11);
       for (let i = 0; i < 11; i++) cpu.mem.writeU8(addr + 6 + i, label.charCodeAt(i));
       // File system type (8 bytes)
       const fsType = 'FAT16   ';
@@ -480,6 +484,8 @@ export function dosForceDupHandle(cpu: CPU, emu: Emulator): void {
   }
 }
 
+const FILE_ATTR_VOLUME = 0x08, VOLUME_LABEL = 'RETROTICK';
+
 /** 0x4E: FindFirst (CX=attributes, DS:DX=filespec) */
 export function dosFindFirst(cpu: CPU, emu: Emulator): void {
   const spec = readDsDxString(cpu);
@@ -495,6 +501,12 @@ export function dosFindFirst(cpu: CPU, emu: Emulator): void {
   }
   const resolvedSpec = dosResolvePath(emu, spec);
   const attrMask = cpu.getReg16(ECX);
+  if (attrMask === FILE_ATTR_VOLUME) { // only the label
+    emu._dosFindState = { entries: [{ name: VOLUME_LABEL, size: 0, isDir: false, isLabel: true }], index: 0, pattern: spec };
+    writeDtaEntry(cpu, emu, emu._dosFindState.entries[0]);
+    cpu.setFlag(CF, false);
+    return;
+  }
   const allEntries = emu.shortListing(resolvedSpec);
   // DOS FindFirst attribute filtering:
   // Normal files (attr 0x00/0x20) always match. Directory (0x10), hidden (0x02),
@@ -713,7 +725,7 @@ function writeDtaEntry(_cpu: CPU, emu: Emulator, entry: DirEntry): void {
   for (let i = 0; i < 43; i++) mem.writeU8(dta + i, 0);
   const FILE_ATTR_DIRECTORY = 0x10;
   const FILE_ATTR_ARCHIVE = 0x20;
-  mem.writeU8(dta + 0x15, entry.isDir ? FILE_ATTR_DIRECTORY : FILE_ATTR_ARCHIVE);
+  mem.writeU8(dta + 0x15, 'isLabel' in entry ? FILE_ATTR_VOLUME : entry.isDir ? FILE_ATTR_DIRECTORY : FILE_ATTR_ARCHIVE);
   mem.writeU16(dta + 0x16, 0);
   const DOS_DATE_2000 = ((2000 - 1980) << 9) | (1 << 5) | 1;
   mem.writeU16(dta + 0x18, DOS_DATE_2000);

@@ -168,7 +168,6 @@ export function registerPaint(emu: Emulator): void {
     return 1;
   });
 
-  user32.register('DrawFocusRect', 2, () => 1);
   user32.register('DrawAnimatedRects', 4, () => 1);
 
   // GetUpdateRect(hWnd, lpRect, bErase) → BOOL

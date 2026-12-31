@@ -19,17 +19,24 @@ const METRICS: Record<number, number> = {
   [T.SM_MOUSEPRESENT]: 1, [T.SM_CMOUSEBUTTONS]: 3, [T.SM_MOUSEWHEELPRESENT]: 1, [T.SM_CMONITORS]: 1,
 };
 
+/** Windows of 16-bit programs have thinner frames */
+const METRICS_16: Record<number, number> = {
+  [T.SM_CXFIXEDFRAME]: 1, [T.SM_CYFIXEDFRAME]: 1, [T.SM_CXFRAME]: 1, [T.SM_CYFRAME]: 1, [T.SM_CYCAPTION]: 20, [T.SM_CYMENU]: 20,
+};
+
+export function systemMetric(emu: Emulator, index: number, win16 = false): number {
+  const metrics = win16 ? { ...METRICS, ...METRICS_16 } : METRICS, frame = metrics[T.SM_CXFRAME];
+  switch (index) {
+    case T.SM_CXSCREEN: case T.SM_CXVIRTUALSCREEN: case T.SM_CXFULLSCREEN: return emu.screenWidth;
+    case T.SM_CYSCREEN: case T.SM_CYVIRTUALSCREEN: return emu.screenHeight;
+    case T.SM_CYFULLSCREEN: return emu.screenHeight - metrics[T.SM_CYCAPTION];
+    case T.SM_CXMAXIMIZED: case T.SM_CXMAXTRACK: return emu.screenWidth + 2 * frame;
+    case T.SM_CYMAXIMIZED: case T.SM_CYMAXTRACK: return emu.screenHeight + 2 * frame;
+    case T.SM_DBCSENABLED: return leadByteRanges().length ? 1 : 0;
+    default: return metrics[index] ?? 0;
+  }
+}
+
 export function registerSystemMetrics(emu: Emulator): void {
-  emu.registerDll('USER32.DLL').register('GetSystemMetrics', 1, () => {
-    const index = emu.readArg(0);
-    switch (index) {
-      case T.SM_CXSCREEN: case T.SM_CXVIRTUALSCREEN: case T.SM_CXFULLSCREEN: return emu.screenWidth;
-      case T.SM_CYSCREEN: case T.SM_CYVIRTUALSCREEN: return emu.screenHeight;
-      case T.SM_CYFULLSCREEN: return emu.screenHeight - CAPTION;
-      case T.SM_CXMAXIMIZED: case T.SM_CXMAXTRACK: return emu.screenWidth + 2 * FRAME;
-      case T.SM_CYMAXIMIZED: case T.SM_CYMAXTRACK: return emu.screenHeight + 2 * FRAME;
-      case T.SM_DBCSENABLED: return leadByteRanges().length ? 1 : 0;
-      default: return METRICS[index] ?? 0;
-    }
-  });
+  emu.registerDll('USER32.DLL').register('GetSystemMetrics', 1, () => systemMetric(emu, emu.readArg(0)));
 }

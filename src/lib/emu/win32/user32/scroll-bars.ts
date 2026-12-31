@@ -30,7 +30,8 @@ export const isPaintedListView = ({ style, classInfo }: Pick<WindowInfo, 'style'
   (style & LVS_TYPEMASK) === LVS_REPORT && !!(style & LVS_OWNERDRAWFIXED) && /^syslistview32$/i.test(classInfo.baseClassName ?? classInfo.className);
 
 /** The standard bars that a window has at its right and lower edges */
-export function windowBars({ style, classInfo }: WindowInfo): { vertical: boolean; horizontal: boolean } {
+export function windowBars({ style, classInfo, win16 }: WindowInfo): { vertical: boolean; horizontal: boolean } {
+  if (win16) return { vertical: false, horizontal: false }; // not shown yet
   const own = !isPaintedListView({ style, classInfo }) && WITH_OWN_BARS.includes((classInfo.baseClassName ?? classInfo.className).toUpperCase());
   return { vertical: !own && !!(style & WS_VSCROLL), horizontal: !own && !!(style & WS_HSCROLL) };
 }

@@ -5,6 +5,7 @@ import {
   ENUM_CURRENT_SETTINGS, ENUM_REGISTRY_SETTINGS, WM_DISPLAYCHANGE,
 } from '../types';
 import type { WindowInfo } from './types';
+import { clientSize } from './_helpers';
 
 /** Offsets in DEVMODE of dmSize and dmFields; the names before them are twice as long in DEVMODEW */
 const ANSI = { size: 156, dmSize: 36, dmFields: 40, dmBitsPerPel: 104 };
@@ -74,6 +75,8 @@ export function registerDisplaySettings(emu: Emulator): void {
       const after = current(), wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       if (wnd && (after.width !== before.width || after.height !== before.height || after.bpp !== before.bpp)) {
         if (wnd.wndProc) emu.postMessage(wnd.hwnd, WM_DISPLAYCHANGE, after.bpp, (after.height & 0xFFFF) << 16 | after.width & 0xFFFF);
+        const { cw, ch } = clientSize(wnd);
+        emu.setupCanvasSize(cw, ch);
         emu.onWindowChange?.(wnd);
       }
       return DISP_CHANGE_SUCCESSFUL;

@@ -90,7 +90,7 @@ export function selectComboItem(wnd: WindowInfo, index: number | undefined): voi
 /** Space between the edges of a window and its client area */
 export function clientInset(wnd: WindowInfo): { x: number; y: number; right: number; bottom: number } {
   // Of a child window hMenu is its number
-  const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, !(wnd.style & WS_CHILD) && wnd.hMenu !== 0, false, wnd.shaped);
+  const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, !(wnd.style & WS_CHILD) && wnd.hMenu !== 0, wnd.win16, wnd.shaped);
   const bars = windowBars(wnd);
   return {
     x: bw, y: bw + captionH + menuH,

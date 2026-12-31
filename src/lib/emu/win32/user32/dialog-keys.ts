@@ -36,7 +36,7 @@ function belongsTo(emu: Emulator, hwnd: number, dialog: number): boolean {
 }
 
 /** The button that Enter stands for: the one with the focus, or the default one */
-function buttonForEnter(emu: Emulator, dialog: WindowInfo, focused: WindowInfo | null): WindowInfo | null {
+export function buttonForEnter(emu: Emulator, dialog: WindowInfo, focused: WindowInfo | null): WindowInfo | null {
   if (focused && isButton(focused) && (focused.style & BS_TYPEMASK) <= BS_DEFPUSHBUTTON) return focused;
   const children = (dialog.childList ?? []).map(hwnd => emu.handles.get<WindowInfo>(hwnd));
   return children.find((child): child is WindowInfo => !!child && isButton(child) && (child.style & BS_TYPEMASK) === BS_DEFPUSHBUTTON) ?? null;

@@ -1,8 +1,12 @@
 import type { Emulator } from '../../emulator';
 import type { DCInfo } from './types';
 import type { BitmapInfo } from './types';
-import { BLACK_PEN, HORZSIZE_MM, OPAQUE, SYSTEM_FONT, VERTSIZE_MM, WHITE_BRUSH } from '../types';
+import { deviceCaps } from '../../device-caps';
+import { BLACK_PEN, OPAQUE, SYSTEM_FONT, WHITE_BRUSH } from '../types';
 import { STOCK_BASE, disableSmoothing } from './_helpers';
+
+/** Version of the display driver, 4.0 */
+const WINDOWS_NT = 0x4000;
 
 export function registerDC(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -20,7 +24,7 @@ export function registerDC(emu: Emulator): void {
       ctx: defBmpCanvas.getContext('2d')!, monochrome: true,
     });
     const dc: DCInfo = {
-      canvas, ctx, hwnd: 0,
+      canvas, ctx, hwnd: 0, monochrome: true,
       selectedBitmap: defBmp, selectedPen: STOCK_BASE + BLACK_PEN, selectedBrush: STOCK_BASE + WHITE_BRUSH, selectedFont: STOCK_BASE + SYSTEM_FONT, selectedPalette: 0,
       textColor: 0, bkColor: 0xFFFFFF, bkMode: OPAQUE,
       penPosX: 0, penPosY: 0, rop2: 13,
@@ -64,22 +68,10 @@ export function registerDC(emu: Emulator): void {
     gdi32.register(`${name}W`, 4, createDeviceDC(true));
   }
 
-  gdi32.register('GetDeviceCaps', 2, () => { // (hdc, capability)
-    const depth = emu.screenBpp;
-    const caps: Record<number, number> = {
-      0: 0x4000, 2: 1, // DRIVERVERSION, TECHNOLOGY: DT_RASDISPLAY
-      4: HORZSIZE_MM, 6: VERTSIZE_MM, 8: emu.screenWidth, 10: emu.screenHeight, // HORZSIZE, VERTSIZE, HORZRES, VERTRES
-      12: depth, 14: 1, 16: -1, 18: -1, 24: -1, // BITSPIXEL, PLANES, NUMBRUSHES, NUMPENS, NUMCOLORS
-      28: 0x1FF, 30: 0xFE, 32: 0xFF, 34: 0x7807, 36: 1, 38: 0x7E99, // CURVECAPS, LINECAPS, POLYGONALCAPS, TEXTCAPS, CLIPCAPS, RASTERCAPS
-      40: 36, 42: 36, 44: 51, 88: 96, 90: 96, // ASPECTX, ASPECTY, ASPECTXY, LOGPIXELSX, LOGPIXELSY
-      108: 24, 116: 60, 117: emu.screenHeight, 118: emu.screenWidth, // COLORRES, VREFRESH, DESKTOPVERTRES, DESKTOPHORZRES
-    };
-    return caps[emu.readArg(1)] ?? 0;
-  });
+  gdi32.register('GetDeviceCaps', 2, () => // (hdc, capability)
+    deviceCaps(emu, emu.readArg(1), WINDOWS_NT, emu.screenBpp));
 
-  const R2_COPYPEN = 13;
-
-  gdi32.register('GetROP2', 1, () => R2_COPYPEN);
+  gdi32.register('GetROP2', 1, () => emu.getDC(emu.readArg(0))?.rop2 ?? 0);
   gdi32.register('SetROP2', 2, () => {
     const hdc = emu.readArg(0);
     const mode = emu.readArg(1);

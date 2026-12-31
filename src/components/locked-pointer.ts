@@ -7,14 +7,26 @@ const PUT_BACK_MS = 250;
 const FOCUSABLE = 'input, select, textarea, button, [tabindex]';
 const CURSOR_IMAGE = /^url\("((?:[^"\\]|\\.)*)"\)\s*([\d.]+)?\s*([\d.]+)?/;
 
+const seen = { screenX: 0, screenY: 0, known: false };
+const see = (e: MouseEvent): void => {
+  // A locked mouse stays where it was
+  if (e.isTrusted && !document.pointerLockElement) Object.assign(seen, { screenX: e.screenX, screenY: e.screenY, known: true });
+};
+for (const type of ['pointermove', 'pointerdown', 'pointerup'] as const) window.addEventListener(type, see, { capture: true, passive: true });
+
+/** Where the mouse is on a page that fills the screen: the page has moved below it since its last event */
+const mouseOnScreen = (): { x: number; y: number } => seen.known
+  ? { x: seen.screenX - window.screenX, y: seen.screenY - window.screenY }
+  : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+
 /**
  * Keeps the mouse inside `root`, so that it cannot reach the bars that the browser and the system show at the edges of
  * the screen. A locked mouse only reports movement: the pointer is moved and drawn here, and what the mouse does is
  * sent to the element below that pointer. `onBeyond` hears of movement against an edge. `move` is for programs that put
- * the pointer elsewhere, and false while the mouse is not locked.
+ * the pointer elsewhere, and false while the mouse is not locked. `areaChanged` keeps it on the same pixel of the program.
  */
-export function lockPointer(root: HTMLElement, area: () => PointerArea, onBeyond: (dx: number, dy: number) => void): { move: (dx: number, dy: number) => boolean; end: () => void } {
-  let x = window.innerWidth / 2, y = window.innerHeight / 2, frame = 0, shown = '', putBack = -Infinity;
+export function lockPointer(root: HTMLElement, area: () => PointerArea, onBeyond: (dx: number, dy: number) => void): { move: (dx: number, dy: number) => boolean; areaChanged: (from: PointerArea) => void; end: () => void } {
+  let { x, y } = mouseOnScreen(), frame = 0, shown = '', putBack = -Infinity;
   const picture = document.createElement('img');
   Object.assign(picture.style, { position: 'absolute', left: '0', top: '0', maxWidth: 'none', pointerEvents: 'none', transformOrigin: '0 0', zIndex: '2147483647', display: 'none' });
   const isLocked = (): boolean => document.pointerLockElement === root;
@@ -30,14 +42,25 @@ export function lockPointer(root: HTMLElement, area: () => PointerArea, onBeyond
     return element && root.contains(element) ? element : root;
   };
 
-  const moveBy = (dx: number, dy: number): void => {
+  // Inside the last pixel
+  const goTo = (toX: number, toY: number): void => {
     const { left, top, right, bottom, scale } = area();
-    const toX = x + dx, toY = y + dy;
-    // Inside the last pixel
     x = Math.max(left, Math.min(right - scale / 2, toX));
     y = Math.max(top, Math.min(bottom - scale / 2, toY));
+  };
+
+  const moveBy = (dx: number, dy: number): void => {
+    const { scale } = area(), toX = x + dx, toY = y + dy;
+    goTo(toX, toY);
     const beyondX = Math.trunc((toX - x) / scale), beyondY = Math.trunc((toY - y) / scale);
     if (beyondX || beyondY) onBeyond(beyondX, beyondY);
+  };
+
+  // The program hears where the pointer is before the mouse moves, as from Windows when a window appears below it
+  const onLock = (): void => {
+    if (!isLocked()) return;
+    goTo(x, y);
+    below().dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, pointerType: 'mouse', isPrimary: true }));
   };
 
   const redirect = (e: Event): void => {
@@ -88,9 +111,10 @@ export function lockPointer(root: HTMLElement, area: () => PointerArea, onBeyond
   };
 
   for (const type of EVENTS) window.addEventListener(type, redirect, { capture: true, passive: false });
+  document.addEventListener('pointerlockchange', onLock);
   root.append(picture);
   draw();
-  void lock();
+  if (isLocked()) onLock(); else void lock();
   const move = (dx: number, dy: number): boolean => {
     if (!isLocked()) return false;
     // The part of a pixel that the pointer has gone stays, or slow movements would be lost
@@ -99,11 +123,17 @@ export function lockPointer(root: HTMLElement, area: () => PointerArea, onBeyond
     putBack = performance.now();
     return true;
   };
+  const areaChanged = (from: PointerArea): void => {
+    if (!isLocked()) return;
+    const to = area();
+    goTo(to.left + (x - from.left) * to.scale / from.scale, to.top + (y - from.top) * to.scale / from.scale);
+  };
   const end = (): void => {
+    document.removeEventListener('pointerlockchange', onLock);
     for (const type of EVENTS) window.removeEventListener(type, redirect, { capture: true });
     cancelAnimationFrame(frame);
     picture.remove();
     if (isLocked()) document.exitPointerLock();
   };
-  return { move, end };
+  return { move, areaChanged, end };
 }

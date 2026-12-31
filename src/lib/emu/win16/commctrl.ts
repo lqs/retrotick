@@ -32,7 +32,7 @@ export function registerWin16Commctrl(emu: Emulator): void {
     const cbExtra = Math.max(registeredClass?.cbWndExtra ?? 0, 4);
 
     const wnd: WindowInfo = {
-      hwnd: 0,
+      hwnd: 0, win16: true,
       classInfo,
       wndProc: classInfo.wndProc || 0, parent: hwndParent,
       x: 0, y: parentCh - STATUS_HEIGHT, width: parentWnd?.width || 320, height: STATUS_HEIGHT,
@@ -69,7 +69,7 @@ export function registerWin16Commctrl(emu: Emulator): void {
     const cbExtra = Math.max(registeredClass?.cbWndExtra ?? 0, 8);
 
     const wnd: WindowInfo = {
-      hwnd: 0,
+      hwnd: 0, win16: true,
       classInfo,
       wndProc: classInfo.wndProc || 0, parent: hwndParent,
       x: 0, y: 0, width: parentWidth, height: TOOLBAR_HEIGHT,

@@ -1,3 +1,4 @@
+import { closeDosFile } from '../../dos/file';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { OpenFile } from '../../file-manager';
 import { HFILE_ERROR, createFile16, openFile16, openFileApi } from '../open-file';
@@ -36,7 +37,7 @@ export function registerKernelFile(kernel: Win16Module, emu: Emulator): void {
     // Writing zero bytes truncates (or extends) the file to the current position
     const endPos = file.pos + count;
     if (!file.data || endPos > file.data.length) {
-      const newBuf = new Uint8Array(Math.max(endPos, (file.data?.length || 0) * 2));
+      const newBuf = new Uint8Array(endPos);
       if (file.data) newBuf.set(file.data);
       file.data = newBuf;
     }
@@ -74,10 +75,7 @@ export function registerKernelFile(kernel: Win16Module, emu: Emulator): void {
 
   // --- Ordinal 81: _lclose(hFile) — 2 bytes (word) ---
   kernel.register('_lclose', 2, () => {
-    const hFile = emu.readArg16(0);
-    const file = emu.handles.get<OpenFile>(hFile);
-    if (file) fs.persistOnClose(file);
-    emu.handles.free(hFile);
+    closeDosFile(emu, emu.readArg16(0));
     return 0;
   }, 81);
 

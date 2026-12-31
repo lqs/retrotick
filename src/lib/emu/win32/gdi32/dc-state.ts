@@ -95,7 +95,7 @@ export function registerDCState(emu: Emulator): void {
     const dc = emu.getDC(emu.readArg(0));
     if (!dc) return 0;
     const {
-      selectedPen, selectedBrush, selectedFont, textColor, bkColor, bkMode,
+      selectedPen, selectedBrush, selectedFont, textColor, bkColor, bkMode, brushOrgX, brushOrgY, textCharExtra,
       penPosX, penPosY, rop2, textAlign, mapMode,
       windowOrgX, windowOrgY, viewportOrgX, viewportOrgY, stretchBltMode, polyFillMode,
       windowExtX, windowExtY, viewportExtX, viewportExtY, clipSavedAt, clip,
@@ -104,7 +104,7 @@ export function registerDCState(emu: Emulator): void {
     dc.clipSavedAt = undefined;
     const stack = dc.saved ??= [];
     return stack.push({
-      selectedPen, selectedBrush, selectedFont, textColor, bkColor, bkMode,
+      selectedPen, selectedBrush, selectedFont, textColor, bkColor, bkMode, brushOrgX, brushOrgY, textCharExtra,
       penPosX, penPosY, rop2, textAlign, mapMode,
       windowOrgX, windowOrgY, viewportOrgX, viewportOrgY, stretchBltMode, polyFillMode,
       windowExtX, windowExtY, viewportExtX, viewportExtY, clipSavedAt, clip,

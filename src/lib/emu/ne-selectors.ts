@@ -17,7 +17,7 @@ export const THUNK_SELECTOR = 0x0F;
 export const THUNK_LINEAR_BASE = THUNK_SELECTOR * TILE_SIZE;
 export const HALT_THUNK_16 = THUNK_LINEAR_BASE + 0xFF00;
 export const WNDPROC_RETURN_THUNK_16 = THUNK_LINEAR_BASE + 0xFF04;
-/** Window procedure reported for system classes, whose behaviour is implemented in JS */
+/** Window procedures reported for the system classes, whose behaviour is implemented in JS */
 export const SYSTEM_CLASS_PROC_16 = THUNK_LINEAR_BASE + 0xFF08;
 
 export const FIRST_PROGRAM_SELECTOR = 0x17;

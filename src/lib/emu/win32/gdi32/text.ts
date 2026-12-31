@@ -1,7 +1,8 @@
 import { encodeMBCS } from '../../memory';
 import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
-import { codePageOfCharset, colorToCSS, getDCFont, readTextA } from './_helpers';
+import { drawingColor } from './monochrome';
+import { codePageOfCharset, getDCFont, readTextA } from './_helpers';
 import { cellHeight } from './text-out';
 import { applyFont, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
 
@@ -29,7 +30,7 @@ export function registerText(emu: Emulator): void {
     const top = emu.memory.readI32(rectPtr + 4);
 
     applyFont(dc.ctx, getDCFont(emu, hdc));
-    dc.ctx.fillStyle = colorToCSS(dc.textColor);
+    dc.ctx.fillStyle = drawingColor(dc, dc.textColor);
     dc.ctx.textBaseline = 'top';
     fillTextBitmap(dc.ctx, text, left, top, !dc.sharpText);
 
@@ -250,8 +251,12 @@ export function registerText(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('SetTextCharacterExtra', 2, () => 0); // return previous spacing
-  gdi32.register('GetTextCharacterExtra', 1, () => 0);
+  gdi32.register('SetTextCharacterExtra', 2, () => { // (hdc, pixels)
+    const dc = emu.getDC(emu.readArg(0)), before = dc?.textCharExtra ?? 0;
+    if (dc) dc.textCharExtra = emu.readArg(1) | 0;
+    return before;
+  });
+  gdi32.register('GetTextCharacterExtra', 1, () => emu.getDC(emu.readArg(0))?.textCharExtra ?? 0);
   gdi32.register('SetTextJustification', 3, () => 1);
   gdi32.register('GetNearestColor', 2, () => emu.readArg(1)); // return the color as-is
   gdi32.register('TranslateCharsetInfo', 3, () => 0); // fail

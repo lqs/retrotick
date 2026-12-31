@@ -42,7 +42,10 @@ export function registerKernelTask(kernel: Win16Module, emu: Emulator, state: Ke
   kernel.register('InitTask', 0, () => {
     const SW_SHOWNORMAL = 1;
     const SUCCESS = 1;
-    const ds = emu.cpu.ds;
+    const ds = emu.cpu.ds, heapSize = emu.cpu.getReg16(1);
+    // A program that has made its data segment larger wants the heap at the end of it
+    const segmentSize = state.globalHandleToSize.get(ds);
+    if (segmentSize && heapSize) emu.localHeaps.init(ds, segmentSize - heapSize);
     emu.cpu.setReg16(1, emu.ne?.stackSize || DEFAULT_STACK_SIZE); // CX = stack size
     emu.cpu.setReg16(7, ds);      // DI = hInstance
     emu.cpu.setReg16(6, 0);       // SI = hPrevInstance

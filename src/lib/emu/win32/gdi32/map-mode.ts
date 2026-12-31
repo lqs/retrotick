@@ -64,7 +64,7 @@ export function deviceToLogical(dc: DCInfo, x: number, y: number): { x: number; 
 /** Size in pixels of the surface a DC draws on */
 export function surfaceSize(emu: Emulator, dc: DCInfo): { cw: number; ch: number } {
   const wnd = dc.hwnd ? emu.handles.get<WindowInfo>(dc.hwnd) : null;
-  if (wnd) return getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, false, wnd.shaped);
+  if (wnd) return getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, wnd.win16, wnd.shaped);
   if (dc.canvas === emu.canvas) return { cw: emu.screenWidth, ch: emu.screenHeight };
   return { cw: dc.canvas.width, ch: dc.canvas.height };
 }

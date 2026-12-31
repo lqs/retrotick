@@ -32,7 +32,7 @@ function offsetInRoot(emu: Emulator, hwnd: number, root: number): { x: number; y
   while (hwnd && hwnd !== root) {
     const w = emu.handles.get<WindowInfo>(hwnd);
     if (!w) break;
-    const inset = emu.isNE ? { x: 0, y: 0 } : clientInset(w);
+    const inset = clientInset(w);
     x += w.x + inset.x; y += w.y + inset.y;
     hwnd = w.parent;
   }
@@ -132,7 +132,7 @@ const FIELD_LEAVES = /^(Escape|F\d+)$/, LINE_LEAVES = /^(Enter|NumpadEnter|Arrow
 export function editLeavingKey(emu: Emulator, target: EventTarget | null, code: string): number {
   const hwnd = target instanceof HTMLElement ? Number(target.dataset.hwnd ?? 0) : 0;
   const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
-  if (!wnd || emu.isNE || emu.dialogState) return 0;
+  if (!wnd || emu.dialogState) return 0;
   if (FIELD_LEAVES.test(code) || (!(wnd.style & ES_MULTILINE) && LINE_LEAVES.test(code))) return hwnd;
   // A subclassed control may treat Tab and Enter in its own way
   return wnd.wndProc && /^(Tab|Enter|NumpadEnter)$/.test(code) ? hwnd : 0;

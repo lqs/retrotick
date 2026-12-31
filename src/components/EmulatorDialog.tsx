@@ -32,6 +32,7 @@ export function EmulatorDialog({ info, emuRef, onDismiss, focused = true, flashT
       get(target, prop) {
         if (prop === 'mainWindow') return info.hwnd;
         if (prop === 'onControlsChanged') return (controls: ControlOverlay[]) => setOverlays(controls);
+        if (prop === 'onPopupsChanged') return undefined; // the main window would count as one
         return target[prop as keyof Emulator];
       },
     });

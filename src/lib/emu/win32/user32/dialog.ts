@@ -43,7 +43,7 @@ export function registerDialog(emu: Emulator): void {
   }
 
   // Pre-extract all dialog templates for use by CreateDialogParamW and DialogBoxParamW
-  const allDialogs = extractDialogs(emu.peInfo, emu.arrayBuffer);
+  const allDialogs = emu.isNE ? [] : extractDialogs(emu.peInfo, emu.arrayBuffer);
 
   /**
    * Read a dialog template from emulator memory at the given address.

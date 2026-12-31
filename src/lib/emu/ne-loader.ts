@@ -44,6 +44,7 @@ export interface LoadedNE {
   nameToOrdinal: Map<string, number>; // export name (uppercase) → ordinal
   nextSelector: number;        // next available selector after this module
   flags: number;               // NE header flags
+  libraries: Map<string, LoadedNE>; // loaded for this module, by the name others import them with
 }
 
 /** Segment table flag: the segment holds data */
@@ -534,6 +535,7 @@ export function loadNE(arrayBuffer: ArrayBuffer, memory: Memory, opts?: LoadNEOp
     nameToOrdinal,
     nextSelector: nextSel,
     flags,
+    libraries: new Map(),
   };
 }
 

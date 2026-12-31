@@ -2,6 +2,7 @@ import type { Emulator } from '../../emulator';
 import type { BitmapInfo } from '../gdi32/types';
 import { combineMask, decodeIcon, type IconImage } from '../../../pe/decode-icon';
 import { dibSectionPixels, syncCanvasToDib, syncDibToCanvas } from '../../emu-window';
+import { findNEResource } from '../../ne-resources';
 import { findResourceForModule } from '../kernel32/resource';
 
 const RT_CURSOR = 1, RT_ICON = 3, RT_GROUP_CURSOR = 12, RT_GROUP_ICON = 14;
@@ -17,10 +18,8 @@ export interface IconInfo { css?: string; image?: IconImage; resourceId?: number
 function readResource(emu: Emulator, instance: number, type: number, name: number | string): Uint8Array | null {
   if (emu.isNE) {
     const wanted = typeof name === 'string' ? name.toUpperCase() : name;
-    const entry = emu.peInfo?.resources?.find(r => r.typeId === type)?.entries
-      .find(e => (typeof wanted === 'string' ? e.name?.toUpperCase() : e.id) === wanted);
-    const file = emu.arrayBuffer ?? emu._arrayBuffer, place = entry?.languages[0];
-    return place && file ? new Uint8Array(file, place.dataRva, place.dataSize) : null;
+    const found = findNEResource(emu, instance, entry => entry.typeID === type && (typeof wanted === 'string' ? entry.name?.toUpperCase() : entry.name ? 0 : entry.id) === wanted);
+    return found && new Uint8Array(found.file, found.entry.fileOffset, found.entry.length);
   }
   const found = findResourceForModule(emu, instance, type, name);
   return found ? emu.memory.slice(found.imageBase + found.dataRva, found.dataSize).slice() : null;

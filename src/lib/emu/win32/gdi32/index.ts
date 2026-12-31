@@ -3,6 +3,7 @@ import { registerDC } from './dc';
 import { registerDCState } from './dc-state';
 import { registerMapMode } from './map-mode';
 import { registerGetDIBits } from './get-dibits';
+import { registerSetDIBits } from './set-dibits';
 import { registerSelect } from './select';
 import { registerGetObject } from './get-object';
 import { registerTextMetrics } from './text-metrics';
@@ -28,6 +29,7 @@ export function registerGdi32(emu: Emulator): void {
   registerDCState(emu);
   registerMapMode(emu);
   registerGetDIBits(emu);
+  registerSetDIBits(emu);
   registerSelect(emu);
   registerBitmap(emu);
   registerBitmapBits(emu);

@@ -12,6 +12,9 @@ const DOS_GET_VECTOR = 0x35;
 const BIOS_ROM_WINDOW = 0x1F;
 
 /** DOS and BIOS services for a protected-mode program */
+/** Length of an INT instruction */
+const SIZEOF_INT = 2;
+
 export function handleNeInterrupt(emu: Emulator, vector: number): boolean {
   const { cpu } = emu;
   const service = cpu.getReg8(4);
@@ -48,6 +51,11 @@ export function registerKernelDos(kernel: Win16Module, emu: Emulator, state: Ker
   // Must return current DX:AX so emuCompleteThunk16 preserves the INT 21h results
   kernel.register('DOS3Call', 0, () => {
     handleNeInterrupt(emu, DOS_INT);
+    if (emu._dosFileOpenPending) {
+      // The file is being fetched. INT 21h went back by its two bytes, to be run again; here it is the call.
+      emu.cpu.eip += SIZEOF_INT;
+      return undefined;
+    }
     const retAx = emu.cpu.reg[0] & 0xFFFF;
     const retDx = emu.cpu.reg[2] & 0xFFFF;
     return (retDx << 16) | retAx;

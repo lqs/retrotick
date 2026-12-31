@@ -1,3 +1,4 @@
+import { acceleratorCommand } from './accelerators';
 import type { Emulator } from '../../emulator';
 import { encodeMBCS } from '../../memory';
 import { findResourceForModule } from '../kernel32/resource';
@@ -97,12 +98,6 @@ export function registerResource(emu: Emulator): void {
   });
 
   const RT_ACCELERATOR = 9;
-  const FVIRTKEY = 0x01;
-  const FSHIFT = 0x04;
-  const FCONTROL = 0x08;
-  const FALT = 0x10;
-/** Lowest identifier of the window menu commands (SC_SIZE) */
-const SC_FIRST = 0xF000;
 
   function loadAccelTable(hInstance: number, resourceId: number | string): number {
     // Find the accelerator resource
@@ -150,45 +145,10 @@ const SC_FIRST = 0xF000;
     const hAccTable = emu.readArg(1);
     const pMsg = emu.readArg(2);
 
-    const accelData = emu.handles.get<{ entries: AccelEntry[] }>(hAccTable);
-    if (!accelData || !accelData.entries.length) return 0;
-
-    // Read MSG struct: hwnd(+0), message(+4), wParam(+8), lParam(+12)
-    const msgType = emu.memory.readU32(pMsg + 4);
-    const vKey = emu.memory.readU32(pMsg + 8);
-
-    const isKey = msgType === WM_KEYDOWN || msgType === WM_SYSKEYDOWN;
-    const isChar = msgType === WM_CHAR || msgType === WM_SYSCHAR;
-    if (!isKey && !isChar) return 0;
-
-    for (const accel of accelData.entries) {
-      if (accel.fVirt & FVIRTKEY) {
-        // Virtual key match
-        if (!isKey || vKey !== accel.key) continue;
-
-        // Check modifier state
-        const shiftDown = emu.isKeyDown(0x10);
-        const ctrlDown = emu.isKeyDown(0x11);
-        const altDown = emu.isKeyDown(0x12);
-
-        if (!!(accel.fVirt & FSHIFT) !== shiftDown) continue;
-        if (!!(accel.fVirt & FCONTROL) !== ctrlDown) continue;
-        if (!!(accel.fVirt & FALT) !== altDown) continue;
-      } else {
-        // Character match; only the Alt state counts, the others are part of the character
-        if (!isChar || vKey !== accel.key) continue;
-        if (!!(accel.fVirt & FALT) !== (msgType === WM_SYSCHAR)) continue;
-      }
-
-      // Commands of the window menu go out as WM_SYSCOMMAND
-      const msg = accel.cmd >= SC_FIRST ? WM_SYSCOMMAND : WM_COMMAND;
-      // wParam: HIWORD=1 (accelerator), LOWORD=cmd
-      const wParam = (1 << 16) | accel.cmd;
-      emu.postMessage(hWnd, msg, wParam, 0);
-      return 1;
-    }
-
-    return 0;
+    // MSG: window, message (+4), key (+8)
+    const found = acceleratorCommand(emu, hAccTable, emu.memory.readU32(pMsg + 4), emu.memory.readU32(pMsg + 8));
+    if (found) emu.postMessage(hWnd, found.message, (1 << 16) | found.command, 0); // 1: from an accelerator
+    return found ? 1 : 0;
   }
 
   user32.register('TranslateAccelerator', 3, translateAccelImpl);

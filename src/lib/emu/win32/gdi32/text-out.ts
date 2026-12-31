@@ -4,7 +4,8 @@ import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
 import { applyFont, fontPixelSize, knownCell, lineAscent } from '../../../gdi';
 import { OPAQUE } from '../types';
-import { colorToCSS, getDCFont, readTextA } from './_helpers';
+import { getDCFont, readTextA } from './_helpers';
+import { drawingColor } from './monochrome';
 
 const TA_UPDATECP = 1, TA_RIGHT = 2, TA_CENTER = 6, TA_BOTTOM = 8, TA_BASELINE = 24;
 const HORIZONTAL = TA_CENTER, VERTICAL = TA_BASELINE;
@@ -30,7 +31,7 @@ export function registerTextOut(emu: Emulator): void {
     const { ctx } = dc, font = getDCFont(emu, hdc), align = dc.textAlign ?? 0;
     const [left, top, right, bottom] = rect ? [0, 4, 8, 12].map(offset => memory.readI32(rect + offset)) : [0, 0, 0, 0];
     if (rect && options & ETO_OPAQUE) {
-      ctx.fillStyle = colorToCSS(dc.bkColor);
+      ctx.fillStyle = drawingColor(dc, dc.bkColor);
       ctx.fillRect(left, top, right - left, bottom - top);
     }
     // A program that subclasses a combo box may write the text of it by itself
@@ -56,10 +57,10 @@ export function registerTextOut(emu: Emulator): void {
         ctx.clip();
       }
       if (dc.bkMode === OPAQUE) {
-        ctx.fillStyle = colorToCSS(dc.bkColor);
+        ctx.fillStyle = drawingColor(dc, dc.bkColor);
         ctx.fillRect(startX, startY, width, height);
       }
-      ctx.fillStyle = colorToCSS(dc.textColor);
+      ctx.fillStyle = drawingColor(dc, dc.textColor);
       ctx.textBaseline = 'top';
       fillTextBitmap(ctx, text, startX, startY, !dc.sharpText);
       if (clipped) ctx.restore();

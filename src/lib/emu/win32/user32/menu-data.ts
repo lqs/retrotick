@@ -46,9 +46,9 @@ export function findItem(emu: Emulator, handle: number, which: number, flags: nu
   return null;
 }
 
-function fromTemplate(emu: Emulator, items: MenuItem[]): number {
+export function menuFromTemplate(emu: Emulator, items: MenuItem[]): number {
   return newMenu(emu, items.map(item => {
-    const hSubMenu = item.children ? fromTemplate(emu, item.children) : 0;
+    const hSubMenu = item.children ? menuFromTemplate(emu, item.children) : 0;
     const flags = (item.isSeparator ? MF_SEPARATOR : 0) | (item.isGrayed ? MF_GRAYED : 0) | (item.isChecked ? MF_CHECKED : 0)
       | (item.isDefault ? MF_DEFAULT : 0) | (hSubMenu ? MF_POPUP : 0);
     return { id: hSubMenu || item.id, text: item.text, flags, hSubMenu, itemData: 0, hBmpItem: 0 };
@@ -60,7 +60,7 @@ const MAX_TEMPLATE = 0x10000;
 
 export function menuFromMemory(emu: Emulator, address: number, size = MAX_TEMPLATE): number {
   const bytes = emu.memory.slice(address, size).slice();
-  return fromTemplate(emu, parseMenuTemplate(bytes.buffer, 0, bytes.length).items);
+  return menuFromTemplate(emu, parseMenuTemplate(bytes.buffer, 0, bytes.length).items);
 }
 
 /** Load a menu from the resources of a module; 0 when there is none with that name */

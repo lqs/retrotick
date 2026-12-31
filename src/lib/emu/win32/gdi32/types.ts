@@ -4,10 +4,14 @@ export interface DCInfo {
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
   hwnd: number;
   selectedBitmap: number;
+  /** The selected bitmap has one bit per pixel */
+  monochrome?: boolean;
   selectedPen: number;
   selectedBrush: number;
   selectedFont: number;
   selectedPalette: number;
+  /** What selectedPalette stands for; none: the default palette */
+  palette?: PaletteInfo | null;
   textColor: number;
   bkColor: number;
   bkMode: number;
@@ -48,7 +52,7 @@ export interface DCInfo {
 
 /** The attributes SaveDC keeps and RestoreDC brings back */
 export type SavedDC = Pick<DCInfo,
-  'selectedPen' | 'selectedBrush' | 'selectedFont' | 'textColor' | 'bkColor' | 'bkMode'
+  'brushOrgX' | 'brushOrgY' | 'textCharExtra' | 'selectedPen' | 'selectedBrush' | 'selectedFont' | 'textColor' | 'bkColor' | 'bkMode'
   | 'penPosX' | 'penPosY' | 'rop2' | 'textAlign' | 'mapMode' | 'windowOrgX' | 'windowOrgY'
   | 'viewportOrgX' | 'viewportOrgY' | 'stretchBltMode' | 'polyFillMode'
   | 'windowExtX' | 'windowExtY' | 'viewportExtX' | 'viewportExtY' | 'clipSavedAt' | 'clip'>;
@@ -80,8 +84,12 @@ export interface PenInfo {
 export interface BrushInfo {
   color: number;
   style?: number;
+  /** Kind of the lines of a hatched brush */
+  hatch?: number;
   isNull: boolean;
   patternBitmap?: OffscreenCanvas | HTMLCanvasElement;
+  /** The pattern has one bit per pixel, drawn in the colors of the DC */
+  monochrome?: boolean;
 }
 
 export interface PaletteInfo {

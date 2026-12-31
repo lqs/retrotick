@@ -1,3 +1,4 @@
+import { closeDosFile, openDosFile } from '../dos/file';
 import type { Emulator } from '../emulator';
 import type { OpenFile } from '../file-manager';
 import { expandLz, expandedName } from '../win32/lz32';
@@ -78,14 +79,12 @@ export function registerWin16Lzexpand(emu: Emulator): void {
     if (!file?.data) return LZERROR_BADINHANDLE;
     const data = expandLz(file.data.subarray(0, file.size));
     if (data.length === file.size) return handle;
-    return emu.handles.alloc('file', { ...file, data, size: data.length, pos: 0, modified: false } satisfies OpenFile);
+    return openDosFile(emu, { ...file, data, size: data.length, pos: 0, modified: false });
   }, 3);
 
   // Ordinal 6: LZClose(hFile) — 2 bytes
   lz.register('LZClose', 2, () => {
-    const handle = emu.readArg16(0), file = emu.handles.get<OpenFile>(handle);
-    if (file) emu.fs.persistOnClose(file);
-    emu.handles.free(handle);
+    closeDosFile(emu, emu.readArg16(0));
     return 0;
   }, 6);
 

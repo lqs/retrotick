@@ -44,9 +44,10 @@ const IMAGE_REL_BASED_HIGHLOW = 3;
  *  that need pre-loading before walkImports patches the IAT. */
 export function scanImportDLLs(arrayBuffer: ArrayBuffer): string[] {
     const dv = new DataView(arrayBuffer);
-    if (dv.getUint16(0, true) !== 0x5A4D) return [];
+    if (dv.byteLength < 0x40 || dv.getUint16(0, true) !== 0x5A4D) return [];
     const e_lfanew = dv.getUint32(0x3C, true);
-    if (dv.getUint32(e_lfanew, true) !== 0x00004550) return [];
+    // DOS programs may have anything there
+    if (e_lfanew + 4 > dv.byteLength || dv.getUint32(e_lfanew, true) !== 0x00004550) return [];
     const coffOff = e_lfanew + 4;
     const sizeOfOptionalHeader = dv.getUint16(coffOff + 16, true);
     const numberOfSections = dv.getUint16(coffOff + 2, true);

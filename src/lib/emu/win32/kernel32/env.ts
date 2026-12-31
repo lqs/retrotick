@@ -23,11 +23,6 @@ export function registerEnv(emu: Emulator): void {
   // its own AS active and emu.exeName/commandLine are set.
   // Windows GetCommandLine returns the full command line including the program name.
   let cmdLineAddrA = 0, cmdLineAddrW = 0;
-  const cmdLineStr = (): string => {
-    const cmdArgs = emu.commandLine || '';
-    const exeName = emu.exeName || '';
-    return cmdArgs ? `${exeName} ${cmdArgs}` : exeName;
-  };
 
   // Build an ANSI environment block from emu.envVars: KEY=VALUE\0...\0\0
   const buildEnvBlockA = (): number => {
@@ -64,11 +59,11 @@ export function registerEnv(emu: Emulator): void {
   kernel32.register('GetEnvironmentStrings', 0, () => buildEnvBlockA());
 
   kernel32.register('GetCommandLineA', 0, () => {
-    if (!cmdLineAddrA) { const s = cmdLineStr(); cmdLineAddrA = allocStaticData(s.length + 1); emu.memory.writeCString(cmdLineAddrA, s); }
+    if (!cmdLineAddrA) { const s = emu.fullCommandLine; cmdLineAddrA = allocStaticData(encodeMBCS(s).length + 1); emu.memory.writeCString(cmdLineAddrA, s); }
     return cmdLineAddrA;
   });
   kernel32.register('GetCommandLineW', 0, () => {
-    if (!cmdLineAddrW) { const s = cmdLineStr(); cmdLineAddrW = allocStaticData((s.length + 1) * 2); emu.memory.writeUTF16String(cmdLineAddrW, s); }
+    if (!cmdLineAddrW) { const s = emu.fullCommandLine; cmdLineAddrW = allocStaticData((s.length + 1) * 2); emu.memory.writeUTF16String(cmdLineAddrW, s); }
     return cmdLineAddrW;
   });
 

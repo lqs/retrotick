@@ -34,8 +34,8 @@ import { downloadSingleFile, downloadItemsAsZip, shouldDownloadAsZip, type Downl
 import { ProgressDialog } from './win2k/ProgressDialog';
 import { ProcessRegistry } from '../lib/emu/emulator';
 import type { Emulator } from '../lib/emu/emulator';
-import { displayName, listFileMetadata, getFile } from '../lib/file-store';
-import { isExeFile } from '../lib/file-utils';
+import { displayName, listFileMetadata } from '../lib/file-store';
+import { openStoredFile } from '../lib/open-program';
 import { useClipboard } from '../hooks/useClipboard';
 import { detectPELanguageId, langToHtmlLang } from '../lib/lang';
 import { t } from '../lib/regional-settings';
@@ -417,21 +417,7 @@ export function App() {
 
   const handleLaunchTaskmgr = useCallback(async () => {
     if (!taskmgrPath) return;
-    const data = await getFile(taskmgrPath);
-    if (!data) return;
-    const result = isExeFile(data, taskmgrPath);
-    if (!result.ok || !result.peInfo) return;
-    const metas = await listFileMetadata();
-    const dllExts = new Set(['dll', 'ocx', 'drv', 'vxd', 'cpl']);
-    const siblingDlls = metas.filter(m =>
-      m.name !== taskmgrPath && !m.name.includes('/') &&
-      dllExts.has((m.name.split('.').pop() ?? '').toLowerCase()));
-    const additional = new Map<string, ArrayBuffer>();
-    await Promise.all(siblingDlls.map(async m => {
-      const buf = await getFile(m.name);
-      if (buf) additional.set(m.name, buf);
-    }));
-    handleRunExe(data, result.peInfo, additional.size > 0 ? additional : undefined, taskmgrPath);
+    await openStoredFile(taskmgrPath, handleRunExe);
   }, [taskmgrPath, handleRunExe]);
 
   const handleBgApply = useCallback((settings: BackgroundSettings) => {
@@ -603,6 +589,8 @@ export function App() {
         ))}
         {showWelcome && (
           <WelcomeWindow
+            onRunExe={handleRunExe}
+            onOpenFolder={handleOpenFolder}
             onClose={() => { setShowWelcome(false); localStorage.setItem('welcome-dismissed', '1'); setMinimizedApps(prev => { const s = new Set(prev); s.delete(welcomeId.current); return s; }); setFocusedAppId(prev => prev === welcomeId.current ? null : prev); }}
             onFocus={() => focusApp(welcomeId.current)}
             onMinimize={() => handleTaskbarMinimize(welcomeId.current)}

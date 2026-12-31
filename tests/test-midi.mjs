@@ -7,8 +7,11 @@ import { installSoftCanvas } from './soft-canvas.mjs';
 import { parseMidiFile } from '../src/lib/midi/smf.ts';
 import { MidiPlayer } from '../src/lib/midi/player.ts';
 import { Sequencer } from '../src/lib/emu/win32/mci/sequencer.ts';
+import { readPublicFile } from '../src/lib/emu/public-files.ts';
+import { Measurements } from '../src/lib/midi/measured.ts';
+import { computeSound, soundOfDrum, soundOfTone } from '../src/lib/midi/sounds.ts';
 import { TONES } from '../src/lib/midi/tones.ts';
-import { findDrum } from '../src/lib/midi/drums.ts';
+import { RATE } from '../src/lib/midi/waves.ts';
 import { stretchBlt } from '../src/lib/emu/stretch.ts';
 
 let passed = 0, failed = 0;
@@ -45,14 +48,49 @@ await new Promise(done => player.play(Infinity, done));
 eq(sent.slice(1), [[0xC0, 5], [0x90, 64, 100], [0xF0, 0x7E, 0x09, 0xF7], [0x80, 64, 0], 'silence'], 'playing from the middle restores the instrument');
 eq([player.playing, player.positionMs], [false, 750], 'stops at the end');
 
-const isSound = ({ data }) => data.every(Number.isFinite) && data.some(v => Math.abs(v) > 0.05) && data.every(v => Math.abs(v) < 2);
+// An output that has to get its sounds ready first
+let ready;
+const slow = new MidiPlayer(song, { ...output, prepare: events => { sent.length = 0; sent.push(events.length); return new Promise(done => { ready = done; }); } }, () => true);
+slow.seek(500);
+slow.play(Infinity, () => {});
+await new Promise(done => setTimeout(done, 60));
+eq([slow.playing, slow.positionMs, sent.slice(0, 1)], [true, 500, [4]], 'the clock waits for the sounds');
+ready();
+await new Promise(done => setTimeout(done, 60));
+eq([slow.playing, slow.positionMs > 500], [true, true], 'the song starts when they are ready');
+slow.stop();
+slow.play(Infinity, () => {});
+slow.stop();
+ready();
+await new Promise(done => setTimeout(done, 10));
+eq([slow.playing, sent.at(-1)], [false, 'silence'], 'stopped before it started');
+
+const measurements = new Measurements(JSON.parse(new TextDecoder().decode(await readPublicFile('midi/instruments.json'))));
+const isSound = wave => !!wave && [wave.data, ...(wave.right ? [wave.right] : [])].every(data =>
+  data.every(Number.isFinite) && data.some(v => Math.abs(v) > 0.05) && data.every(v => Math.abs(v) < 4));
+const tones = TONES.map((tone, program) => tone.map((_, layer) => computeSound(soundOfTone(program, layer, 60, 100), measurements)));
 eq(TONES.length, 128, 'all General MIDI instruments');
-eq(TONES.flatMap((tone, i) => (tone.every(layer => isSound(layer.wave(261.63))) ? [] : [i])), [], 'every instrument sounds');
-eq(Array.from({ length: 47 }, (_, i) => i + 35).filter(key => !isSound(findDrum(0, key).wave())), [], 'every drum sounds');
-/** Strength of a frequency in a sound */
-const strength = ({ data }, hz) => { let re = 0, im = 0; data.forEach((v, i) => { re += v * Math.cos(i * hz * Math.PI / 16000); im += v * Math.sin(i * hz * Math.PI / 16000); }); return Math.hypot(re, im); };
-const string = TONES[24][0].wave(220);
-eq([strength(string, 220) > 20 * strength(string, 207), string.hz], [true, 220], 'a plucked string is in tune');
+eq(tones.flatMap((waves, i) => (waves.every(isSound) ? [] : [i])), [], 'every instrument sounds');
+eq(Array.from({ length: 47 }, (_, i) => i + 35).filter(key => !isSound(computeSound(soundOfDrum(0, key, 100), measurements))), [], 'every drum sounds');
+/** Strength of a frequency in the first second of a sound */
+const strength = ({ data }, hz) => {
+  let re = 0, im = 0;
+  data.subarray(0, RATE).forEach((v, i) => { re += v * Math.cos((i * hz * 2 * Math.PI) / RATE); im += v * Math.sin((i * hz * 2 * Math.PI) / RATE); });
+  return Math.hypot(re, im);
+};
+const [string] = tones[24];
+eq([strength(string, 261.63) > 20 * strength(string, 247), Math.round(string.hz)], [true, 262], 'a plucked string is in tune');
+/** Step between the end of the loop and its start, against the largest step inside it */
+const seam = ({ data, loopStart }) => {
+  const start = Math.round(loopStart * RATE);
+  let largest = 0;
+  for (let i = start + 1; i < data.length; i++) largest = Math.max(largest, Math.abs(data[i] - data[i - 1]));
+  return Math.abs(data[start] - data[data.length - 1]) / largest;
+};
+eq(tones.flat().filter(wave => wave.loopStart && seam(wave) > 1.05).length, 0, 'loops have no seam');
+const [soft, loud] = [30, 120].map(velocity => computeSound(soundOfTone(56, 0, 60, velocity), measurements));
+const brightness = wave => strength(wave, wave.hz * 8) / strength(wave, wave.hz);
+eq(brightness(loud) > 2 * brightness(soft), true, 'a trumpet is brighter when it is played louder');
 
 const LENGTH = 1, POSITION = 2, MODE = 4, STOP = 525, PLAY = 526, PAUSE = 529, SONGPTR = 0x4001, TO = 8;
 const sequencer = Sequencer.open({ halted: false }, file.buffer);

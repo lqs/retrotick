@@ -29,6 +29,18 @@ export function registerSelect(emu: Emulator): void {
     [NULL_PEN]: { style: PS_NULL, width: 0, color: 0 },
   };
 
+  /** Pens, brushes and fonts that were deleted while selected: they go when nothing draws with them any more */
+  const deleted = new Set<number>();
+  const isSelected = (handle: number) => emu.handles.findByType<DCInfo>('dc')
+    .some(([, dc]) => dc.selectedPen === handle || dc.selectedBrush === handle || dc.selectedFont === handle);
+  const finishDeletion = (handle: number): number => {
+    if (deleted.has(handle) && !isSelected(handle)) {
+      deleted.delete(handle);
+      emu.handles.free(handle);
+    }
+    return handle;
+  };
+
   gdi32.register('SelectObject', 2, () => {
     const hdc = emu.readArg(0);
     const hObj = emu.readArg(1);
@@ -56,6 +68,7 @@ export function registerSelect(emu: Emulator): void {
           }
         }
         dc.selectedBitmap = hObj;
+        dc.monochrome = bmp.monochrome;
         dc.canvas.width = bmp.width;
         dc.canvas.height = bmp.height;
         // Draw the bitmap content onto the DC
@@ -71,20 +84,22 @@ export function registerSelect(emu: Emulator): void {
     if (objType === 'pen' || (stockIdx >= 0 && stockPens[stockIdx])) {
       const old = dc.selectedPen;
       dc.selectedPen = hObj;
-      return old;
+      return finishDeletion(old);
     }
 
     if (objType === 'brush' || (stockIdx >= 0 && stockBrushes[stockIdx])) {
       const old = dc.selectedBrush;
       dc.selectedBrush = hObj;
-      return old;
+      return finishDeletion(old);
     }
 
     if (objType === 'font' || (stockIdx >= 0 && (stockIdx >= OEM_FIXED_FONT && stockIdx <= DEFAULT_GUI_FONT))) {
       const old = dc.selectedFont || STOCK_BASE + SYSTEM_FONT;
       dc.selectedFont = hObj;
-      return old;
+      return finishDeletion(old);
     }
+
+    if (objType === 'region') return emu.callApi('GDI32.DLL:SelectClipRgn', hdc, hObj);
 
     return 0;
   });
@@ -97,7 +112,11 @@ export function registerSelect(emu: Emulator): void {
   gdi32.register('DeleteObject', 1, () => {
     const hObj = emu.readArg(0);
     if (hObj >= STOCK_BASE) return 1; // don't delete stock objects
-    emu.handles.free(hObj);
+    const type = emu.handles.getType(hObj);
+    if (type === 'dc') return emu.callApi('GDI32.DLL:DeleteDC', hObj);
+    if (!type || !(type in objectTypes)) return 0;
+    if (isSelected(hObj)) deleted.add(hObj);
+    else emu.handles.free(hObj);
     return 1;
   });
 

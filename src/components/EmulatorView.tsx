@@ -1,16 +1,17 @@
+import { invalidate } from '../lib/emu/update-area';
 import { MdiWindow } from './MdiWindow';
 import { MdiButtons } from './MdiButtons';
 import { moveMdiChild } from '../lib/emu/win32/user32/mdi-client';
 import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'preact/hooks';
 import type { PEInfo, MenuResult } from '../lib/pe/types';
-import { parsePE, parseCOM, extractMenus, extractIcons } from '../lib/pe';
+import { parsePE, parseCOM, extractIcons } from '../lib/pe';
 import { Emulator } from '../lib/emu/emulator';
 import type { DialogInfo, ControlOverlay, PopupWindow, ProcessRegistry, CommonDialogRequest } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
-import { MB_ICONWARNING, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_INITMENU, WM_INITMENUPOPUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
+import { MB_ICONWARNING, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
 import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
-import { noteTextSelections, useProgramMenus } from './program-menus';
+import { useProgramMenus } from './program-menus';
 import { MenuLayer } from './MenuLayer';
 import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth } from './win2k/Window';
 import { getClientSize, getNonClientMetrics, takesScreen } from '../lib/emu/win32/user32/_helpers';
@@ -23,6 +24,7 @@ import { PopupFrame } from './PopupFrame';
 import { editLeavingKey, holdPointerAtEdge, keyboardTarget, postPointerMessage, postWheelMessage } from './surface-input';
 import { EXE_ICON_16 } from './DesktopIcon';
 import { useFullScreen } from './full-screen';
+import { addFolderFonts } from '../lib/emu/win32/gdi32/folder-fonts';
 import { FindDialog, FindReplaceDialog } from './FindDialog';
 import { FileDialog } from './win2k/FileDialog';
 import { listFileMetadata, getFile, addFile, deleteFile, dispatchDesktopFilesChanged, type DesktopFilesChangedDetail } from '../lib/file-store';
@@ -223,9 +225,9 @@ function renderMdiChildOverlay(
     childWnd._preMinRect = undefined;
     childWnd.minimized = false;
     childWnd.visible = true;
-    childWnd.needsPaint = true;
+    invalidate(childWnd);
     // MDICLIENT background needs repaint after child layout change
-    if (mdiClient) { mdiClient.needsPaint = true; mdiClient.needsErase = true; }
+    if (mdiClient) { invalidate(mdiClient, null, true); }
     const { cw, ch } = getClientSize(childWnd.style, false, childWnd.width, childWnd.height, !!emu.isNE);
     emu.postMessage(ctrl.childHwnd, 0x0005, 0, makeLParam(cw, ch)); // WM_SIZE SIZE_RESTORED
     emu.notifyControlOverlays();
@@ -259,8 +261,7 @@ function renderMdiChildOverlay(
       childWnd._preMaxRect = undefined;
       childWnd.maximized = false;
       // MDICLIENT background was hidden by maximized child — needs repaint
-      mdiClient.needsPaint = true;
-      mdiClient.needsErase = true;
+      invalidate(mdiClient, null, true);
     } else {
       // Save pre-maximize state
       childWnd._preMaxRect = { x: childWnd.x, y: childWnd.y, w: childWnd.width, h: childWnd.height };
@@ -271,7 +272,7 @@ function renderMdiChildOverlay(
       childWnd.height = mdiClient.height || (emu.canvas?.height ?? 480);
       childWnd.maximized = true;
     }
-    childWnd.needsPaint = true;
+    invalidate(childWnd);
     const { cw, ch } = getClientSize(childWnd.style, false, childWnd.width, childWnd.height, !!emu.isNE);
     emu.postMessage(ctrl.childHwnd, 0x0005, childWnd.maximized ? 2 : 0, makeLParam(cw, ch)); // WM_SIZE
     emu.notifyControlOverlays();
@@ -289,8 +290,7 @@ function renderMdiChildOverlay(
       // _preMaxRect already saved, just clear maximized
       childWnd.maximized = false;
       // MDICLIENT background was hidden by maximized child — needs repaint
-      mdiClient.needsPaint = true;
-      mdiClient.needsErase = true;
+      invalidate(mdiClient, null, true);
     }
     // Save pre-minimize rect (use current or _preMaxRect if was maximized)
     if (!childWnd._preMinRect) {
@@ -314,7 +314,7 @@ function renderMdiChildOverlay(
     childWnd.y = mdiH - minH;
     childWnd.width = MINIMIZED_WIDTH;
     childWnd.height = minH;
-    childWnd.needsPaint = true;
+    invalidate(childWnd);
     emu.notifyControlOverlays();
   };
 
@@ -402,14 +402,6 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const exeBaseName = exeName.split(/[/\\]/).pop() || exeName;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const emuRef = useRef<Emulator | null>(null);
-  const [menus, setMenus] = useState<MenuResult[]>([]);
-  // Which menu the main window actually shows in its bar: a resource id, 0 for
-  // "no menu bar" (e.g. fully-skinned apps like Winamp whose only menu resources
-  // are context menus), -1 for "has a menu via hMenu/SetMenu of unknown id", or
-  // -2 = not yet resolved (no main window established) → keep the legacy
-  // show-first-resource behavior so apps that render without a tracked main
-  // window don't lose their menu.
-  const [activeMenuResId, setActiveMenuResId] = useState(-2);
   const programMenus = useProgramMenus(emuRef);
   // True when the main window is skinned/shaped (SetWindowRgn) → render borderless.
   const [shapedWindow, setShapedWindow] = useState(false);
@@ -480,8 +472,6 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     if (!canvasRef.current) return;
 
     // Reset all UI state on restart
-    setMenus([]);
-    setActiveMenuResId(-2);
     setShapedWindow(false);
     setControlOverlays([]);
     setPopups([]);
@@ -584,17 +574,10 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.traceApi = dsPre.traceApi;
 
       await emu.load(arrayBuffer, peInfo, canvas);
-      await loadPixelFonts(getAnsiCodePage());
+      await Promise.all([loadPixelFonts(getAnsiCodePage()), addFolderFonts(emu)]);
     };
 
     try {
-      const extractedMenus = extractMenus(peInfo, arrayBuffer);
-      setMenus(extractedMenus);
-      // Expose menu items to emulator for CheckMenuItem/EnableMenuItem
-      if (extractedMenus.length > 0) {
-        emu.menuItems = extractedMenus[0].menu.items;
-      }
-
       // Extract the first app icon for the title bar
       const icons = extractIcons(peInfo, arrayBuffer);
       if (icons.length > 0) {
@@ -675,15 +658,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         setWindowStyle(whole ? wnd.style | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : wnd.style);
         setMinimized(!!wnd.minimized);
         setMaximized(!!wnd.maximized);
-        // Resolve the main window's menu bar from its actual menu source, not from
-        // the mere presence of PE menu resources (which may be context menus).
         if (emu.mainWindow && wnd.hwnd === emu.mainWindow) {
-          const classMenu = wnd.classInfo?.menuName;
-          let id = 0;
           programMenus.update();
-          if (classMenu && classMenu > 0 && classMenu < 0x10000) id = classMenu; // class MAKEINTRESOURCE menu
-          else if (wnd.hMenu) id = -1;                                 // SetMenu/CreateWindow hMenu, id unknown
-          setActiveMenuResId(id);
           setShapedWindow(!!wnd.shaped);
         }
         // Use emulated window position only for initial mainWindow placement (cascade),
@@ -709,7 +685,6 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.onPopupsChanged = setPopups;
       emu.onMovePointer = fullScreen.movePointer;
       programMenus.attach(emu);
-      if (emu.isNE) emu.onMenuChanged = () => setMenus(prev => [...prev]);
       emu.onShowCommonDialog = (req) => {
         setCommonDialog(req);
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
@@ -1048,8 +1023,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu._pendingResizeLParam = makeLParam(w, h);
     }
     emu.postMessage(emu.mainWindow, WM_SIZE, 0, makeLParam(w, h));
-    wnd.needsPaint = true;
-    wnd.needsErase = true;
+    invalidate(wnd, null, true);
     emu.notifyControlOverlays();
   }, []);
 
@@ -1068,12 +1042,11 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
             childWnd.y = y;
             // Trigger main window repaint so canvas content follows the MDI child
             const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-            if (mainWnd) mainWnd.needsPaint = true;
+            if (mainWnd) invalidate(mainWnd);
             // Repaint MDICLIENT background where child was
             const mdiClient = emu.handles.get<WindowInfo>(childWnd.parent);
             if (mdiClient && mdiClient.classInfo?.hbrBackground) {
-              mdiClient.needsPaint = true;
-              mdiClient.needsErase = true;
+              invalidate(mdiClient, null, true);
             }
             emu.notifyControlOverlays();
           }
@@ -1102,14 +1075,13 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
             childWnd.y = wy;
             childWnd.width = w;
             childWnd.height = h;
-            childWnd.needsPaint = true;
+            invalidate(childWnd);
             const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-            if (mainWnd) mainWnd.needsPaint = true;
+            if (mainWnd) invalidate(mainWnd);
             // Repaint MDICLIENT background where child was
             const mdiClient = emu.handles.get<WindowInfo>(childWnd.parent);
             if (mdiClient && mdiClient.classInfo?.hbrBackground) {
-              mdiClient.needsPaint = true;
-              mdiClient.needsErase = true;
+              invalidate(mdiClient, null, true);
             }
             emu.notifyControlOverlays();
           }
@@ -1268,16 +1240,9 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     };
   }, [focused]);
 
-  // The menu bar shows the window's actual menu (by resource id), or nothing when
-  // the window has no menu — PE menu resources alone don't imply a menu bar.
-  const displayMenus = useMemo<MenuResult[]>(() => {
-    if (programMenus.bar) return programMenus.bar.length ? [{ id: null, name: null, languageId: 0, menu: { isExtended: false, items: programMenus.bar } }] : [];
-    if (menus.length === 0) return [];
-    if (activeMenuResId === 0) return [];                 // main window resolved, no menu
-    if (activeMenuResId === -1 || activeMenuResId === -2) return [menus[0]]; // has-menu / not-yet-resolved → legacy
-    const m = menus.find(x => x.id === activeMenuResId);
-    return m ? [m] : [menus[0]];
-  }, [menus, activeMenuResId, programMenus.bar]);
+  const displayMenus = useMemo<MenuResult[]>(() => (
+    programMenus.bar.length ? [{ id: null, name: null, languageId: 0, menu: { isExtended: false, items: programMenus.bar } }] : []
+  ), [programMenus.bar]);
 
   const handleMenuCommand = useCallback((id: number) => {
     const emu = emuRef.current;
@@ -1286,27 +1251,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   }, []);
 
   const handleMenuOpen = useCallback((index: number) => {
-    const emu = emuRef.current;
-    if (!emu || !emu.mainWindow) return;
-    if (programMenus.bar) { programMenus.openMenu(programMenus.bar[index].handle ?? 0, index); return; }
-    const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-    if (!wnd?.wndProc) return;
-    const hMenu = wnd.hMenu || 0;
-    console.log(`[MENU] handleMenuOpen index=${index} hMenu=0x${hMenu.toString(16)} wndProc=0x${wnd.wndProc.toString(16)}`);
-    noteTextSelections(emu);
-    // Send WM_INITMENU (some apps use this) then WM_INITMENUPOPUP
-    const savedESP = emu.cpu.reg[4];
-    const savedEIP = emu.cpu.eip;
-    const savedWaiting = emu.waitingForMessage;
-    emu.waitingForMessage = false;
-    emu.callWndProc16(wnd.wndProc, emu.mainWindow, WM_INITMENU, hMenu, 0);
-    // Get submenu handle for INITMENUPOPUP
-    const menuData = hMenu ? emu.handles.get<{ items: { hSubMenu: number }[] }>(hMenu) : null;
-    const hSubMenu = menuData?.items?.[index]?.hSubMenu || 0;
-    emu.callWndProc16(wnd.wndProc, emu.mainWindow, WM_INITMENUPOPUP, hSubMenu, index);
-    emu.cpu.reg[4] = savedESP;
-    emu.cpu.eip = savedEIP;
-    emu.waitingForMessage = savedWaiting;
+    programMenus.openMenu(programMenus.bar[index]?.handle ?? 0, index);
   }, [programMenus]);
 
   const onTitleBarMouseDown = useCallback((e: PointerEvent) => {
@@ -1375,7 +1320,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       if (wnd) {
         wnd.minimized = false; wnd.maximized = false;
-        wnd.needsPaint = true; wnd.needsErase = true;
+        invalidate(wnd, null, true);
         emu.onWindowChange?.(wnd);
       }
     } else if (windowStyle & WS_MAXIMIZEBOX) {
@@ -1494,7 +1439,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         borderless={shapedWindow}
         menus={fullScreen.active ? null :
           <MenuLayer emu={emuRef.current} width={canvasSize.w}>
-            <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} onOpenSubmenu={programMenus.bar ? programMenus.openSubmenu : undefined}
+            <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} onOpenSubmenu={programMenus.openSubmenu}
               buttons={programMenus.maximizedChild ? <MdiButtons onCommand={command => emuRef.current?.postMessage(programMenus.maximizedChild, WM_SYSCOMMAND, command, 0)} /> : undefined} />
           </MenuLayer>
         }
@@ -1515,7 +1460,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         zoomActive={consoleZoom > 1}
         onSmoothToggle={isConsole ? () => setConsoleSmooth(s => !s) : undefined}
         smoothActive={consoleSmooth}
-        onFullscreenToggle={isConsole || ownsScreen ? fullScreen.toggle : undefined}
+        onFullscreenToggle={isConsole || ownsScreen ? () => { onFocus?.(); fullScreen.toggle(); } : undefined}
         fullscreenActive={fullScreen.active}
         onSystemMove={handleSystemMove}
         onSystemSize={handleSystemSize}

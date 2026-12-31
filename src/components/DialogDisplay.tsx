@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import type { DialogResult, DialogTemplate, DialogItem } from '../lib/pe';
 import { langName, langToHtmlLang } from '../lib/lang';
+import { PBS_SMOOTH } from '../lib/emu/win32/types';
 import { formatMnemonic } from '../lib/format';
 import { Frame } from './win2k/Frame';
 import { Button } from './win2k/Button';
@@ -123,7 +124,7 @@ function DialogItemView({ item, dluX, dluY, fontCSS, resUrls }: {
   } else if (cn === 'ScrollBar') {
     content = <ScrollBar isVert={!!(s & 0x01)} />;
   } else if (cn.toLowerCase() === 'msctls_progress32') {
-    content = <Progress percent={40} />;
+    content = <Progress percent={40} smooth={!!(s & PBS_SMOOTH)} />;
   } else if (cn.toLowerCase() === 'msctls_updown32') {
     content = <UpDown isHorz={!!(s & 0x0040)} />;
   } else if (cn.toLowerCase() === 'msctls_trackbar32') {

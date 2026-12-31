@@ -1,15 +1,19 @@
 // Sounds computed from formulas: the "wave memory" of the synthesizer.
 
 /** Sample rate of the computed sounds */
-export const RATE = 32000;
-const TOP_HZ = 14500;
+export const RATE = 44100;
+const TOP_HZ = 17000;
 const TAU = 2 * Math.PI;
 
 export interface Wave {
   data: Float32Array;
+  /** The right side of a sound that is stereo; `data` is then the left one */
+  right?: Float32Array;
   /** Pitch of the sound; 0 when it has none */
   hz: number;
   loop: boolean;
+  /** Seconds at which the loop starts, which goes on to the end */
+  loopStart?: number;
 }
 
 /** Random numbers from 0 to 1, always the same ones */
@@ -24,17 +28,17 @@ export function createRandom(seed: number): () => number {
 }
 
 /** Bring a sound to an RMS of 0.1 over its loudest part */
-export function normalize(data: Float32Array): Float32Array {
-  const part = 3200;
+export function normalize(data: Float32Array, right: Float32Array | null = null): Float32Array {
+  const part = Math.round(RATE / 10);
   let loudest = 0;
   for (let start = 0; start < data.length; start += part) {
     const end = Math.min(data.length, start + part);
     let sum = 0;
-    for (let i = start; i < end; i++) sum += data[i] * data[i];
+    for (let i = start; i < end; i++) sum += right ? (data[i] * data[i] + right[i] * right[i]) / 2 : data[i] * data[i];
     loudest = Math.max(loudest, sum / part);
   }
   const scale = loudest ? 0.1 / Math.sqrt(loudest) : 0;
-  for (let i = 0; i < data.length; i++) data[i] *= scale;
+  for (const side of right ? [data, right] : [data]) for (let i = 0; i < side.length; i++) side[i] *= scale;
   return data;
 }
 
@@ -83,17 +87,20 @@ export interface Spectrum {
 
 const LOOP = 1 << 16;
 
-const formantGain = (formants: Formant[] | undefined, hz: number): number => {
+export const formantGain = (formants: Formant[] | undefined, hz: number): number => {
   let dB = 0;
   for (const [centre, octaves, gain] of formants ?? []) dB += gain * Math.exp(-((Math.log2(hz / centre) / octaves) ** 2));
   return 10 ** (dB / 20);
 };
 
-/** A sustained sound that loops without a seam: every harmonic is a narrow band of random phases */
-export function sustained(spectrum: Spectrum, wanted: number): Wave {
+/** From this width on a sound is that of many, and fills the space between the loudspeakers */
+const WIDE_CENTS = 7;
+
+/** Every harmonic is a narrow band of random phases */
+function band(spectrum: Spectrum, wanted: number, seed: number): Wave {
   const { harmonics, slope = 1, even = 1, top = 8000, formants, cents = 3, breath = 0 } = spectrum;
   const binHz = RATE / LOOP, fundamental = Math.max(1, Math.round(wanted / binHz)), hz = fundamental * binHz;
-  const re = new Float32Array(LOOP), im = new Float32Array(LOOP), random = createRandom(fundamental * 7 + LOOP);
+  const re = new Float32Array(LOOP), im = new Float32Array(LOOP), random = createRandom(fundamental * 7 + LOOP + seed);
   const add = (bin: number, amount: number): void => {
     const phase = random() * TAU;
     re[bin] += amount * Math.cos(phase); im[bin] += amount * Math.sin(phase);
@@ -118,7 +125,14 @@ export function sustained(spectrum: Spectrum, wanted: number): Wave {
     }
   }
   inverseFft(re, im);
-  return { data: normalize(re), hz, loop: true };
+  return { data: re, hz, loop: true };
+}
+
+/** A sustained sound that loops without a seam */
+export function sustained(spectrum: Spectrum, wanted: number): Wave {
+  const wave = band(spectrum, wanted, 0), right = (spectrum.cents ?? 0) >= WIDE_CENTS ? band(spectrum, wanted, 1).data : undefined;
+  normalize(wave.data, right);
+  return { ...wave, right };
 }
 
 /** One way in which a body vibrates: frequency as a multiple of the pitch, strength, seconds until it has died away */

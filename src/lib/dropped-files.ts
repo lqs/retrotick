@@ -4,8 +4,8 @@ import { openDiscImage } from './disc-image';
 const readEntries = (reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> =>
   new Promise((resolve, reject) => reader.readEntries(resolve, reject));
 
-/** Store a file; a CD image becomes a folder with what is on the disc */
-async function storeFile(file: File, prefix: string): Promise<void> {
+/** Store a file on the desktop or in the folder `prefix`; a CD image becomes a folder with what is on the disc */
+export async function storeFile(file: File, prefix = ''): Promise<void> {
   const files = /\.iso$/i.test(file.name) ? await openDiscImage(file) : null;
   if (!files) { await addFile(prefix + file.name, await file.arrayBuffer()); return; }
   const folder = `${prefix}${file.name.replace(/\.iso$/i, '')}/`;

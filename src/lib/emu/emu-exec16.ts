@@ -1,5 +1,6 @@
 import type { Emulator } from './emulator';
 import type { WindowInfo } from './win32/user32/types';
+import type { WndProcFrame } from './thread';
 import { reportStop } from './emu-exec';
 import type { NeCpu } from './machine/ne-machine';
 import { THUNK_LINEAR_BASE, THUNK_SELECTOR, TILE_SIZE, WNDPROC_RETURN_THUNK_16 } from './ne-selectors';
@@ -29,7 +30,35 @@ export function emuCompleteThunk16(emu: Emulator, retVal: number, stackBytes: nu
 }
 
 export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, message: number, wParam: number, lParam: number, last = false): number | undefined {
-  if (!wndProc) return 0;
+  return callProc16(emu, wndProc, [[hwnd, 2], [message, 2], [wParam, 2], [lParam, 4]], hwnd, message, last);
+}
+
+/** Call another function that the program gave us, such as that of EnumFonts */
+export function emuCallProc16(emu: Emulator, proc: number, args: Args16): number {
+  return callProc16(emu, proc, args, 0, 0, false) ?? 0;
+}
+
+/** Values and their sizes in bytes, first to last */
+export type Args16 = [value: number, bytes: 2 | 4][];
+
+/**
+ * Let the program run a window procedure as the next thing it does, as the last step of an API handler.
+ * `after` turns its result into that of the API call, or gives undefined when that goes on.
+ */
+export function continueWith16(emu: Emulator, wndProc: number, [hwnd, message, wParam, lParam]: [number, number, number, number], stackBytes: number, after: (result: number) => number | undefined): undefined {
+  const entered = enterProc16(emu, wndProc, [[hwnd, 2], [message, 2], [wParam, 2], [lParam, 4]], hwnd, message);
+  const goOn = (result: number): void => {
+    const own = after(result);
+    if (own !== undefined) emuCompleteThunk16(emu, own, stackBytes);
+  };
+  if (!entered) { goOn(0); return; }
+  entered.frame.outerCompleter = (_, result) => { entered.leave(); goOn(result); };
+  emu._wndProcFrames.unshift(entered.frame);
+}
+
+/** Set the processor up to run a procedure of the program; null when there is no such code */
+function enterProc16(emu: Emulator, wndProc: number, args: Args16, hwnd: number, message: number): { frame: WndProcFrame; leave: () => void } | null {
+  if (!wndProc) return null;
 
   emu.wndProcDepth++;
 
@@ -37,10 +66,30 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
   const savedDS = emu.cpu.ds;
   const savedCS = emu.cpu.cs;
   const savedEIP = emu.cpu.eip;
-  const savedEBX = emu.cpu.reg[3];
+  const [savedEAX, savedECX, savedEDX, savedEBX] = emu.cpu.reg;
+  const savedES = emu.cpu.es, savedFlags = emu.cpu.getFlags();
   const savedESI = emu.cpu.reg[6];
   const savedEDI = emu.cpu.reg[7];
   const savedEBP = emu.cpu.reg[5];
+
+  // Always restore SP, DS, CS:EIP, and callee-saved registers. SP: even if the procedure cleaned up
+  // its arguments. CS:EIP: the tick loop must not see a stale WNDPROC_RETURN address. The others: the
+  // user interface calls procedures as well, whatever the program is doing, and it goes on as if nothing had been.
+  const leave = (): void => {
+    emu.cpu.reg[4] = (emu.cpu.reg[4] & 0xFFFF0000) | (savedSP & 0xFFFF);
+    emu.cpu.cs = savedCS;
+    emu.cpu.eip = savedEIP;
+    emu.cpu.ds = savedDS;
+    emu.cpu.es = savedES;
+    emu.cpu.setFlags(savedFlags);
+    emu.cpu.reg[0] = savedEAX;
+    emu.cpu.reg[1] = savedECX;
+    emu.cpu.reg[2] = savedEDX;
+    emu.cpu.reg[3] = savedEBX;
+    emu.cpu.reg[5] = savedEBP;
+    emu.cpu.reg[6] = savedESI;
+    emu.cpu.reg[7] = savedEDI;
+  };
 
   // Set DS to the module that owns this wndProc (MakeProcInstance would set this).
   // DLL wndProcs (e.g. COMMCTRL toolbar) need the DLL's DS, not the app's.
@@ -54,11 +103,8 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
     }
   }
 
-  // Push PASCAL args (left to right): hwnd, message, wParam, lParam
-  emu.cpu.push16(hwnd & 0xFFFF);
-  emu.cpu.push16(message & 0xFFFF);
-  emu.cpu.push16(wParam & 0xFFFF);
-  emu.cpu.push32(lParam); // LONG = 4 bytes
+  // PASCAL arguments go from left to right
+  for (const [value, bytes] of args) if (bytes === 4) emu.cpu.push32(value); else emu.cpu.push16(value & 0xFFFF);
 
   // Push FAR return address (WNDPROC_RETURN thunk)
   emu.cpu.push16(THUNK_SELECTOR);
@@ -73,23 +119,27 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
   } else {
     // No segment contains this address — can't execute, bail out
     console.warn(`[MSG16] callWndProc16: no segment for wndProc=0x${wndProc.toString(16)} msg=0x${message.toString(16)} hwnd=0x${hwnd.toString(16)}`);
-    emu.cpu.reg[4] = (emu.cpu.reg[4] & 0xFFFF0000) | (savedSP & 0xFFFF);
-    emu.cpu.cs = savedCS;
-    emu.cpu.eip = savedEIP;
-    emu.cpu.ds = savedDS;
-    emu.cpu.reg[3] = savedEBX;
-    emu.cpu.reg[5] = savedEBP;
-    emu.cpu.reg[6] = savedESI;
-    emu.cpu.reg[7] = savedEDI;
+    leave();
     emu.wndProcDepth--;
-    return 0;
+    return null;
   }
 
-  const frame = {
-    savedEBX, savedEBP, savedESI, savedEDI,
-    savedDS, savedSP,
-    outerStackBytes: 0,
-    outerCompleter: emuCompleteThunk16,
+  return {
+    frame: { savedEBX, savedEBP, savedESI, savedEDI, savedDS, savedSP, outerStackBytes: 0, outerCompleter: emuCompleteThunk16 },
+    leave,
+  };
+}
+
+function callProc16(emu: Emulator, wndProc: number, args: Args16, hwnd: number, message: number, last: boolean): number | undefined {
+  const entered = enterProc16(emu, wndProc, args, hwnd, message);
+  if (!entered) return 0;
+  const { frame, leave } = entered;
+  // Calls that wait are kept first to last as they will return: this one after those it made, before older ones
+  const older = emu._wndProcFrames.length;
+  const keepFrame = (): void => {
+    const frames = emu._wndProcFrames;
+    if (!frames.includes(frame)) frames.splice(frames.length - older, 0, frame);
+    emu._wndProcSetupPending = true;
   };
 
   const targetDepth = emu.wndProcDepth - 1;
@@ -102,9 +152,7 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
   while (emu.wndProcDepth > targetDepth && !emu.halted && !emu.cpu.halted) {
     const elapsed = performance.now() - startTime;
     if (canYield && elapsed > WNDPROC_YIELD_MS) {
-      // Push frame so the tick loop continues executing this wndproc
-      emu._wndProcFrames.push(frame);
-      emu._wndProcSetupPending = true;
+      keepFrame(); // the tick loop continues executing this wndproc
       return undefined;
     }
     if (elapsed > NESTED_WNDPROC_LIMIT_MS) { timedOut = true; break; }
@@ -117,28 +165,32 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
       const handler = emu.apiDefs.get(key)?.handler;
       if (handler) {
         if (key === 'SYSTEM:WNDPROC_RETURN') {
+          if (emu._wndProcFrames.length > older) { // of a call that an API handler left to us
+            returnToFrame(emu, handler);
+            if (emu.waitingForMessage) { keepFrame(); break; }
+            continue;
+          }
           handler(emu);
           break;
         }
         emu._currentThunkStackBytes = thunk.stackBytes;
+        const before = emu._wndProcFrames.length;
         const retVal = handler(emu);
         // If a nested callWndProc16 was set up, execute it within this loop
         if (emu._wndProcSetupPending) {
           emu._wndProcSetupPending = false;
-          const nestedFrame = emu._wndProcFrames[emu._wndProcFrames.length - 1];
+          const nestedFrame = newestFrame(emu, before);
           nestedFrame.outerStackBytes = thunk.stackBytes;
           nestedFrame.outerCompleter = emuCompleteThunk16;
           if (emu.waitingForMessage) {
-            emu._wndProcFrames.push(frame);
-            emu._wndProcSetupPending = true;
+            keepFrame();
             break;
           }
           continue;
         }
         if (retVal === undefined) {
           if (emu.waitingForMessage) {
-            emu._wndProcFrames.push(frame);
-            emu._wndProcSetupPending = true;
+            keepFrame();
             break;
           }
           // Handler adjusted EIP/ESP directly — continue execution
@@ -156,12 +208,8 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
   }
 
   // If waiting, push frame for emuTick to complete
-  if ((emu.waitingForMessage || emu._wndProcSetupPending) && !emu._wndProcFrames.includes(frame)) {
-    emu._wndProcFrames.push(frame);
-    emu._wndProcSetupPending = true;
-    return undefined;
-  }
-  if (emu._wndProcSetupPending) {
+  if (emu.waitingForMessage || emu._wndProcSetupPending) {
+    keepFrame();
     return undefined;
   }
 
@@ -170,21 +218,24 @@ export function emuCallWndProc16(emu: Emulator, wndProc: number, hwnd: number, m
     emu.wndProcDepth = targetDepth;
   }
 
-  // Synchronous return — always restore SP, DS, CS:EIP, and callee-saved registers.
-  // SP restoration is critical: even if the WndProc completed normally
-  // (RETF cleaned up args), we force SP back to guarantee no leak.
-  // CS:EIP restoration prevents the tick loop from seeing a stale WNDPROC_RETURN
-  // address and misinterpreting it as a new thunk invocation.
-  emu.cpu.reg[4] = (emu.cpu.reg[4] & 0xFFFF0000) | (savedSP & 0xFFFF);
-  emu.cpu.cs = savedCS;
-  emu.cpu.eip = savedEIP;
-  emu.cpu.ds = savedDS;
-  emu.cpu.reg[3] = savedEBX;
-  emu.cpu.reg[5] = savedEBP;
-  emu.cpu.reg[6] = savedESI;
-  emu.cpu.reg[7] = savedEDI;
-
+  leave();
   return emu.wndProcResult;
+}
+
+/** The frame that an API handler has just kept, given how many there were before */
+const newestFrame = (emu: Emulator, before: number): WndProcFrame => emu._wndProcFrames[emu._wndProcFrames.length - before - 1];
+
+/** A window procedure whose API call was suspended has returned: complete that call */
+function returnToFrame(emu: Emulator, handler: (emu: Emulator) => unknown): void {
+  const frame = emu._wndProcFrames.shift();
+  handler(emu);
+  if (!frame) return;
+  emu.cpu.reg[3] = frame.savedEBX;
+  emu.cpu.reg[5] = frame.savedEBP;
+  emu.cpu.reg[6] = frame.savedESI;
+  emu.cpu.reg[7] = frame.savedEDI;
+  if (frame.savedDS !== undefined) emu.cpu.ds = frame.savedDS;
+  frame.outerCompleter(emu, frame.outerReturnValue ?? emu.wndProcResult, frame.outerStackBytes);
 }
 
 /** One scheduler turn of a Win16 program; queues the next one unless it waits or ended. */
@@ -271,30 +322,21 @@ function dispatchThunk(emu: Emulator, thunk: { dll: string; name: string; stackB
     return false;
   }
   if (key === 'SYSTEM:WNDPROC_RETURN') {
-    const frame = emu._wndProcFrames.shift();
-    if (!frame && emu.wndProcDepth <= 0) {
+    if (!emu._wndProcFrames.length && emu.wndProcDepth <= 0) {
       crash(emu, 'return from a window procedure that was not called');
       return false;
     }
-    handler(emu);
-    if (frame) {
-      emu.cpu.reg[3] = frame.savedEBX;
-      emu.cpu.reg[5] = frame.savedEBP;
-      emu.cpu.reg[6] = frame.savedESI;
-      emu.cpu.reg[7] = frame.savedEDI;
-      if (frame.savedDS !== undefined) emu.cpu.ds = frame.savedDS;
-      // Complete the API call (e.g. DispatchMessage) that ran this window procedure
-      frame.outerCompleter(emu, frame.outerReturnValue ?? emu.wndProcResult, frame.outerStackBytes);
-    }
+    returnToFrame(emu, handler);
     return true;
   }
   if (emu.traceApi) console.log(`[API] ${key}`);
   emu._currentThunkStackBytes = thunk.stackBytes;
+  const before = emu._wndProcFrames.length;
   const retVal = handler(emu);
   if (emu._wndProcSetupPending) {
     // The handler started a window procedure that is still running
     emu._wndProcSetupPending = false;
-    const frame = emu._wndProcFrames[emu._wndProcFrames.length - 1];
+    const frame = newestFrame(emu, before);
     frame.outerStackBytes = thunk.stackBytes;
     frame.outerCompleter = emuCompleteThunk16;
     if (retVal !== undefined) frame.outerReturnValue = retVal as number;

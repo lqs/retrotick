@@ -24,6 +24,7 @@ import { registerWindowLong } from './window-long';
 import { registerClassLong } from './class-long';
 import { registerFindWindow } from './find-window';
 import { registerText } from './text';
+import { registerTextOutput } from './text-output';
 import { registerScroll } from './scroll';
 import { registerFocus } from './focus';
 import { registerMisc } from './misc';
@@ -62,6 +63,7 @@ export function registerUser32(emu: Emulator): void {
   registerClassLong(emu);
   registerFindWindow(emu);
   registerText(emu);
+  registerTextOutput(emu);
   registerScroll(emu);
   registerFocus(emu);
   registerMisc(emu);

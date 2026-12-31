@@ -171,6 +171,10 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
     }
 
+    case 0x32: // Get the parameter block of a drive: there is none, as for network drives
+      cpu.setReg8(EAX, 0xFF);
+      break;
+
     case 0x33: // Get/set Ctrl-C check state
       if (al === 0x00) cpu.setReg8(2 /* DL */, 0); // DL=0 OFF
       break;

@@ -1,3 +1,4 @@
+import { invalidate } from '../lib/emu/update-area';
 import type { ComponentChildren } from 'preact';
 import { useCallback } from 'preact/hooks';
 import type { Emulator, ControlOverlay } from '../lib/emu/emulator';
@@ -6,7 +7,7 @@ import { scrollByUser } from '../lib/emu/win32/user32/scroll-bars';
 import { COMBO_BOX_HEIGHT } from '../lib/emu/win32/user32/_helpers';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import type { TreeViewItem, ListViewItem, ListViewColumn } from '../lib/emu/win32/user32/types';
-import { WM_COMMAND, WS_BORDER, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
+import { PBS_SMOOTH, WM_COMMAND, WS_BORDER, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
 import { boxesPath } from '../lib/emu/rect-list';
 import { encodeMBCS } from '../lib/emu/memory';
 import { Button } from './win2k/Button';
@@ -56,7 +57,7 @@ function CompanionCanvas({ ctrl, emuRef }: { ctrl: ControlOverlay; emuRef: { cur
       // Mark main window for repaint and wake GetMessage if waiting
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       if (mainWnd) {
-        mainWnd.needsPaint = true;
+        invalidate(mainWnd);
         // Post WM_NULL to wake GetMessage so it synthesizes WM_PAINT
         if (emu.mainWindow) emu.postMessage(emu.mainWindow, 0, 0, 0);
       }
@@ -153,7 +154,7 @@ export function renderControlOverlay(
 
     // Trigger immediate repaint so overlays update
     const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-    if (mainWnd) { mainWnd.needsPaint = true; }
+    if (mainWnd) { invalidate(mainWnd); }
 
     // Immediately refresh control overlays so checkbox/radio state is reflected in React.
     // Must temporarily clear waitingForMessage because notifyControlOverlays may call
@@ -175,12 +176,7 @@ export function renderControlOverlay(
       if (wndProc) {
         const savedEIP = emu.cpu.eip;
         const savedESP = emu.cpu.reg[4];
-        if (emu.isNE) {
-          // Win16: wParam = controlId, lParam = MAKELONG(hwndCtl, BN_CLICKED)
-          emu.callWndProc16(wndProc, ds.hwnd, WM_COMMAND, ctrl.controlId, ctrl.childHwnd & 0xFFFF);
-        } else {
-          emu.callWndProc(wndProc, ds.hwnd, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
-        }
+        emu.callWndProc(wndProc, ds.hwnd, WM_COMMAND, ctrl.controlId, ctrl.childHwnd);
         emu.cpu.eip = savedEIP;
         emu.cpu.reg[4] = savedESP;
         // Refresh overlays and trigger owner-draw repaint after state change
@@ -220,7 +216,7 @@ export function renderControlOverlay(
         } else if (emu.mainWindow) {
           const WM_PAINT = 0x000F;
           const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-          if (mainWnd) mainWnd.needsPaint = true;
+          if (mainWnd) invalidate(mainWnd);
           emu.postMessage(emu.mainWindow, WM_PAINT, 0, 0);
         }
       };
@@ -263,7 +259,7 @@ export function renderControlOverlay(
                 const oldDC = emu.windowDCs.get(ctrl.childHwnd);
                 if (oldDC) { emu.handles.free(oldDC); emu.windowDCs.delete(ctrl.childHwnd); }
                 const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-                if (mainWnd) { mainWnd.needsPaint = true; if (emu.mainWindow) emu.postMessage(emu.mainWindow, 0, 0, 0); }
+                if (mainWnd) { invalidate(mainWnd); if (emu.mainWindow) emu.postMessage(emu.mainWindow, 0, 0, 0); }
               } else {
                 wnd.domCanvas = undefined;
                 const oldDC = emu.windowDCs.get(ctrl.childHwnd);
@@ -388,29 +384,22 @@ export function renderControlOverlay(
       if (wnd) {
         wnd.title = text;
         // Sync text to the local memory buffer (Win16 apps read it directly via LocalLock)
-        if (wnd.editBufferHandle) {
-          let handle = wnd.editBufferHandle;
-          if (emu._localRelocations) {
-            let steps = 0;
-            while (emu._localRelocations.has(handle) && steps < 20) { handle = emu._localRelocations.get(handle)!; steps++; }
+        if (emu.isNE && wnd.editBufferHandle) {
+          const encoded = encodeMBCS(text), { localHeaps, cpu } = emu;
+          if (localHeaps.realloc(wnd.editBufferHandle, encoded.length + 1, 0) === wnd.editBufferHandle) {
+            const addr = cpu.segBase(cpu.ds) + localHeaps.offsetOf(wnd.editBufferHandle);
+            encoded.forEach((byte, i) => emu.memory.writeU8(addr + i, byte));
+            emu.memory.writeU8(addr + encoded.length, 0);
           }
-          const dsBase = emu.cpu?.segBases.get(emu.cpu.ds) ?? 0;
-          const addr = dsBase + handle;
-          const encoded = encodeMBCS(text);
-          for (let i = 0; i < encoded.length; i++) {
-            emu.memory.writeU8(addr + i, encoded[i]);
-          }
-          emu.memory.writeU8(addr + encoded.length, 0);
         }
         // Also update dialog controlValues so GetDlgItemInt/GetDlgItemText see it
         if (emu.dialogState && wnd.controlId !== undefined) {
           emu.dialogState.info.controlValues.set(wnd.controlId, text);
         }
         // Notify parent of EN_CHANGE
-        const EN_CHANGE = 0x0300;
-        const WM_COMMAND = 0x0111;
-        const wParam = ((EN_CHANGE << 16) | (wnd.controlId || 0)) >>> 0;
-        emu.postMessage(wnd.parent, WM_COMMAND, wParam, ctrl.childHwnd);
+        const EN_CHANGE = 0x0300, id = wnd.controlId ?? 0;
+        if (emu.isNE) emu.postMessage(wnd.parent, WM_COMMAND, id, ((EN_CHANGE << 16) | ctrl.childHwnd) >>> 0);
+        else emu.postMessage(wnd.parent, WM_COMMAND, ((EN_CHANGE << 16) | id) >>> 0, ctrl.childHwnd);
       }
     };
     const onEditRef = (el: HTMLTextAreaElement | HTMLInputElement | null) => {
@@ -421,7 +410,7 @@ export function renderControlOverlay(
         wnd.domInput = el ?? undefined;
         if (el) {
           el.dataset.hwnd = String(ctrl.childHwnd);
-          if (emu.focusedWindow === ctrl.childHwnd && !emu.isNE) el.focus();
+          if (emu.focusedWindow === ctrl.childHwnd) el.focus();
           // Save selection when textarea loses focus (e.g. menu click)
           el.addEventListener('blur', () => {
             wnd.editSelStart = el.selectionStart ?? 0;
@@ -511,7 +500,7 @@ export function renderControlOverlay(
       sendLBNotify(emu, LBN_SELCHANGE);
       emu.notifyControlOverlays();
       const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const onItemDblClick = (idx: number, _e: MouseEvent) => {
@@ -519,7 +508,7 @@ export function renderControlOverlay(
       if (!emu) return;
       sendLBNotify(emu, LBN_DBLCLK);
       const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const isSelected = (idx: number): boolean => {
@@ -549,7 +538,7 @@ export function renderControlOverlay(
               else { wnd.lbSelectedIndex = -1; }
               sendLBNotify(emu, LBN_SELCANCEL);
               const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-              if (mainWnd) mainWnd.needsPaint = true;
+              if (mainWnd) invalidate(mainWnd);
             }
           }}>
           {drawing && <OwnerDrawnItems ctrl={ctrl} emu={drawing} itemHeight={itemHeight} />}
@@ -626,9 +615,9 @@ export function renderControlOverlay(
 
       // Mark for repaint
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
       const parentWnd = emu.handles.get<WindowInfo>(wnd.parent || 0);
-      if (parentWnd) parentWnd.needsPaint = true;
+      if (parentWnd) invalidate(parentWnd);
 
       // Refresh overlays
       const savedWaiting = emu.waitingForMessage;
@@ -715,7 +704,7 @@ export function renderControlOverlay(
       emu.postMessage(emu.mainWindow!, WM_NOTIFY, ctrl.controlId, nmhdr);
       // Trigger repaint
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow!);
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const selectItem = (item: TreeViewItem) => {
@@ -754,7 +743,7 @@ export function renderControlOverlay(
       emu.memory.writeU32(nmhdr2 + 8, TVN_SELCHANGEDA & 0xFFFFFFFF);
       emu.postMessage(emu.mainWindow!, WM_NOTIFY, ctrl.controlId, nmhdr2);
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow!);
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const imageUrls = ctrl.treeImageUrls || [];
@@ -936,7 +925,7 @@ export function renderControlOverlay(
       // Send NM_CLICK
       sendNMClick(emu, NM_CLICK, idx, 0);
       const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const onItemDblClick = (idx: number, _e: MouseEvent) => {
@@ -944,7 +933,7 @@ export function renderControlOverlay(
       if (!emu) return;
       sendNMClick(emu, NM_DBLCLK, idx, 0);
       const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const onItemContextMenu = (idx: number, e: MouseEvent) => {
@@ -953,7 +942,7 @@ export function renderControlOverlay(
       if (!emu) return;
       sendNMClick(emu, NM_RCLICK, idx, 0);
       const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const onColumnClick = (colIdx: number) => {
@@ -964,7 +953,7 @@ export function renderControlOverlay(
       const nm = makeNMListView(emu, LVN_COLUMNCLICK, -1, colIdx, 0, 0, 0, 0);
       emu.postMessage(parent, WM_NOTIFY, ctrl.controlId, nm);
       const mainWnd = emu.handles.get<WindowInfo>(parent);
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1020,7 +1009,7 @@ export function renderControlOverlay(
                 }
                 sendNMClick(emu, NM_CLICK, -1, 0);
                 const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
-                if (mainWnd) mainWnd.needsPaint = true;
+                if (mainWnd) invalidate(mainWnd);
               }
             }
           }}>
@@ -1083,7 +1072,7 @@ export function renderControlOverlay(
 
       // Trigger repaint
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
     };
     return (
       <div key={ctrl.childHwnd} style={posStyle}>
@@ -1144,7 +1133,7 @@ export function renderControlOverlay(
 
   if (effectiveClass(ctrl) === 'MSCTLS_PROGRESS32') {
     const range = ctrl.trackMax - ctrl.trackMin;
-    return <div key={ctrl.childHwnd} style={posStyle}><Progress percent={range > 0 ? (ctrl.trackPos - ctrl.trackMin) / range * 100 : 0} /></div>;
+    return <div key={ctrl.childHwnd} style={posStyle}><Progress percent={range > 0 ? (ctrl.trackPos - ctrl.trackMin) / range * 100 : 0} smooth={!!(ctrl.style & PBS_SMOOTH)} /></div>;
   }
 
   if (effectiveClass(ctrl) === 'SYSANIMATE32') {
@@ -1174,7 +1163,7 @@ export function renderControlOverlay(
         if (childWnd) childWnd.trackPos = pos;
         // WM_HSCROLL=0x114, wParam=MAKELONG(code, pos), lParam=childHwnd
         emu.postMessage(emu.mainWindow!, 0x0114, (pos << 16) | code, ctrl.childHwnd);
-        if (childWnd) { const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow!); if (mainWnd) mainWnd.needsPaint = true; }
+        if (childWnd) { const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow!); if (mainWnd) invalidate(mainWnd); }
       };
 
       const pos0 = computePos(e);

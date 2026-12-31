@@ -1,9 +1,38 @@
 import type { BrushInfo, DCInfo } from './types';
-import { brushToFillStyle } from '../../win16/gdi-helpers';
-import { colorToCSS } from './_helpers';
+import { OPAQUE } from '../types';
+import { colorToCSS, colorToRGB } from './_helpers';
+import { deviceColor, drawingColor } from './monochrome';
 
-/** What the canvas fills with to draw a brush: a color, or the pattern in the colors of the DC */
-export const brushFill = (dc: DCInfo, brush: BrushInfo): string | CanvasPattern => brushToFillStyle(dc, brush) ?? colorToCSS(brush.color);
+const BS_HATCHED = 2;
+
+/** The tile of a brush in the colors of the DC */
+function tileOf(dc: DCInfo, brush: BrushInfo, pattern: OffscreenCanvas | HTMLCanvasElement): OffscreenCanvas | HTMLCanvasElement {
+  const hatched = brush.style === BS_HATCHED;
+  if (!brush.monochrome && !(hatched && (dc.bkMode === OPAQUE || dc.monochrome))) return pattern;
+  const { width, height } = pattern, tile = new OffscreenCanvas(width, height), ctx = tile.getContext('2d')!;
+  if (hatched) {
+    if (dc.bkMode === OPAQUE) {
+      ctx.fillStyle = drawingColor(dc, dc.bkColor);
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.drawImage(dc.monochrome ? hatchPattern(brush.hatch ?? 0, deviceColor(dc, brush.color)) : pattern, 0, 0);
+    return tile;
+  }
+  const image = (pattern.getContext('2d') as OffscreenCanvasRenderingContext2D).getImageData(0, 0, width, height), px = image.data;
+  const text = colorToRGB(deviceColor(dc, dc.textColor)), back = colorToRGB(deviceColor(dc, dc.bkColor));
+  for (let i = 0; i < px.length; i += 4) px.set(px[i] < 128 ? text : back, i);
+  ctx.putImageData(image, 0, 0);
+  return tile;
+}
+
+/** What the canvas fills with to draw a brush: a color, or the pattern */
+export function brushFill(dc: DCInfo, brush: BrushInfo): string | CanvasPattern {
+  const { patternBitmap: pattern } = brush;
+  const fill = pattern?.width && pattern.height ? dc.ctx.createPattern(tileOf(dc, brush, pattern), 'repeat') : null;
+  if (!fill) return drawingColor(dc, brush.color);
+  if (dc.brushOrgX || dc.brushOrgY) fill.setTransform(new DOMMatrix([1, 0, 0, 1, dc.brushOrgX ?? 0, dc.brushOrgY ?? 0]));
+  return fill;
+}
 
 /** Lines of the hatched brushes, 8 pixels a line from the top; set bits are drawn */
 const HATCHES = [

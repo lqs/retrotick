@@ -256,17 +256,6 @@ export function registerText(emu: Emulator): void {
 
   // GetKeyboardLayout is registered in input.ts
 
-  // GetTabbedTextExtentA(hDC, lpString, chCount, nTabPositions, lpnTabStopPositions) → DWORD
-  // Return MAKELONG(width, height), stub as 8x8
-  user32.register('GetTabbedTextExtentA', 5, () => (8 << 16) | 8);
-  user32.register('GetTabbedTextExtentW', 5, () => (8 << 16) | 8);
-
-  // TabbedTextOutW(hDC, x, y, lpString, chCount, nTabPositions, lpnTabStopPositions, nTabOrigin) → LONG
-  // Return height, stub as 8
-  user32.register('TabbedTextOutW', 8, () => (8 << 16) | 8);
-
-  user32.register('GrayStringW', 9, () => 1);
-
   // CharUpperBuffW(lpsz, cchLength) → DWORD (number of chars processed)
   user32.register('CharUpperBuffW', 2, () => {
     const lpsz = emu.readArg(0);

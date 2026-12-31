@@ -1,16 +1,25 @@
+import { invalidate } from '../../update-area';
+import { directoryListing } from './directory-listing';
+import { WM_SETTEXT } from '../../win32/types';
 import { getFrameDC } from '../../frame-dc';
-import { cursorPosition, setCursor, showCursor } from '../../win32/user32/cursor';
+import { readTextA } from '../../win32/gdi32/_helpers';
+import { DT_CALCRECT, SYS_COLORS } from '../../win32/types';
+import { drawText } from '../../win32/user32/draw-text';
+import { systemMetric } from '../../win32/user32/system-metrics';
+import { narrowHandle, wideHandle } from '../shared';
+import { cursorPosition, movePointerTo, setCursor, showCursor } from '../../win32/user32/cursor';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { isLeadByte } from '../../memory';
 import type { Win16UserHelpers } from './index';
-import { findMenuItemById } from './index';
-import { SYSTEM_CLASS_PROC_16 } from '../../ne-selectors';
+import { classProc, sendToSystemClass, systemClass } from './system-classes';
+import { resolveClassName16 } from './window';
 import { emuCompleteThunk16 } from '../../emu-exec16';
-import { handleListBoxMessage16 } from './message';
 import { launchHelpFile } from '../../help-launcher';
 
 // Win16 USER module — Miscellaneous APIs
+
+const SIZEOF_RECT_32 = 16;
 
 export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16UserHelpers): void {
   // ───────────────────────────────────────────────────────────────────────────
@@ -120,8 +129,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     return 1;
   }, 29);
 
-  // Ordinal 31: IsIconic(hWnd) — 2 bytes
-  user.register('IsIconic', 2, () => 0, 31);
 
   // Ordinal 69: SetCursor(hCursor) — 2 bytes
   user.register('SetCursor', 2, () => setCursor(emu, emu.readArg16(0)), 69);
@@ -129,7 +136,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // Ordinal 70: SetCursorPos(x, y) — 4 bytes
   user.register('SetCursorPos', 4, () => {
     const [x, y] = emu.readPascalArgs16([2, 2]);
-    emu.pointer = { hwnd: 0, x: x << 16 >> 16, y: y << 16 >> 16 };
+    movePointerTo(emu, x << 16 >> 16, y << 16 >> 16, cursorPosition(emu, h.clientOrigin));
     return 0;
   }, 70);
 
@@ -159,59 +166,12 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
       return emu.tailCallWndProc16(child.wndProc, childHwnd, wMsg, wParam, lParam);
     }
 
-    const cn = child.classInfo?.className?.toUpperCase();
-
-    // LISTBOX messages
-    if (cn === 'LISTBOX') {
-      return handleListBoxMessage16(emu, child, wMsg, wParam, lParam);
-    }
-
-    // STM_SETICON for STATIC controls
-    const STM_SETICON = 0x0170;
-    const WM_USER = 0x0400;
-    if ((wMsg === STM_SETICON || wMsg === WM_USER) && wParam) {
-      const icon = emu.handles.get<{ width?: number; height?: number }>(wParam);
-      if (icon) {
-        child.hImage = wParam;
-        if ((child.style & 0x1F) === 0x03 && child.width === 0 && child.height === 0) {
-          child.width = icon.width ?? 32;
-          child.height = icon.height ?? 32;
-        }
-      }
-      return wParam;
-    }
-
-    // WM_SETTEXT
-    if (wMsg === 0x000C) {
-      const addr = emu.resolveFarPtr(lParam);
-      child.title = addr ? emu.memory.readCString(addr) : '';
-      return 1;
-    }
-    // WM_GETTEXT
-    if (wMsg === 0x000D) {
-      const text = child.title || '';
-      const addr = emu.resolveFarPtr(lParam);
-      return emu.memory.writeAnsi(addr, text, wParam);
-    }
-    // WM_GETTEXTLENGTH
-    if (wMsg === 0x000E) return child.title?.length || 0;
-
-    return 0;
+    return sendToSystemClass(emu, childHwnd, child, wMsg, wParam, lParam) ?? 0;
   }, 101);
-
-  // Ordinal 84: DrawIcon(hDC, x, y, hIcon) — 8 bytes (2+2+2+2)
-  user.register('DrawIcon', 8, () => 1, 84);
-
-  // Ordinal 85: DrawText(hDC, lpString_ptr, nCount_sword, lpRect_ptr, uFormat) — 14 bytes
-  user.register('DrawText', 14, () => 0, 85);
 
   // Ordinal 104: MessageBeep(uType) — 2 bytes
   user.register('MessageBeep', 2, () => 1, 104);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 106: GetKeyState(nVirtKey) — 2 bytes
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('GetKeyState', 2, () => 0, 106);
 
   // Ordinal 171: WinHelp(hWndMain, lpszHelp_ptr, uCommand, dwData_long) — 12 bytes (2+4+2+4)
   user.register('WinHelp', 12, () => {
@@ -224,98 +184,31 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     return 1;
   }, 171);
 
-  // Ordinal 178: TranslateAccelerator — 8 bytes
-  user.register('TranslateAccelerator', 8, () => 0, 178);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 179: GetSystemMetrics(nIndex) — 2 bytes
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('GetSystemMetrics', 2, () => {
-    const idx = emu.readArg16(0);
-    const metrics: Record<number, number> = {
-      0: emu.screenWidth || 640,   // SM_CXSCREEN
-      1: emu.screenHeight || 480,  // SM_CYSCREEN
-      2: 20,    // SM_CXVSCROLL
-      3: 20,    // SM_CYVSCROLL
-      4: 20,    // SM_CYCAPTION (Win 3.1)
-      5: 1,     // SM_CXBORDER
-      6: 1,     // SM_CYBORDER
-      7: 1,     // SM_CXDLGFRAME (Win 3.1: single border)
-      8: 1,     // SM_CYDLGFRAME (Win 3.1: single border)
-      11: 20,   // SM_CXHTHUMB
-      12: 20,   // SM_CYVTHUMB
-      15: 20,   // SM_CXMIN
-      16: 19,   // SM_CYMIN
-      28: 1,    // SM_CXMINTRACK
-      29: 1,    // SM_CYMINTRACK
-      32: 1,    // SM_CXFRAME (Win 3.1: single border)
-      33: 1,    // SM_CYFRAME (Win 3.1: single border)
-      36: 32,   // SM_CXICON
-      37: 32,   // SM_CYICON
-      49: 0,    // SM_CYKANJIWINDOW
-    };
-    return metrics[idx] ?? 0;
-  }, 179);
+  user.register('GetSystemMetrics', 2, () => systemMetric(emu, emu.readArg16(0), true), 179);
+  user.register('GetSysColor', 2, () => SYS_COLORS[emu.readArg16(0)] ?? 0, 180);
+  user.register('SelectPalette', 6, () => narrowHandle(emu.callApi('GDI32.DLL:SelectPalette', ...emu.readPascalArgs16([2, 2, 2]).map(wideHandle))), 282);
+  user.register('RealizePalette', 2, () => emu.callApi('GDI32.DLL:RealizePalette', emu.readArg16(0)), 283);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 180: GetSysColor(nIndex) — 2 bytes
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('GetSysColor', 2, () => {
-    const idx = emu.readArg16(0);
-    const colors: Record<number, number> = {
-      0: 0x808000,   // COLOR_SCROLLBAR
-      1: 0x808000,   // COLOR_BACKGROUND (desktop)
-      2: 0x800000,   // COLOR_ACTIVECAPTION
-      3: 0x808080,   // COLOR_INACTIVECAPTION
-      4: 0xC8D0D4,   // COLOR_MENU
-      5: 0xFFFFFF,   // COLOR_WINDOW
-      6: 0x000000,   // COLOR_WINDOWFRAME
-      7: 0x000000,   // COLOR_MENUTEXT
-      8: 0x000000,   // COLOR_WINDOWTEXT
-      9: 0xFFFFFF,   // COLOR_CAPTIONTEXT
-      10: 0xC8D0D4,  // COLOR_ACTIVEBORDER
-      11: 0xC8D0D4,  // COLOR_INACTIVEBORDER
-      12: 0x808080,  // COLOR_APPWORKSPACE
-      13: 0xFF0000,  // COLOR_HIGHLIGHT
-      14: 0xFFFFFF,  // COLOR_HIGHLIGHTTEXT
-      15: 0xC8D0D4,  // COLOR_BTNFACE
-      16: 0x808080,  // COLOR_BTNSHADOW
-      17: 0x808080,  // COLOR_GRAYTEXT
-      18: 0x000000,  // COLOR_BTNTEXT
-      19: 0xC8D0D4,  // COLOR_INACTIVECAPTIONTEXT
-      20: 0xFFFFFF,  // COLOR_BTNHIGHLIGHT
-    };
-    return colors[idx] ?? 0xC8D0D4;
-  }, 180);
+  const rect32 = emu.allocHeap(SIZEOF_RECT_32);
+  user.register('DrawText', 14, () => { // (hdc, text, length, rectangle, format)
+    const [hdc, text, length, rect, format] = emu.readPascalArgs16([2, 4, 2, 4, 2]);
+    if (!text || !rect) return 0;
+    Object.values(h.readRect(rect)).forEach((value, i) => emu.memory.writeU32(rect32 + i * 4, value >>> 0));
+    const height = drawText(emu, hdc, length === 0xFFFF ? emu.memory.readCString(text) : readTextA(emu, hdc, text, length), rect32, format);
+    if (format & DT_CALCRECT) {
+      const [left, top, right, bottom] = [0, 4, 8, 12].map(offset => emu.memory.readI32(rect32 + offset));
+      h.writeRect(rect, left, top, right, bottom);
+    }
+    return height;
+  }, 85);
 
   // Ordinal 181: SetSysColors(cElements, lpSysColor_ptr, lpColorValues_ptr) — 10 bytes (2+4+4)
   user.register('SetSysColors', 10, () => 1, 181);
 
 
-  // Ordinal 228: GetNextDlgTabItem — 6 bytes
-  user.register('GetNextDlgTabItem', 6, () => 0, 228);
 
-  // Ordinal 229: GetTopWindow(hWnd) — 2 bytes
-  user.register('GetTopWindow', 2, () => {
-    const hWnd = emu.readPascalArgs16([2])[0];
-    const wnd = emu.handles.get<WindowInfo>(hWnd);
-    return wnd?.childList?.[0] ?? 0;
-  }, 229);
 
-  // Ordinal 230: GetNextWindow(hWnd, uCmd) — 4 bytes
-  user.register('GetNextWindow', 4, () => {
-    const [hWnd, uCmd] = emu.readPascalArgs16([2, 2]);
-    const wnd = emu.handles.get<WindowInfo>(hWnd);
-    if (!wnd?.parent) return 0;
-    const parentWnd = emu.handles.get<WindowInfo>(wnd.parent);
-    const siblings = parentWnd?.childList;
-    if (!siblings) return 0;
-    const idx = siblings.indexOf(hWnd);
-    if (idx < 0) return 0;
-    // GW_HWNDNEXT=2, GW_HWNDPREV=3
-    if (uCmd === 3) return idx > 0 ? siblings[idx - 1] : 0;
-    return idx + 1 < siblings.length ? siblings[idx + 1] : 0;
-  }, 230);
 
   // Ordinal 234: UnhookWindowsHook — 6 bytes
   user.register('UnhookWindowsHook', 6, () => 0, 234);
@@ -338,13 +231,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // ───────────────────────────────────────────────────────────────────────────
   user.register('GetDesktopHwnd', 0, () => 0, 278);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 286: GetDesktopWindow() — 0 bytes
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('GetDesktopWindow', 0, () => 0, 286);
 
-  // Ordinal 287: GetLastActivePopup(hWnd) — 2 bytes
-  user.register('GetLastActivePopup', 2, () => emu.readArg16(0), 287);
 
   // Ordinal 291: SetWindowsHookEx(nFilterType, pfnFilterProc, hInstance, wThreadID) — 10 bytes
   user.register('SetWindowsHookEx', 10, () => {
@@ -377,34 +264,15 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     const classNameRaw = args[1];
     const classNamePtr = emu.resolveFarPtr(classNameRaw);
     const lpWndClass = emu.resolveFarPtr(args[2]);
-    // className can be an atom (HIWORD=0, LOWORD<0xC000) or a far string pointer
-    const classNameHi = (classNameRaw >>> 16) & 0xFFFF;
-    let className = '';
-    if (classNameHi !== 0) {
-      className = emu.memory.readCString(classNamePtr);
-    } else if (classNameRaw === 0) {
-      className = '';
-    } else {
-      // It's an atom — look up in registered classes by scanning
-      const atom = classNameRaw & 0xFFFF;
-      for (const [name, cls] of emu.windowClasses) {
-        if ((cls as any).atom === atom) { className = name; break; }
-      }
-      if (!className) className = `ATOM_${atom}`;
-    }
-    const BUILTIN_CLASSES = ['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'MDICLIENT'];
-    const upperName = className.toUpperCase();
-    let cls = emu.windowClasses.get(upperName);
-    // For built-in system classes (hInstance=0 or any), return success
-    if (!cls && BUILTIN_CLASSES.includes(upperName)) {
-      cls = { className: upperName, wndProc: 0, style: 0, cbClsExtra: 0, cbWndExtra: 0, hInstance: 0, hbrBackground: upperName === 'MDICLIENT' ? 13 : 0, hIcon: 0, hCursor: 0 } as any;
-    }
+    const className = resolveClassName16(emu, classNameRaw, classNamePtr), upperName = className.toUpperCase();
+    const cls = emu.windowClasses.get(upperName) ?? systemClass(upperName);
     // console.log(`[WIN16] GetClassInfo("${className}") → ${cls ? 'found' : 'not found'}`);
     if (cls && lpWndClass) {
       // Write WNDCLASS16 struct: style(2), wndProc(4), cbClsExtra(2), cbWndExtra(2),
       // hInstance(2), hIcon(2), hCursor(2), hbrBackground(2), lpszMenuName(4), lpszClassName(4)
       emu.memory.writeU16(lpWndClass, cls.style || 0);
-      emu.memory.writeU32(lpWndClass + 2, (cls as any).rawWndProc || cls.wndProc || SYSTEM_CLASS_PROC_16);
+      h.describedClasses.set(lpWndClass, cls.baseClassName ?? (systemClass(upperName) && upperName));
+      emu.memory.writeU32(lpWndClass + 2, classProc(cls));
       emu.memory.writeU16(lpWndClass + 6, cls.cbClsExtra || 0);
       emu.memory.writeU16(lpWndClass + 8, cls.cbWndExtra || 0);
       emu.memory.writeU16(lpWndClass + 10, cls.hInstance || hInstance);
@@ -810,25 +678,18 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // Ordinal 30: WindowFromPoint(pt) — 4 bytes (long = POINT packed as y:x)
   user.register('WindowFromPoint', 4, () => {
     const pt = emu.readArg16DWord(0);
-    const x = pt & 0xFFFF, y = (pt >>> 16) & 0xFFFF;
-    return emu.windowFromPoint(x, y).hwnd || emu.mainWindow || 0;
+    const main = h.clientOrigin(emu.mainWindow);
+    return emu.windowFromPoint((pt << 16 >> 16) - main.x, (pt >> 16) - main.y).hwnd;
   }, 30);
 
-  // Ordinal 35: IsWindowEnabled(hWnd) — 2 bytes
-  user.register('IsWindowEnabled', 2, () => 1, 35);
 
   // Ordinal 37: SetWindowText(hWnd, lpString) — 6 bytes (2+4)
   user.register('SetWindowText', 6, () => {
     const [hWnd, lpStringRaw] = emu.readPascalArgs16([2, 4]);
     const wnd = emu.handles.get<WindowInfo>(hWnd);
-    const lpString = emu.resolveFarPtr(lpStringRaw);
-    const text = lpString ? emu.memory.readCString(lpString) : '';
-    if (wnd) {
-      wnd.title = text;
-      if (wnd.domInput) wnd.domInput.value = text;
-      if (hWnd === emu.mainWindow) emu.onWindowChange?.(wnd);
-      emu.notifyControlOverlays();
-    }
+    // The text goes to the window as a message, so that a program can do something else with it
+    if (wnd?.wndProc && !wnd.dlgProc) return emu.tailCallWndProc16(wnd.wndProc, hWnd, WM_SETTEXT, 0, lpStringRaw);
+    if (wnd) sendToSystemClass(emu, hWnd, wnd, WM_SETTEXT, 0, lpStringRaw);
     return 0;
   }, 37);
 
@@ -854,8 +715,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     return (l >= r || t >= b) ? 1 : 0;
   }, 75);
 
-  // Ordinal 112: WaitMessage() — 0 bytes
-  user.register('WaitMessage', 0, () => { emu.waitingForMessage = true; return undefined; }, 112);
 
   // Ordinal 121: SetWindowsHook(nFilterType, pfnFilterProc) — 6 bytes (2+4)
   user.register('SetWindowsHook', 6, () => 0, 121);
@@ -871,34 +730,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     return 0;
   }, 122);
 
-  // Ordinal 129: GetClassWord(hWnd, nIndex) — 4 bytes (2+2)
-  user.register('GetClassWord', 4, () => 0, 129);
-
-  // Ordinal 131: GetClassLong(hWnd, nIndex) — 4 bytes (2+2)
-  user.register('GetClassLong', 4, () => 0, 131);
-
-  // Ordinal 134: SetWindowWord(hWnd, nIndex, wNewWord) — 6 bytes (2+2+2)
-  user.register('SetWindowWord', 6, () => {
-    const [hWnd, nIndex, wNewWord] = emu.readPascalArgs16([2, 2, 2]);
-    const wnd = emu.handles.get<WindowInfo>(hWnd);
-    if (!wnd) return 0;
-    const signedIndex = (nIndex << 16) >> 16;
-    // GWW_HINSTANCE = -6, GWW_HWNDPARENT = -8, GWW_ID = -12
-    if (signedIndex === -6) return 0; // read-only
-    if (signedIndex === -12 && wnd) {
-      const old = wnd.controlId ?? 0;
-      wnd.controlId = wNewWord;
-      return old;
-    }
-    if (wnd.extraBytes && nIndex >= 0 && nIndex + 2 <= wnd.extraBytes.length) {
-      const old = wnd.extraBytes[nIndex] | (wnd.extraBytes[nIndex + 1] << 8);
-      wnd.extraBytes[nIndex] = wNewWord & 0xFF;
-      wnd.extraBytes[nIndex + 1] = (wNewWord >> 8) & 0xFF;
-      return old;
-    }
-    return 0;
-  }, 134);
-
   // Ordinal 137: OpenClipboard(hWnd) — 2 bytes
   user.register('OpenClipboard', 2, () => 1, 137);
 
@@ -911,90 +742,30 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // Ordinal 141: SetClipboardData(uFormat, hMem) — 4 bytes
   user.register('SetClipboardData', 4, () => emu.readArg16(0), 141); // return handle
 
-  // Ordinal 142: GetClipboardData(uFormat) — 2 bytes
-  user.register('GetClipboardData', 2, () => 0, 142);
-
-  // Ordinal 152: DestroyMenu(hMenu) — 2 bytes
-  user.register('DestroyMenu', 2, () => 1, 152);
-
-  // Ordinal 156: GetSystemMenu(hWnd, bRevert) — 4 bytes
-  user.register('GetSystemMenu', 4, () => 0, 156);
-
-  // Ordinal 161: GetMenuString(hMenu, uIDItem, lpString, nMaxCount, uFlag) — 12 bytes (2+2+4+2+2)
-  user.register('GetMenuString', 12, () => 0, 161);
-
-  // Ordinal 165: SetCaretPos(x, y) — 4 bytes
-  user.register('SetCaretPos', 4, () => 0, 165);
-
-  // Ordinal 183: GetCaretPos(lpPoint) — 4 bytes (ptr)
-  user.register('GetCaretPos', 4, () => {
-    const lpPoint = emu.readArg16DWord(0);
-    if (lpPoint) {
-      emu.memory.writeU16(lpPoint, 0);
-      emu.memory.writeU16(lpPoint + 2, 0);
-    }
-    return 0;
-  }, 183);
-
-  // Ordinal 187: EndMenu() — 0 bytes
-  user.register('EndMenu', 0, () => 0, 187);
-
   // Ordinal 193: IsClipboardFormatAvailable(uFormat) — 2 bytes
   user.register('IsClipboardFormatAvailable', 2, () => 0, 193);
 
-  // Ordinal 196: TabbedTextOut(hDC, x, y, lpStr, nCount, nTabPositions, lpnTabStopPositions, nTabOrigin) — 20 bytes
-  user.register('TabbedTextOut', 20, () => 0, 196);
+  // Ordinal 142: GetClipboardData(uFormat) — 2 bytes
+  user.register('GetClipboardData', 2, () => 0, 142);
 
-  // Ordinal 197: GetTabbedTextExtent(hDC, lpStr, nCount, nTabPositions, lpnTabStopPositions) — 14 bytes (2+4+2+2+4)
-  user.register('GetTabbedTextExtent', 14, () => 0, 197);
 
-  // Ordinal 222: GetKeyboardState(lpKeyState) — 4 bytes
-  user.register('GetKeyboardState', 4, () => 0, 222);
 
-  // Ordinal 223: SetKeyboardState(lpKeyState) — 4 bytes
-  user.register('SetKeyboardState', 4, () => 0, 223);
+
+
+
+
+
+
+
+
 
   // Ordinal 224: GetWindowTask(hWnd) — 2 bytes
   user.register('GetWindowTask', 2, () => 1, 224); // return a pseudo task handle
 
-  // Ordinal 250: GetMenuState(hMenu, uId, uFlags) — 6 bytes
-  user.register('GetMenuState', 6, () => {
-    const [_hMenu, uId, uFlags] = emu.readPascalArgs16([2, 2, 2]);
-    if (!emu.menuItems) return 0xFFFF;
-    const MF_BYPOSITION = 0x400;
-    const MF_GRAYED = 0x1;
-    const MF_CHECKED = 0x8;
-    const MF_POPUP = 0x10;
-    if (uFlags & MF_BYPOSITION) return 0xFFFF; // not implemented
-    const item = findMenuItemById(emu.menuItems, uId);
-    if (!item) return 0xFFFF;
-    let state = 0; // MF_ENABLED
-    if (item.isGrayed) state |= MF_GRAYED;
-    if (item.isChecked) state |= MF_CHECKED;
-    if (item.children && item.children.length > 0) state |= MF_POPUP;
-    return state;
-  }, 250);
 
-  // Ordinal 264: GetMenuItemID(hMenu, nPos) — 4 bytes
-  user.register('GetMenuItemID', 4, () => 0xFFFF, 264); // -1
 
-  // Ordinal 272: IsZoomed(hWnd) — 2 bytes
-  user.register('IsZoomed', 2, () => 0, 272);
 
-  // Ordinal 282: SelectPalette(hDC, hPal, bForceBackground) — 6 bytes
-  user.register('SelectPalette', 6, () => 0, 282);
 
-  // Ordinal 283: RealizePalette(hDC) — 2 bytes
-  user.register('RealizePalette', 2, () => 0, 283);
-
-  // Ordinal 407: CreateIcon(hInst, nWidth, nHeight, nPlanes, nBitsPixel, lpANDbits, lpXORbits) — 18 bytes (2+2+2+2+2+4+4)
-  user.register('CreateIcon', 18, () => 0, 407);
-
-  // Ordinal 414: ModifyMenu(hMenu, uPosition, uFlags, uIDNewItem, lpNewItem) — 12 bytes (2+2+2+2+4)
-  user.register('ModifyMenu', 12, () => 1, 414);
-
-  // Ordinal 416: TrackPopupMenu(hMenu, uFlags, x, y, nReserved, hWnd, lpRect) — 16 bytes (2+2+2+2+2+2+4)
-  user.register('TrackPopupMenu', 16, () => 0, 416);
 
   // Ordinal 432: AnsiLower(lpStr) — 4 bytes (segstr)
   user.register('AnsiLower', 4, () => {
@@ -1119,7 +890,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
       }
       emu.handles.free(hWnd);
       const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-      if (mainWnd) mainWnd.needsPaint = true;
+      if (mainWnd) invalidate(mainWnd);
       emu.notifyControlOverlays();
       return 0;
     }
@@ -1129,21 +900,11 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // Ordinal 451: TranslateMDISysAccel(hWndClient, lpMsg) — 6 bytes (2+4)
   user.register('TranslateMDISysAccel', 6, () => 0, 451);
 
-  // Ordinal 458: DestroyCursor(hCursor) — 2 bytes
-  user.register('DestroyCursor', 2, () => 1, 458);
-
-  // Ordinal 466: DrawFocusRect(hWnd, pt) — 6 bytes (2+4)
-  user.register('DrawFocusRect', 6, () => 0, 466);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 116: PostAppMessage(hTask, msg, wParam, lParam) — 10 bytes (2+2+2+4)
   // ───────────────────────────────────────────────────────────────────────────
   user.register('PostAppMessage', 10, () => 1, 116); // stub: always succeed
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 308: DefDlgProc(hDlg, msg, wParam, lParam) — 10 bytes (2+2+2+4)
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('DefDlgProc', 10, () => 0, 308); // stub: return 0
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 608: GetForegroundWindow() — 0 bytes
@@ -1208,11 +969,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // AnyPopup() — 0 bytes
   user.register('AnyPopup', 0, () => 0, 52);
 
-  // EnumWindows(lpEnumFunc, lParam) — 8 bytes
-  user.register('EnumWindows', 8, () => 1, 54);
 
-  // EnumChildWindows(hWndParent, lpEnumFunc, lParam) — 10 bytes
-  user.register('EnumChildWindows', 10, () => 1, 55);
 
   // GetWindowDC(hWnd) — 2 bytes
   user.register('GetWindowDC', 2, () => {
@@ -1237,10 +994,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // DlgDirList(hDlg, lpPathSpec, nIDListBox, nIDStaticPath, uFileType) — 12 bytes
   user.register('DlgDirList', 12, () => {
     const [hDlg, lpPathSpec, nIDListBox, nIDStaticPath, uFileType] = emu.readPascalArgs16([2, 4, 2, 2, 2]);
-    const DDL_DIRECTORY = 0x0010;
-    const DDL_DRIVES = 0x4000;
-    const DDL_EXCLUSIVE = 0x8000;
-
     const pathSpecAddr = emu.resolveFarPtr(lpPathSpec);
     const pathSpec = pathSpecAddr ? emu.memory.readCString(pathSpecAddr) : '*.*';
     // console.log(`[WIN16] DlgDirList hDlg=0x${hDlg.toString(16)} pathSpec="${pathSpec}" listBox=${nIDListBox} static=${nIDStaticPath} type=0x${uFileType.toString(16)}`);
@@ -1251,30 +1004,8 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     const lbWnd = lbHwnd ? emu.handles.get<WindowInfo>(lbHwnd) : null;
 
     if (lbWnd) {
-      lbWnd.lbItems = [];
-      lbWnd.lbItemData = [];
-
-      const exclusive = !!(uFileType & DDL_EXCLUSIVE);
-
-      // Add file/directory entries unless DDL_EXCLUSIVE with only DDL_DRIVES
-      if (!exclusive || !(uFileType & DDL_DRIVES)) {
-        const entries = emu.shortListing(emu.resolvePath(pathSpec));
-        for (const entry of entries) {
-          if (entry.isDir && (uFileType & DDL_DIRECTORY)) {
-            lbWnd.lbItems.push(`[${entry.name.toLowerCase()}]`);
-            lbWnd.lbItemData!.push(0);
-          } else if (!entry.isDir) {
-            lbWnd.lbItems.push(entry.name.toLowerCase());
-            lbWnd.lbItemData!.push(0);
-          }
-        }
-      }
-
-      // Add drive entries
-      if (uFileType & DDL_DRIVES) {
-        lbWnd.lbItems.push('[-c-]');
-        lbWnd.lbItemData!.push(0);
-      }
+      lbWnd.lbItems = directoryListing(emu, pathSpec, uFileType);
+      lbWnd.lbItemData = lbWnd.lbItems.map(() => 0);
     }
 
     // Set static control text to current directory
@@ -1296,29 +1027,13 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     return 1;
   }, 100);
 
-  // MapDialogRect(hDlg, lpRect) — 6 bytes
-  user.register('MapDialogRect', 6, () => 1, 103);
 
-  // FlashWindow(hWnd, bInvert) — 4 bytes
-  user.register('FlashWindow', 4, () => 0, 105);
 
   // WindowFromDC(hDC) — 2 bytes
   user.register('WindowFromDC', 2, () => emu.mainWindow || 0, 117);
 
   // CallMsgFilter(lpMsg, nCode) — 6 bytes
   user.register('CallMsgFilter', 6, () => 0, 123);
-
-  // InvalidateRgn(hWnd, hRgn, bErase) — 6 bytes
-  user.register('InvalidateRgn', 6, () => 1, 126);
-
-  // ValidateRgn(hWnd, hRgn) — 4 bytes
-  user.register('ValidateRgn', 4, () => 1, 128);
-
-  // SetClassWord(hWnd, nIndex, wNewWord) — 6 bytes
-  user.register('SetClassWord', 6, () => 0, 130);
-
-  // SetClassLong(hWnd, nIndex, dwNewLong) — 8 bytes
-  user.register('SetClassLong', 8, () => 0, 132);
 
   // GetClipboardOwner() — 0 bytes
   user.register('GetClipboardOwner', 0, () => 0, 140);
@@ -1341,23 +1056,11 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // ChangeClipboardChain(hWndRemove, hWndNewNext) — 4 bytes
   user.register('ChangeClipboardChain', 4, () => 0, 149);
 
-  // ChangeMenu(hMenu, cmdID, lpszNewItem, cmdIDNewItem, flags) — 12 bytes (2+2+4+2+2)
-  user.register('ChangeMenu', 12, () => 1, 153);
 
-  // HiliteMenuItem(hWnd, hMenu, uIDHiliteItem, uHilite) — 8 bytes
-  user.register('HiliteMenuItem', 8, () => 0, 162);
 
-  // CreateCaret(hWnd, hBitmap, nWidth, nHeight) — 8 bytes
-  user.register('CreateCaret', 8, () => 0, 163);
 
-  // DestroyCaret() — 0 bytes
-  user.register('DestroyCaret', 0, () => 0, 164);
 
-  // HideCaret(hWnd) — 2 bytes
-  user.register('HideCaret', 2, () => 0, 166);
 
-  // ShowCaret(hWnd) — 2 bytes
-  user.register('ShowCaret', 2, () => 0, 167);
 
   // SetCaretBlinkTime(uMSeconds) — 2 bytes
   user.register('SetCaretBlinkTime', 2, () => 0, 168);
@@ -1382,9 +1085,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
 
   // GetSysModalWindow() — 0 bytes
   user.register('GetSysModalWindow', 0, () => 0, 189);
-
-  // GetUpdateRect(hWnd, lpRect, bErase) — 8 bytes
-  user.register('GetUpdateRect', 8, () => 0, 190);
 
   // ChildWindowFromPoint(hWndParent, pt) — 6 bytes (2+4)
   user.register('ChildWindowFromPoint', 6, () => {
@@ -1459,8 +1159,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // EnumTaskWindows(hTask, lpEnumFunc, lParam) — 10 bytes (2+4+4)
   user.register('EnumTaskWindows', 10, () => 1, 225);
 
-  // GetNextDlgGroupItem(hDlg, hCtl, bPrevious) — 6 bytes
-  user.register('GetNextDlgGroupItem', 6, () => 0, 227);
 
   // GetSystemDebugState() — 0 bytes
   user.register('GetSystemDebugState', 0, () => 0, 231);
@@ -1477,8 +1175,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // GetOpenClipboardWindow() — 0 bytes
   user.register('GetOpenClipboardWindow', 0, () => 0, 248);
 
-  // GetAsyncKeyState(vKey) — 2 bytes
-  user.register('GetAsyncKeyState', 2, () => 0, 249);
 
   // ShowOwnedPopups(hWnd, fShow) — 4 bytes
   user.register('ShowOwnedPopups', 4, () => 0, 265);
@@ -1488,9 +1184,6 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
 
   // GetDesktopWindow() — already have 286, also add alias for name
   // (286 is already registered as ord_286)
-
-  // RedrawWindow(hWnd, lprcUpdate, hrgnUpdate, flags) — 10 bytes
-  user.register('RedrawWindow', 10, () => 1, 290);
 
   // LockWindowUpdate(hWndLock) — 2 bytes
   user.register('LockWindowUpdate', 2, () => 1, 294);

@@ -216,8 +216,6 @@ export function registerMisc(emu: Emulator): void {
     }
     return 0;
   });
-  user32.register('GrayStringA', 9, () => 1);
-  user32.register('TabbedTextOutA', 8, () => 0);
 
   // GetThreadDesktop(dwThreadId) → HDESK handle
   user32.register('GetThreadDesktop', 1, () => {

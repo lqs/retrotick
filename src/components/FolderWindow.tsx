@@ -4,11 +4,11 @@ import { MenuDropdown } from './win2k/MenuBar';
 import { DesktopIcon, INTERNAL_MIME, FOLDER_ICON_16 } from './DesktopIcon';
 import {
   getItemsInFolder, renameEntry,
-  isFolder, displayName, getFile, listFileMetadata,
+  isFolder, displayName, getFile,
   dispatchDesktopFilesChanged,
 } from '../lib/file-store';
 import { storeDroppedItems } from '../lib/dropped-files';
-import { isExeFile, openWithDefaultApp } from '../lib/file-utils';
+import { openStoredFile } from '../lib/open-program';
 import { useFolderTools } from '../hooks/useFolderTools';
 import type { ClipboardState } from '../hooks/useClipboard';
 import { useRubberBand } from '../hooks/useRubberBand';
@@ -266,29 +266,7 @@ export function FolderWindow({
     if (item.isFolder) {
       onOpenFolder(item.name);
     } else {
-      const data = await getFile(item.name);
-      if (!data) return;
-      const result = isExeFile(data, item.name);
-      if (result.ok && result.peInfo) {
-        // Only pre-load sibling DLLs (not all files) — everything else is lazy-loaded via onFileRequest
-        const metas = await listFileMetadata();
-        const dllExts = new Set(['dll', 'ocx', 'drv', 'vxd', 'cpl']);
-        const siblingDlls = metas.filter(m =>
-          m.name !== item.name && m.name.startsWith(prefix) && !m.name.slice(prefix.length).includes('/') &&
-          dllExts.has((m.name.split('.').pop() ?? '').toLowerCase()));
-        const additional = new Map<string, ArrayBuffer>();
-        await Promise.all(siblingDlls.map(async m => {
-          const buf = await getFile(m.name);
-          if (buf) additional.set(m.name, buf);
-        }));
-        const cleanPath = folderPath.replace(/\/+$/, '').replace(/\\+$/, '');
-        const fullPath = cleanPath + '/' + displayName(item.name);
-        onRunExe(data, result.peInfo, additional.size > 0 ? additional : undefined, fullPath);
-      } else {
-        const metas = await listFileMetadata();
-        const opened = await openWithDefaultApp(item.name, metas, onRunExe, getFile);
-        if (!opened) onViewResources(data, displayName(item.name));
-      }
+      await openStoredFile(item.name, onRunExe, { otherwise: data => onViewResources(data, displayName(item.name)) });
     }
   }
 

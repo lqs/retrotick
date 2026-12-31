@@ -6,6 +6,7 @@ import { registerKernelSelectors } from './selectors';
 import { registerKernelMemory } from './memory';
 import { registerKernelFile } from './file';
 import { registerKernelModule } from './module';
+import { registerLoadLibrary } from './load-library';
 import { registerKernelTask } from './task';
 import { registerKernelString } from './string';
 import { registerKernelAtom } from './atom';
@@ -30,9 +31,6 @@ export interface KernelState {
   /** Lazily created environment block and PSP, 0 until then */
   environmentSelector: number;
   pspSelector: number;
-  localSizes: Map<number, number>;
-  localLockCounts: Map<number, number>;
-  localRelocations?: Map<number, number>;
   atoms: AtomTable;
   moduleHandles: Map<string, number>;
   nextModuleHandle: number;
@@ -52,8 +50,6 @@ export function registerWin16Kernel(emu: Emulator): void {
     globalLockCount: new Map(),
     environmentSelector: 0,
     pspSelector: 0,
-    localSizes: new Map(),
-    localLockCounts: new Map(),
     atoms: new AtomTable(),
     moduleHandles: new Map(),
     nextModuleHandle: 2,
@@ -65,6 +61,7 @@ export function registerWin16Kernel(emu: Emulator): void {
   registerKernelSelectors(kernel, emu);
   registerKernelFile(kernel, emu);
   registerKernelModule(kernel, emu, state);
+  registerLoadLibrary(kernel, emu);
   registerKernelTask(kernel, emu, state);
   registerKernelString(kernel, emu, state);
   registerKernelAtom(kernel, emu, state);

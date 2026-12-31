@@ -1,3 +1,4 @@
+import { invalidate } from '../../update-area';
 import type { Emulator, Win16Module } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import type { Win16UserHelpers } from './index';
@@ -8,7 +9,6 @@ import { dcGetImageData, dcPutImageData } from '../../emu-window';
 const s16 = (v: number): number => (v << 16) >> 16;
 
 const WS_CHILD = 0x40000000;
-const NULLREGION = 1;
 const SIMPLEREGION = 2;
 
 const SW_SCROLLCHILDREN = 0x0001;
@@ -46,8 +46,7 @@ export function registerWin16UserScroll(emu: Emulator, user: Win16Module, h: Win
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     if (!wnd) return 0;
     if (!lpRect) moveChildren(wnd, s16(dx), s16(dy));
-    wnd.needsPaint = true;
-    wnd.needsErase = true;
+    invalidate(wnd, null, true);
     return 1;
   }, 61);
 
@@ -58,7 +57,7 @@ export function registerWin16UserScroll(emu: Emulator, user: Win16Module, h: Win
     if (!wnd) return 0; // ERROR
     if (flags & SW_SCROLLCHILDREN) moveChildren(wnd, s16(dx), s16(dy));
     if (flags & SW_INVALIDATE) {
-      wnd.needsPaint = true;
+      invalidate(wnd);
       if (flags & SW_ERASE) wnd.needsErase = true;
     }
     if (lpUpdate) h.writeRect(emu.resolveFarPtr(lpUpdate), 0, 0, wnd.width, wnd.height);
@@ -133,13 +132,4 @@ export function registerWin16UserScroll(emu: Emulator, user: Win16Module, h: Win
 
   // Ordinal 267: ShowScrollBar(hWnd, nBar, bShow) — 6 bytes
   user.register('ShowScrollBar', 6, () => 0, 267);
-
-  // Ordinal 237: GetUpdateRgn(hWnd, hRgn, bErase) — 6 bytes
-  user.register('GetUpdateRgn', 6, () => {
-    const [hWnd] = emu.readPascalArgs16([2, 2, 2]);
-    return emu.handles.get<WindowInfo>(hWnd)?.needsPaint ? SIMPLEREGION : NULLREGION;
-  }, 237);
-
-  // Ordinal 238: ExcludeUpdateRgn(hDC, hWnd) — 4 bytes
-  user.register('ExcludeUpdateRgn', 4, () => SIMPLEREGION, 238);
 }

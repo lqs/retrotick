@@ -26,7 +26,7 @@ x86 code runs on [v86](https://github.com/copy/v86), which compiles it to WebAss
 | DOS extenders | DJGPP programs load the real CWSDPMI, which runs inside the emulator |
 | Windows CE (ARM) | A small separate ARM interpreter; only basic programs work |
 
-Windows and controls are drawn with Canvas and HTML. DirectDraw surfaces go to a canvas, DirectSound is mixed into Web Audio, OpenGL 1.x is translated to WebGL2, and Direct3D 6 is drawn in software. MIDI music is played by a built-in General MIDI and GS synthesizer that computes all of its sounds from formulas. DOS programs get VGA, Sound Blaster, AdLib, Gravis Ultrasound, PC speaker, EMS and XMS. Files, the registry and INI settings are kept in IndexedDB, so saved games survive a reload.
+Windows and controls are drawn with Canvas and HTML. DirectDraw surfaces go to a canvas, DirectSound is mixed into Web Audio, OpenGL 1.x is translated to WebGL2, and Direct3D 6 is drawn in software. MIDI music is played by a built-in General MIDI and GS synthesizer. It has no recordings in it: every note is computed, partial by partial, from measurements of real instruments that take up 100 KB. DOS programs get VGA, Sound Blaster, AdLib, Gravis Ultrasound, PC speaker, EMS and XMS. Files, the registry and INI settings are kept in IndexedDB, so saved games survive a reload.
 
 It also opens `.hlp` files, and shows the icons, dialogs, menus and other resources inside an executable.
 

@@ -171,14 +171,15 @@ export function visiblePart(emu: Emulator, wnd: WindowInfo, root: WindowInfo, si
     const inset = clientInset(cur), [left, top, right, bottom] = outer(cur);
     visible = cur.visible ? visible.map(box => intersect(box, [left + inset.x, top + inset.y, right - inset.right, bottom - inset.bottom])).filter(box => !isEmpty(box)) : [];
     if (cur.style & WS_CLIPSIBLINGS) {
-      for (const hwnd of parent.childList ?? []) { // from the top down
+      const children = parent.childList ?? [];
+      for (const hwnd of cur.win16 ? [...children].reverse() : children) { // from the top down
         if (hwnd === cur.hwnd || !visible.length) break;
         const sibling = emu.handles.get<WindowInfo>(hwnd);
         if (sibling?.visible) visible = subtract(visible, outer(sibling));
       }
     }
     x = left + inset.x;
-    y = top + inset.y;
+    y = top + inset.y + Math.round(Math.max(0, (cur.internalHeight ?? 0) - cur.height) / 2);
     parent = cur;
   }
   if (wnd.style & WS_CLIPCHILDREN) {

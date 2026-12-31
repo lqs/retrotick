@@ -1,28 +1,22 @@
+import { findNEResource } from './ne-resources';
 import { invalidate, updateArea, validate } from './update-area';
 import { decodeDibRow, encodeDibRow, strideOf } from './win32/gdi32/dib-pixels';
 import type { Emulator } from './emulator';
 import type { DCInfo, BitmapInfo, BrushInfo, PenInfo } from './win32/gdi32/index';
 import type { WindowInfo } from './win32/user32/index';
-import { OPAQUE, SYS_COLORS, COLOR_BTNFACE, WS_CHILD } from './win32/types';
+import { SYS_COLORS, COLOR_BTNFACE } from './win32/types';
 import { decodeDib } from '../pe/decode-dib';
 import { rvaToFileOffset } from '../pe/read';
 import { renderChildControls } from './emu-render';
-import { getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
+import { getClientSize, takesScreen } from './win32/user32/_helpers';
 import { emuFindResourceEntryForModule } from './emu-load';
 import { getWin32WindowDC, releaseWin32DC, updateWindowDC } from './win32/gdi32/window-dc';
 import { resetSurface } from './window-surface';
-import { isSecondaryWindow, isModalDialog, topLevelOf } from './win32/user32/top-level';
-
-// Track DCs that have canvas state saved (child window translate)
-const childDCSet = new Set<number>();
-// Track DCs that have WS_CLIPCHILDREN state saved
-const clipChildrenDCSet = new Set<number>();
-
-// A special thunk for SEH handler dispatch return
+import { topLevelOf } from './win32/user32/top-level';
 
 export function getDC(emu: Emulator, hdc: number): DCInfo | null {
   const dc = emu.handles.get<DCInfo>(hdc);
-  if (dc && !emu.isNE && emu.windowDCs.get(dc.hwnd) === hdc) updateWindowDC(emu, dc);
+  if (dc && emu.windowDCs.get(dc.hwnd) === hdc) updateWindowDC(emu, dc);
   return dc;
 }
 
@@ -30,13 +24,6 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
   const prevMain = emu.mainWindow;
   emu.mainWindow = hwnd;
   console.log(`[WND] Main window promoted to 0x${hwnd.toString(16)} class="${wnd.classInfo.className}" title="${wnd.title}" (prev=0x${prevMain.toString(16)})`);
-
-  // Clear the old cached DC for this hwnd so getWindowDC will create a new one with the real canvas
-  const oldDC = emu.isNE ? emu.windowDCs.get(hwnd) : undefined;
-  if (oldDC) {
-    emu.handles.free(oldDC);
-    emu.windowDCs.delete(hwnd);
-  }
 
   // Resize canvas
   if (emu.canvas && wnd.width > 0 && wnd.height > 0) {
@@ -69,7 +56,9 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
 export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   if (!emu.canvas) return;
   // Whatever size a full-screen window has, the screen is what can be seen of it
-  if (emu.handles.get<WindowInfo>(emu.mainWindow)?.fullscreen) { cw = emu.screenWidth; ch = emu.screenHeight; }
+  const main = emu.handles.get<WindowInfo>(emu.mainWindow);
+  if (main?.fullscreen) { cw = emu.screenWidth; ch = emu.screenHeight; }
+  else if (main && takesScreen(emu, main)) { cw = Math.min(cw, emu.screenWidth); ch = Math.min(ch, emu.screenHeight); }
   // Preserve existing content across resize (canvas.width= clears it)
   const oldW = emu.canvas.width;
   const oldH = emu.canvas.height;
@@ -94,253 +83,23 @@ export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   const oldDC = emu.windowDCs.get(emu.mainWindow);
   if (oldDC) {
     const dc = emu.handles.get<DCInfo>(oldDC);
-    if (dc && !emu.isNE) updateWindowDC(emu, dc);
-    else if (dc) {
-      dc.canvas = emu.canvas;
-      dc.ctx = emu.canvasCtx;
-    }
+    if (dc) updateWindowDC(emu, dc);
   }
-}
-
-// Check if hwnd is a descendant of the main window
-function isDescendantOfMain(emu: Emulator, hwnd: number): boolean {
-  let cur = emu.handles.get<WindowInfo>(hwnd);
-  while (cur && cur.parent) {
-    if (cur.parent === emu.mainWindow) return true;
-    cur = emu.handles.get<WindowInfo>(cur.parent);
-  }
-  return false;
-}
-
-// Calculate screen-space origin relative to main window's client area
-function getWindowOrigin(emu: Emulator, hwnd: number): { x: number; y: number } {
-  let x = 0, y = 0;
-  let cur = emu.handles.get<WindowInfo>(hwnd);
-  while (cur && cur.hwnd !== emu.mainWindow) {
-    x += cur.x || 0;
-    y += cur.y || 0;
-    if (!cur.parent) break;
-    const parent = emu.handles.get<WindowInfo>(cur.parent);
-    // Add non-client offset for parents with caption/frame (e.g. MDI children)
-    // Child windows are positioned relative to the parent's client area, so we need
-    // to offset by the parent's non-client area (border + caption)
-    if (parent && parent.hwnd !== emu.mainWindow) {
-      const { bw, captionH } = getNonClientMetrics(parent.style, !!parent.hMenu, emu.isNE);
-      x += bw;
-      y += bw + captionH;
-    }
-    cur = parent;
-  }
-  return { x, y };
-}
-
-/** The secondary window whose surface holds hwnd (a descendant of it), if any */
-function popupHost(emu: Emulator, hwnd: number): WindowInfo | null {
-  const cur = topLevelOf(emu, hwnd);
-  return cur && cur.hwnd !== hwnd && cur.hwnd !== emu.mainWindow && cur.domCanvas ? cur : null;
-}
-
-/** True if hwnd belongs to a top-level window that must not show on the main canvas */
-function isOffMainCanvas(emu: Emulator, hwnd: number): boolean {
-  const top = topLevelOf(emu, hwnd);
-  if (!top || top.hwnd === emu.mainWindow) return false;
-  return isSecondaryWindow(emu, top.hwnd, top) || isModalDialog(emu, top.hwnd) || (top.hwnd !== hwnd && !top.visible);
-}
-
-/** Client-area position of a window inside the client area of its top-level ancestor */
-function originInHost(emu: Emulator, hwnd: number, host: WindowInfo): { x: number; y: number } {
-  let x = 0, y = 0;
-  let cur = emu.handles.get<WindowInfo>(hwnd);
-  while (cur && cur !== host) {
-    x += cur.x || 0;
-    y += cur.y || 0;
-    cur = emu.handles.get<WindowInfo>(cur.parent);
-  }
-  return { x, y };
-}
-
-export function getWindowDC(emu: Emulator, hwnd: number): number {
-  if (!emu.isNE) return getWin32WindowDC(emu, hwnd);
-  const wnd = emu.handles.get<WindowInfo>(hwnd);
-  const hasDomCanvas = wnd?.domCanvas != null;
-  const host = hasDomCanvas ? null : popupHost(emu, hwnd);
-  const offMain = isOffMainCanvas(emu, hwnd);
-  const isDescendant = wnd && !offMain && hwnd !== emu.mainWindow && isDescendantOfMain(emu, hwnd);
-  // A secondary window gets a surface of its own from the UI; until then it and
-  // its children draw off screen. Other popups draw on the main canvas.
-  const isPopup = wnd && !offMain && hwnd !== emu.mainWindow && !isDescendant && wnd.visible && emu.canvas && emu.canvasCtx;
-  // A window with its own DOM canvas is drawn on directly (no translate)
-  const needsTranslate = !hasDomCanvas && (host || isDescendant || isPopup);
-
-  const existing = emu.windowDCs.get(hwnd);
-  if (existing && !needsTranslate && !hasDomCanvas) {
-    // The window may have been on the main canvas before it was hidden or demoted
-    const dc = getDC(emu, existing);
-    if (dc && wnd && hwnd !== emu.mainWindow && dc.canvas === emu.canvas) {
-      dc.canvas = new OffscreenCanvas(Math.max(1, wnd.width | 0), Math.max(1, wnd.height | 0));
-      dc.ctx = dc.canvas.getContext('2d')!;
-      dc.ctx.imageSmoothingEnabled = false;
-    }
-    return existing;
-  }
-
-  // For child windows sharing the main canvas, reuse existing DC (preserving
-  // app-set attributes like textColor, selectedBrush) but refresh the canvas
-  // state (save/transform/clip) which must be balanced per GetDC/ReleaseDC.
-  if (existing && needsTranslate && wnd) {
-    if (childDCSet.has(existing)) {
-      releaseChildDC(emu, existing);
-    }
-    const dc = getDC(emu, existing);
-    if (dc) {
-      dc.canvas = host ? host.domCanvas! : emu.canvas!;
-      dc.ctx = host ? host.domCanvas!.getContext('2d')! : emu.canvasCtx!;
-      const origin = host ? originInHost(emu, hwnd, host)
-        : isPopup ? { x: wnd.x || 0, y: wnd.y || 0 } : getWindowOrigin(emu, hwnd);
-      let ccsYOffset = 0;
-      const internalH = (wnd as any)._ccsInternalHeight;
-      if (internalH && internalH > wnd.height) {
-        ccsYOffset = Math.round((internalH - wnd.height) / 2);
-      }
-      dc.ctx.save();
-      dc.ctx.setTransform(1, 0, 0, 1, origin.x, origin.y + ccsYOffset);
-      dc.ctx.beginPath();
-      dc.ctx.rect(0, -ccsYOffset, wnd.width, wnd.height);
-      dc.ctx.clip();
-      childDCSet.add(existing);
-      return existing;
-    }
-  }
-
-  // Free old DC for domCanvas windows
-  if (existing && hasDomCanvas) {
-    // A top-level window keeps its DC (and the attributes set on it) between calls
-    const dc = getDC(emu, existing);
-    if (dc && dc.canvas === wnd!.domCanvas && !(wnd!.style & WS_CHILD)) return existing;
-    if (childDCSet.has(existing)) {
-      releaseChildDC(emu, existing);
-    }
-    emu.handles.free(existing);
-    emu.windowDCs.delete(hwnd);
-  }
-
-  if (!wnd && hwnd !== 0) return 0;
-
-  let canvas: HTMLCanvasElement | OffscreenCanvas;
-  let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-
-  // Main window, descendants, and visible popups draw on the real canvas
-  if (hwnd === emu.mainWindow || hwnd === 0) {
-    canvas = emu.canvas!;
-    ctx = emu.canvasCtx!;
-  } else if (hasDomCanvas) {
-    // Per-control companion canvas — draw directly (no translate needed)
-    canvas = wnd!.domCanvas!;
-    ctx = wnd!.domCanvas!.getContext('2d')!;
-    ctx.imageSmoothingEnabled = false;
-  } else if (needsTranslate) {
-    canvas = host ? host.domCanvas! : emu.canvas!;
-    ctx = host ? host.domCanvas!.getContext('2d')! : emu.canvasCtx!;
-  } else {
-    const w = wnd ? Math.max(1, wnd.width | 0) : 1;
-    const h = wnd ? Math.max(1, wnd.height | 0) : 1;
-    const oc = new OffscreenCanvas(w, h);
-    canvas = oc;
-    ctx = oc.getContext('2d')!;
-    ctx.imageSmoothingEnabled = false;
-  }
-
-  const dc: DCInfo = {
-    canvas, ctx, hwnd,
-    selectedBitmap: 0,
-    selectedPen: emu.isNE ? 0x8007 : 0x80000007,    // BLACK_PEN
-    selectedBrush: emu.isNE ? 0x8000 : 0x80000000,  // WHITE_BRUSH
-    selectedFont: 0, selectedPalette: 0,
-    textColor: 0, bkColor: 0xFFFFFF, bkMode: OPAQUE,
-    penPosX: 0, penPosY: 0, rop2: 13,
-  };
-  const hdc = emu.handles.alloc('dc', dc);
-  emu.windowDCs.set(hwnd, hdc);
-  // For windows sharing the main canvas, apply coordinate offset and clip
-  if (needsTranslate && wnd) {
-    const origin = host ? originInHost(emu, hwnd, host)
-        : isPopup ? { x: wnd.x || 0, y: wnd.y || 0 } : getWindowOrigin(emu, hwnd);
-    let ccsYOffset = 0;
-    const internalH = (wnd as any)._ccsInternalHeight;
-    if (internalH && internalH > wnd.height) {
-      ccsYOffset = Math.round((internalH - wnd.height) / 2);
-    }
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, origin.x, origin.y + ccsYOffset);
-    ctx.beginPath();
-    ctx.rect(0, -ccsYOffset, wnd.width, wnd.height);
-    ctx.clip();
-    // Fill CCS toolbar background — the DC is shifted down so the top strip
-    // would otherwise show the canvas background color instead of BTNFACE.
-    if (ccsYOffset > 0) {
-      const bf = SYS_COLORS[COLOR_BTNFACE];
-      ctx.fillStyle = `rgb(${bf & 0xFF},${(bf >> 8) & 0xFF},${(bf >> 16) & 0xFF})`;
-      ctx.fillRect(0, -ccsYOffset, wnd.width, wnd.height);
-    }
-    childDCSet.add(hdc);
-  }
-  return hdc;
-}
-
-const WS_CLIPCHILDREN = 0x02000000;
-
-function applyClipChildren(emu: Emulator, hwnd: number, wnd: WindowInfo | null, hdc: number): void {
-  // Win32 DCs always leave the children out
-  if (!emu.isNE || !wnd || !(wnd.style & WS_CLIPCHILDREN) || !wnd.childList || hwnd !== emu.mainWindow) return;
-  const dc = getDC(emu, hdc);
-  if (!dc) return;
-
-  // Collect visible child rects
-  const childRects: { x: number; y: number; w: number; h: number }[] = [];
-  for (const childHwnd of wnd.childList) {
-    const child = emu.handles.get<WindowInfo>(childHwnd);
-    if (!child || !child.visible) continue;
-    childRects.push({ x: child.x, y: child.y, w: child.width, h: child.height });
-  }
-  if (childRects.length === 0) return;
-
-  dc.ctx.save();
-  clipChildrenDCSet.add(hdc);
-
-  // Create a clip path that is the canvas rect minus child rects
-  // Using evenodd: outer rect CW + child rects CW will clip out the children
-  const cw = dc.canvas.width;
-  const ch = dc.canvas.height;
-  dc.ctx.beginPath();
-  dc.ctx.rect(0, 0, cw, ch);
-  for (const r of childRects) {
-    // Draw child rect in reverse winding (CCW) for evenodd clipping
-    dc.ctx.moveTo(r.x, r.y);
-    dc.ctx.lineTo(r.x, r.y + r.h);
-    dc.ctx.lineTo(r.x + r.w, r.y + r.h);
-    dc.ctx.lineTo(r.x + r.w, r.y);
-    dc.ctx.closePath();
-  }
-  dc.ctx.clip('evenodd');
 }
 
 /** `erase`: whether to fill the window with the background of its class */
 export function beginPaint(emu: Emulator, hwnd: number, erase = true): number {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
-  if (wnd && !emu.isNE) {
+  if (wnd) {
     const area = updateArea(wnd);
     wnd.paintArea = area.length ? area : undefined;
     validate(wnd);
   }
-  const hdc = getWindowDC(emu, hwnd);
+  const hdc = getWin32WindowDC(emu, hwnd);
   // Validate the region — clear needsPaint to prevent infinite WM_PAINT loop
   if (wnd) { wnd.needsPaint = false; wnd.needsErase = false; wnd.painting = true; }
   // Signal to DispatchMessage that BeginPaint was called (so it doesn't duplicate overlay notifications)
   emu._dispatchPaintUsedBeginPaint = true;
-
-  // Apply WS_CLIPCHILDREN: clip out visible child windows on main window DC
-  // Must be applied before erase so child areas are protected
-  applyClipChildren(emu, hwnd, wnd, hdc);
 
   // Erase background: for dialogs, use COLOR_BTNFACE (WM_CTLCOLORDLG default);
   // for regular windows, use the class brush
@@ -370,15 +129,8 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
   if (wnd) wnd.paintArea = undefined;
 
-  // Restore WS_CLIPCHILDREN clip before rendering children
   const hdc = emu.windowDCs.get(hwnd);
-  if (hdc && clipChildrenDCSet.has(hdc)) {
-    const dc = getDC(emu, hdc);
-    if (dc) dc.ctx.restore();
-    clipChildrenDCSet.delete(hdc);
-  }
-  // Restore canvas state for child windows
-  if (hdc) releaseChildDC(emu, hdc);
+  if (hdc) releaseWin32DC(emu, hdc);
 
   // After paint completes, render child controls on top
   renderChildControls(emu, hwnd);
@@ -389,31 +141,13 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
   // so they draw on top of the main window's content
   if (hwnd === emu.mainWindow) {
     for (const [h, w] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-      if (w && w.visible && h !== emu.mainWindow && !isDescendantOfMain(emu, h) && w.wndProc) {
+      if (w && w.visible && h !== emu.mainWindow && topLevelOf(emu, h)?.hwnd !== emu.mainWindow && w.wndProc) {
         invalidate(w);
       }
     }
   }
 }
 
-export function releaseChildDC(emu: Emulator, hdc: number): void {
-  if (!emu.isNE) { releaseWin32DC(emu, hdc); return; }
-  if (childDCSet.has(hdc)) {
-    const dc = getDC(emu, hdc);
-    if (dc) {
-      // Like Wine's reset_dc_state: pop ALL saves made via SaveDC on this DC,
-      // then pop the one from getWindowDC (translate+clip).
-      // The x86 code may call SaveDC without matching RestoreDC — Windows
-      // automatically discards all saved states when the DC is released.
-      const extraSaves = dc.saveLevel || 0;
-      for (let i = 0; i < extraSaves; i++) dc.ctx.restore();
-      dc.saveLevel = 0;
-      // Pop the getWindowDC's own save (translate + clip)
-      dc.ctx.restore();
-    }
-    childDCSet.delete(hdc);
-  }
-}
 
 /**
  * Read destination pixels at transform-aware canvas coordinates.
@@ -587,33 +321,25 @@ export function getPen(emu: Emulator, handle: number): PenInfo | null {
   return emu.handles.get<PenInfo>(handle);
 }
 
-export function loadBitmapResource(emu: Emulator, resourceId: number): number {
+export function loadBitmapResource(emu: Emulator, resourceId: number, instance = 0): number {
   // Check cache (verify handle still valid — app may have called DeleteObject)
-  const cached = emu.bitmapCache.get(resourceId);
+  const cacheKey = ((instance << 16) | resourceId) >>> 0;
+  const cached = emu.bitmapCache.get(cacheKey);
   if (cached) {
     if (emu.handles.get(cached)) return cached;
-    emu.bitmapCache.delete(resourceId);
+    emu.bitmapCache.delete(cacheKey);
   }
 
   // NE (16-bit) path: look up in NE resource table (exe first, then DLLs)
   if (emu.isNE && emu.ne) {
-    // Search exe resources
-    let entry = emu.ne.resources.find(r => r.typeID === 2 && r.id === resourceId);
-    let srcBuf = emu.arrayBuffer;
-    // If not found in exe, search loaded NE DLLs
-    if (!entry) {
-      for (const dllInfo of emu.neDllResources) {
-        entry = dllInfo.resources.find(r => r.typeID === 2 && r.id === resourceId);
-        if (entry) { srcBuf = dllInfo.arrayBuffer; break; }
-      }
-    }
-    if (!entry) return 0;
+    const found = findNEResource(emu, instance, r => r.typeID === 2 && r.id === resourceId);
+    if (!found) return 0;
     try {
-      const dibData = new Uint8Array(srcBuf, entry.fileOffset, entry.length);
+      const dibData = new Uint8Array(found.file, found.entry.fileOffset, found.entry.length);
       const { canvas, ctx, imageData, width, height } = decodeDib(dibData);
       const bmp: BitmapInfo = { width, height, canvas, ctx, imageData };
       const hBitmap = emu.handles.alloc('bitmap', bmp);
-      emu.bitmapCache.set(resourceId, hBitmap);
+      emu.bitmapCache.set(cacheKey, hBitmap);
       // console.log(`[NE] Loaded bitmap resource ${resourceId}: ${width}x${height} → handle ${hBitmap}`);
       return hBitmap;
     } catch (e: unknown) {
@@ -642,7 +368,7 @@ export function loadBitmapResource(emu: Emulator, resourceId: number): number {
 
     const bmp: BitmapInfo = { width, height, canvas, ctx, imageData };
     const hBitmap = emu.handles.alloc('bitmap', bmp);
-    emu.bitmapCache.set(resourceId, hBitmap);
+    emu.bitmapCache.set(cacheKey, hBitmap);
     return hBitmap;
   } catch (e: unknown) {
     console.warn(`Failed to load bitmap resource ${resourceId}: ${e instanceof Error ? e.message : String(e)}`);
@@ -746,34 +472,28 @@ export function loadBitmapResourceFromModule(emu: Emulator, hInstance: number, r
   return 0;
 }
 
-export function loadBitmapResourceByName(emu: Emulator, name: string): number {
+export function loadBitmapResourceByName(emu: Emulator, name: string, instance = 0): number {
   const nameUpper = name.toUpperCase();
 
   // Check cache first
-  const cached = emu.bitmapNameCache?.get(nameUpper);
+  const cacheKey = `${instance}:${nameUpper}`;
+  const cached = emu.bitmapNameCache?.get(cacheKey);
   if (cached) {
     if (emu.handles.get(cached)) return cached;
-    emu.bitmapNameCache!.delete(nameUpper);
+    emu.bitmapNameCache!.delete(cacheKey);
   }
 
   // NE (16-bit) path: search NE resource table by name
   if (emu.isNE && emu.ne) {
-    let entry = emu.ne.resources.find(r => r.typeID === 2 && r.name && r.name.toUpperCase() === nameUpper);
-    let srcBuf = emu.arrayBuffer;
-    if (!entry) {
-      for (const dllInfo of emu.neDllResources) {
-        entry = dllInfo.resources.find(r => r.typeID === 2 && r.name && r.name.toUpperCase() === nameUpper);
-        if (entry) { srcBuf = dllInfo.arrayBuffer; break; }
-      }
-    }
-    if (!entry) return 0;
+    const found = findNEResource(emu, instance, r => r.typeID === 2 && r.name?.toUpperCase() === nameUpper);
+    if (!found) return 0;
     try {
-      const dibData = new Uint8Array(srcBuf, entry.fileOffset, entry.length);
+      const dibData = new Uint8Array(found.file, found.entry.fileOffset, found.entry.length);
       const { canvas, ctx, imageData, width, height } = decodeDib(dibData);
       const bmp: BitmapInfo = { width, height, canvas, ctx, imageData };
       const hBitmap = emu.handles.alloc('bitmap', bmp);
       if (!emu.bitmapNameCache) emu.bitmapNameCache = new Map();
-      emu.bitmapNameCache.set(nameUpper, hBitmap);
+      emu.bitmapNameCache.set(cacheKey, hBitmap);
       console.log(`[NE] Loaded bitmap resource "${name}": ${width}x${height} → handle ${hBitmap}`);
       return hBitmap;
     } catch (e: unknown) {
@@ -803,7 +523,7 @@ export function loadBitmapResourceByName(emu: Emulator, name: string): number {
     const bmp: BitmapInfo = { width, height, canvas, ctx, imageData };
     const hBitmap = emu.handles.alloc('bitmap', bmp);
     if (!emu.bitmapNameCache) emu.bitmapNameCache = new Map();
-    emu.bitmapNameCache.set(nameUpper, hBitmap);
+    emu.bitmapNameCache.set(cacheKey, hBitmap);
     console.log(`[PE] Loaded bitmap resource "${name}": ${width}x${height}`);
     return hBitmap;
   } catch (e: unknown) {

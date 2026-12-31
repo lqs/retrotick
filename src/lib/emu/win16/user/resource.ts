@@ -1,5 +1,6 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import { loadCursor } from '../../win32/user32/cursor';
+import { loadNEString } from '../../ne-resources';
 import type { Win16UserHelpers } from './index';
 
 // Win16 USER module — Resource loading
@@ -14,19 +15,6 @@ export function registerWin16UserResource(emu: Emulator, user: Win16Module, h: W
   }, 173);
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 174: LoadIcon(hInstance, lpIconName_ptr) — 6 bytes (2+4)
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('LoadIcon', 6, () => {
-    const [hInstance, lpIconName] = emu.readPascalArgs16([2, 4]);
-    const iconId = lpIconName < 0x10000 ? lpIconName : 0;
-    if (iconId) {
-      const hIcon = emu.loadIconResource(iconId);
-      if (hIcon) return hIcon;
-    }
-    return 1; // fallback handle
-  }, 174);
-
-  // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 175: LoadBitmap(hInstance, lpBitmapName_ptr) — 6 bytes
   // ───────────────────────────────────────────────────────────────────────────
   user.register('LoadBitmap', 6, () => {
@@ -35,16 +23,16 @@ export function registerWin16UserResource(emu: Emulator, user: Win16Module, h: W
     const off = lpBitmapName & 0xFFFF;
     if (seg === 0) {
       // Integer resource ID
-      return emu.loadBitmapResource(off) || off || 1;
+      return emu.loadBitmapResource(off, hInstance) || off || 1;
     } else {
       // Far pointer to string name
       const linear = emu.resolveFarPtr(lpBitmapName);
       const name = emu.memory.readCString(linear);
       // Try string name first, then try parsing trailing number as integer resource ID
-      let result = emu.loadBitmapResourceByName(name);
+      let result = emu.loadBitmapResourceByName(name, hInstance);
       if (!result) {
         const match = name.match(/\d+$/);
-        if (match) result = emu.loadBitmapResource(parseInt(match[0], 10));
+        if (match) result = emu.loadBitmapResource(parseInt(match[0], 10), hInstance);
       }
       return result || 1;
     }
@@ -55,13 +43,8 @@ export function registerWin16UserResource(emu: Emulator, user: Win16Module, h: W
   // ───────────────────────────────────────────────────────────────────────────
   user.register('LoadString', 10, () => {
     const [hInstance, uID, lpBuffer, nBufferMax] = emu.readPascalArgs16([2, 2, 4, 2]);
-    const str = emu.loadNEString(uID);
-    // console.log(`[WIN16] LoadString id=${uID} → "${str}" (maxLen=${nBufferMax})`);
+    const str = loadNEString(emu, hInstance, uID);
     return emu.memory.writeAnsi(lpBuffer, str, nBufferMax);
   }, 176);
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 177: LoadAccelerators(hInstance, lpTableName) — 6 bytes (2+4)
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('LoadAccelerators', 6, () => 1, 177);
 }

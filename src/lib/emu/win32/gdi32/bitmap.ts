@@ -5,14 +5,16 @@ import type { BitmapInfo } from './types';
 import {
   SRCCOPY, NOTSRCCOPY, SRCPAINT, SRCAND, SRCINVERT, BLACKNESS, WHITENESS, DSTINVERT,
   DSNA, PSDPXAX,
-  SIZEOF_BITMAP,
+  DIB_PAL_COLORS,
 } from '../types';
 import type { DCInfo } from './types';
+import { SYSTEM_PALETTE } from '../../device-palette';
 import { colorToCSS, disableSmoothing } from './_helpers';
 import { decodeDib } from '../../../pe/decode-dib';
-import { decodeDibRow, encodeDibRow, readMasks, strideOf, packedDib } from './dib-pixels';
+import { decodeDibRow, readMasks, strideOf, packedDib } from './dib-pixels';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
-import { resolvePaletteColors } from './palette';
+import { convertedPixels } from './monochrome';
+import { dibColors } from './dib-colors';
 import { drawWithRop2, rectBounds, rop3ToRop2, R2_COPYPEN, R2_NOT } from '../../gdi-rop2';
 import { stretchBlt } from '../../stretch';
 
@@ -55,10 +57,10 @@ export function registerBitmap(emu: Emulator): void {
     const ctx = canvas.getContext('2d')!;
     disableSmoothing(ctx);
     const monochrome = (nPlanes === 1 && nBitCount === 1);
-    if (bits && nPlanes === 1 && (monochrome || nBitCount >= 16)) {
+    if (bits && nPlanes === 1) {
       const stride = Math.ceil(width * nBitCount / 16) * 2, raw = emu.memory.slice(bits, stride * height);
       const image = ctx.createImageData(width, height);
-      for (let y = 0; y < height; y++) decodeDibRow(raw, y * stride, 0, width, nBitCount, undefined, MONO_COLORS, image.data, y * width * 4);
+      for (let y = 0; y < height; y++) decodeDibRow(raw, y * stride, 0, width, nBitCount, undefined, monochrome ? MONO_COLORS : [...SYSTEM_PALETTE], image.data, y * width * 4);
       ctx.putImageData(image, 0, 0);
     }
     return emu.handles.alloc('bitmap', { width, height, canvas, ctx, monochrome });
@@ -91,15 +93,7 @@ export function registerBitmap(emu: Emulator): void {
 
     // Capture the color table for paletted DIBs (follows the header)
     let dibColorTable: number[] | undefined;
-    if (bpp <= 8) {
-      const biSize = emu.memory.readU32(bmiPtr);
-      const biClrUsed = emu.memory.readU32(bmiPtr + 32);
-      const numColors = biClrUsed || (1 << bpp);
-      dibColorTable = [];
-      for (let i = 0; i < numColors; i++) {
-        dibColorTable.push(emu.memory.readU32(bmiPtr + biSize + i * 4));
-      }
-    }
+    if (bpp <= 8) dibColorTable = dibColors(emu, _hdc, bmiPtr, _usage);
 
     const canvas = new OffscreenCanvas(w, h);
     const ctx = canvas.getContext('2d')!;
@@ -112,15 +106,20 @@ export function registerBitmap(emu: Emulator): void {
     return emu.handles.alloc('bitmap', bmp);
   });
 
-  // GetDIBColorTable(hdc, iStart, cEntries, prgbq) — returns number of entries
-  gdi32.register('GetDIBColorTable', 4, () => {
-    const _hdc = emu.readArg(0);
-    const _iStart = emu.readArg(1);
-    const _cEntries = emu.readArg(2);
-    const _prgbq = emu.readArg(3);
-    // No color table stored — return 0 entries
-    return 0;
-  });
+  /** The entries of a DIB section's color table that a call is about: (hdc, first, count, RGBQUADs) */
+  const colorEntries = (change: boolean) => () => {
+    const table = emu.handles.get<BitmapInfo>(emu.getDC(emu.readArg(0))?.selectedBitmap ?? 0)?.dibColorTable;
+    const first = emu.readArg(1), at = emu.readArg(3);
+    if (!table) return 0;
+    const count = Math.max(0, Math.min(emu.readArg(2), table.length - first));
+    for (let i = 0; i < count; i++) {
+      if (change) table[first + i] = emu.memory.readU32(at + i * 4) & 0xFFFFFF;
+      else emu.memory.writeU32(at + i * 4, table[first + i]);
+    }
+    return count;
+  };
+  gdi32.register('GetDIBColorTable', 4, colorEntries(false));
+  gdi32.register('SetDIBColorTable', 4, colorEntries(true));
 
   gdi32.register('CreateDIBitmap', 6, () => {
     // CreateDIBitmap(hdc, lpbmih, fdwInit, lpbInit, lpbmi, fuUsage)
@@ -133,7 +132,7 @@ export function registerBitmap(emu: Emulator): void {
 
     const CBM_INIT = 0x4;
     if ((fdwInit & CBM_INIT) && lpbInit && lpbmi) {
-      const { width, height, canvas, ctx } = decodeDib(packedDib(emu, lpbmi, lpbInit));
+      const { width, height, canvas, ctx } = decodeDib(packedDib(emu, lpbmi, lpbInit, dibColors(emu, _hdc, lpbmi, _fuUsage), _fuUsage === DIB_PAL_COLORS));
       return emu.handles.alloc('bitmap', { width, height, canvas, ctx });
     }
     let width = 1, height = 1;
@@ -166,35 +165,16 @@ export function registerBitmap(emu: Emulator): void {
     if (!dc || !bitsPtr || !bmiPtr) return 0;
 
     // Read BITMAPINFOHEADER
-    const biSize = emu.memory.readU32(bmiPtr);
     const biWidth = Math.abs(emu.memory.readI32(bmiPtr + 4));
     const biHeight = emu.memory.readI32(bmiPtr + 8);
     const biBitCount = emu.memory.readU16(bmiPtr + 14);
-    const biClrUsed = emu.memory.readU32(bmiPtr + 32);
     const isBottomUp = biHeight > 0;
     const absHeight = Math.abs(biHeight);
 
     const masks = readMasks(emu.memory, bmiPtr);
     if (!masks) return 0;
 
-    // Build palette for indexed formats
-    const numColors = biClrUsed || (biBitCount <= 8 ? (1 << biBitCount) : 0);
-    let palette: [number, number, number][];
-    if (fuUsage === 1 && numColors > 0) {
-      // DIB_PAL_COLORS: color table contains WORD indices into the DC's logical palette
-      palette = resolvePaletteColors(emu, dc, bmiPtr, biSize, numColors);
-    } else {
-      palette = [];
-      const paletteOffset = bmiPtr + biSize;
-      for (let i = 0; i < numColors; i++) {
-        const b = emu.memory.readU8(paletteOffset + i * 4);
-        const g = emu.memory.readU8(paletteOffset + i * 4 + 1);
-        const r = emu.memory.readU8(paletteOffset + i * 4 + 2);
-        palette.push([r, g, b]);
-      }
-    }
-
-    const paddedRow = strideOf(biWidth, biBitCount), colors = palette.map(([r, g, b]) => (r << 16) | (g << 8) | b);
+    const paddedRow = strideOf(biWidth, biBitCount), colors = dibColors(emu, hdc, bmiPtr, fuUsage);
     const drawW = Math.min(width, biWidth - xSrc);
     const drawH = Math.min(height, absHeight);
     if (drawW <= 0 || drawH <= 0) return 0;
@@ -226,35 +206,18 @@ export function registerBitmap(emu: Emulator): void {
   // Decode a region of a packed DIB (BITMAPINFO + bits in guest memory) into
   // an ImageData. xSrc/ySrc/w/h are in image coordinates (y=0 at top).
   function decodeDibRegion(
-    dc: DCInfo, bmiPtr: number, bitsPtr: number, fuUsage: number,
+    hdc: number, dc: DCInfo, bmiPtr: number, bitsPtr: number, fuUsage: number,
     xSrc: number, ySrc: number, w: number, h: number,
   ): ImageData | null {
-    const biSize = emu.memory.readU32(bmiPtr);
     const biWidth = Math.abs(emu.memory.readI32(bmiPtr + 4));
     const biHeight = emu.memory.readI32(bmiPtr + 8);
     const biBitCount = emu.memory.readU16(bmiPtr + 14);
-    const biClrUsed = emu.memory.readU32(bmiPtr + 32);
     const isBottomUp = biHeight > 0;
     const absHeight = Math.abs(biHeight);
     const masks = readMasks(emu.memory, bmiPtr);
     if (!masks) return null;
 
-    const numColors = biClrUsed || (biBitCount <= 8 ? (1 << biBitCount) : 0);
-    let palette: [number, number, number][];
-    if (fuUsage === 1 && numColors > 0) {
-      palette = resolvePaletteColors(emu, dc, bmiPtr, biSize, numColors);
-    } else {
-      palette = [];
-      const paletteOffset = bmiPtr + biSize;
-      for (let i = 0; i < numColors; i++) {
-        const b = emu.memory.readU8(paletteOffset + i * 4);
-        const g = emu.memory.readU8(paletteOffset + i * 4 + 1);
-        const r = emu.memory.readU8(paletteOffset + i * 4 + 2);
-        palette.push([r, g, b]);
-      }
-    }
-
-    const paddedRow = strideOf(biWidth, biBitCount), colors = palette.map(([r, g, b]) => (r << 16) | (g << 8) | b);
+    const paddedRow = strideOf(biWidth, biBitCount), colors = dibColors(emu, hdc, bmiPtr, fuUsage);
     const drawW = Math.min(w, biWidth - xSrc);
     const drawH = Math.min(h, absHeight - ySrc);
     if (drawW <= 0 || drawH <= 0) return null;
@@ -292,7 +255,7 @@ export function registerBitmap(emu: Emulator): void {
     // Convert the lower-left-origin source Y to a top-origin Y
     const absHeight = Math.abs(emu.memory.readI32(bmiPtr + 8));
     const ySrcTop = absHeight - ySrcDib - srcH;
-    const img = decodeDibRegion(dc, bmiPtr, bitsPtr, fuUsage, xSrc, Math.max(0, ySrcTop), srcW, srcH);
+    const img = decodeDibRegion(hdc, dc, bmiPtr, bitsPtr, fuUsage, xSrc, Math.max(0, ySrcTop), srcW, srcH);
     if (!img) return 0;
 
     if (img.width === destW && img.height === destH) {
@@ -310,10 +273,10 @@ export function registerBitmap(emu: Emulator): void {
 
   gdi32.register('BitBlt', 9, () => {
     const hdcDest = emu.readArg(0);
-    const xDst = emu.readArg(1) | 0;
-    const yDst = emu.readArg(2) | 0;
-    const width = emu.readArg(3);
-    const height = emu.readArg(4);
+    let xDst = emu.readArg(1) | 0;
+    let yDst = emu.readArg(2) | 0;
+    let width = emu.readArg(3);
+    let height = emu.readArg(4);
     const hdcSrc = emu.readArg(5);
     const xSrc = emu.readArg(6) | 0;
     const ySrc = emu.readArg(7) | 0;
@@ -344,40 +307,18 @@ export function registerBitmap(emu: Emulator): void {
     syncDibToCanvas(emu, dstDC);
 
     const src = toCanvasPoint(srcDC, xSrc, ySrc);
+    // Where the source has no pixels, those of the destination stay
+    const left = Math.max(0, -src.x), top = Math.max(0, -src.y);
+    width = Math.min(width, srcDC.canvas.width - src.x) - left;
+    height = Math.min(height, srcDC.canvas.height - src.y) - top;
+    if (width <= 0 || height <= 0) return 1;
+    xDst += left;
+    yDst += top;
+    src.x += left;
+    src.y += top;
     const srcBmp = emu.handles.get<BitmapInfo>(srcDC.selectedBitmap);
-    const dstBmp = emu.handles.get<BitmapInfo>(dstDC.selectedBitmap);
-    const srcMono = !!srcBmp?.monochrome;
-    const dstMono = !!dstBmp?.monochrome;
-
-    // Helper: get source pixels, applying mono↔color conversion as needed
-    const getConvertedSrcData = (): ImageData => {
-      const raw = srcDC.ctx.getImageData(src.x, src.y, width, height);
-      const px = raw.data;
-      if (srcMono && !dstMono) {
-        // Mono→color: 0(black)→textColor, 1(white)→bkColor of dest DC
-        const bk = dstDC.bkColor, tx = dstDC.textColor;
-        const bkR = bk & 0xFF, bkG = (bk >> 8) & 0xFF, bkB = (bk >> 16) & 0xFF;
-        const txR = tx & 0xFF, txG = (tx >> 8) & 0xFF, txB = (tx >> 16) & 0xFF;
-        for (let i = 0; i < px.length; i += 4) {
-          if (px[i] + px[i + 1] + px[i + 2] < 128 * 3) {
-            px[i] = txR; px[i + 1] = txG; px[i + 2] = txB;
-          } else {
-            px[i] = bkR; px[i + 1] = bkG; px[i + 2] = bkB;
-          }
-          px[i + 3] = 255;
-        }
-      } else if (!srcMono && dstMono) {
-        // Color→mono: pixels matching srcDC.bkColor → white(1), else → black(0)
-        const bk = srcDC.bkColor;
-        const bkR = bk & 0xFF, bkG = (bk >> 8) & 0xFF, bkB = (bk >> 16) & 0xFF;
-        for (let i = 0; i < px.length; i += 4) {
-          const match = px[i] === bkR && px[i + 1] === bkG && px[i + 2] === bkB;
-          px[i] = px[i + 1] = px[i + 2] = match ? 255 : 0;
-          px[i + 3] = 255;
-        }
-      }
-      return raw;
-    };
+    const mixed = !!srcBmp?.monochrome !== !!dstDC.monochrome;
+    const getConvertedSrcData = (): ImageData => convertedPixels(srcDC, srcBmp, dstDC, src.x, src.y, width, height);
 
     // Helper: write result ImageData respecting canvas transforms
     const putResult = (imgData: ImageData) => {
@@ -396,7 +337,7 @@ export function registerBitmap(emu: Emulator): void {
     };
 
     if (rop === SRCCOPY) {
-      if (srcMono || dstMono) {
+      if (mixed) {
         putResult(getConvertedSrcData());
       } else {
         dstDC.ctx.drawImage(srcDC.canvas, src.x, src.y, width, height, xDst, yDst, width, height);
@@ -478,96 +419,6 @@ export function registerBitmap(emu: Emulator): void {
   gdi32.register('GdiSetBatchLimit', 1, () => 20); // return previous limit
   gdi32.register('GetSystemPaletteUse', 1, () => 1); // SYSPAL_STATIC
   gdi32.register('SetSystemPaletteUse', 2, () => 1); // prev value
-  gdi32.register('SetDIBColorTable', 4, () => 0);
-  gdi32.register('SetDIBits', 7, () => {
-    // SetDIBits(hdc, hbm, uStartScan, cScanLines, lpvBits, lpbmi, fuColorUse)
-    const _hdc = emu.readArg(0);
-    const hbm = emu.readArg(1);
-    const uStartScan = emu.readArg(2);
-    const cScanLines = emu.readArg(3);
-    const lpvBits = emu.readArg(4);
-    const lpbmi = emu.readArg(5);
-
-    const bmp = emu.handles.get<BitmapInfo>(hbm);
-    if (!bmp || !bmp.dibBitsPtr || !lpvBits || !lpbmi) return 0;
-
-    // Read source BITMAPINFO
-    const srcWidth = Math.abs(emu.memory.readI32(lpbmi + 4));
-    const srcHeight = Math.abs(emu.memory.readI32(lpbmi + 8));
-    const srcBpp = emu.memory.readU16(lpbmi + 14);
-    const biClrUsed = emu.memory.readU32(lpbmi + 32);
-
-    const dstBpp = bmp.dibBpp || 24;
-    const dstStride = Math.floor((bmp.width * dstBpp + 31) / 32) * 4;
-    const srcStride = Math.floor((srcWidth * srcBpp + 31) / 32) * 4;
-
-    // Read palette if needed
-    const nColors = biClrUsed > 0 ? biClrUsed : (srcBpp <= 8 ? (1 << srcBpp) : 0);
-    const palette: number[] = [];
-    if (nColors > 0) {
-      const palOff = lpbmi + 40; // after BITMAPINFOHEADER
-      for (let i = 0; i < nColors; i++) {
-        const b = emu.memory.readU8(palOff + i * 4);
-        const g = emu.memory.readU8(palOff + i * 4 + 1);
-        const r = emu.memory.readU8(palOff + i * 4 + 2);
-        palette.push((r << 16) | (g << 8) | b);
-      }
-    }
-
-    const masks = readMasks(emu.memory, lpbmi), pixel = new Uint8ClampedArray(4), encoded = new Uint8Array(2);
-    const lines = Math.min(cScanLines, srcHeight);
-    for (let y = 0; y < lines; y++) {
-      const srcRow = lpvBits + (uStartScan + y) * srcStride;
-      const dstRow = bmp.dibBitsPtr + y * dstStride;
-
-      for (let x = 0; x < bmp.width && x < srcWidth; x++) {
-        let r = 0, g = 0, b = 0;
-        if (srcBpp === 16) {
-          decodeDibRow(emu.memory.slice(srcRow + x * 2, 2), 0, 0, 1, srcBpp, masks, [], pixel, 0);
-          [r, g, b] = pixel;
-        } else if (srcBpp === 24) {
-          b = emu.memory.readU8(srcRow + x * 3);
-          g = emu.memory.readU8(srcRow + x * 3 + 1);
-          r = emu.memory.readU8(srcRow + x * 3 + 2);
-        } else if (srcBpp === 32) {
-          b = emu.memory.readU8(srcRow + x * 4);
-          g = emu.memory.readU8(srcRow + x * 4 + 1);
-          r = emu.memory.readU8(srcRow + x * 4 + 2);
-        } else if (srcBpp === 8) {
-          const idx = emu.memory.readU8(srcRow + x);
-          const c = palette[idx] || 0;
-          r = (c >> 16) & 0xFF; g = (c >> 8) & 0xFF; b = c & 0xFF;
-        } else if (srcBpp === 4) {
-          const byteVal = emu.memory.readU8(srcRow + (x >> 1));
-          const idx = (x & 1) === 0 ? (byteVal >> 4) : (byteVal & 0xF);
-          const c = palette[idx] || 0;
-          r = (c >> 16) & 0xFF; g = (c >> 8) & 0xFF; b = c & 0xFF;
-        } else if (srcBpp === 1) {
-          const byteVal = emu.memory.readU8(srcRow + (x >> 3));
-          const bit = (byteVal >> (7 - (x & 7))) & 1;
-          const c = palette[bit] || 0;
-          r = (c >> 16) & 0xFF; g = (c >> 8) & 0xFF; b = c & 0xFF;
-        }
-
-        if (dstBpp === 24) {
-          emu.memory.writeU8(dstRow + x * 3, b);
-          emu.memory.writeU8(dstRow + x * 3 + 1, g);
-          emu.memory.writeU8(dstRow + x * 3 + 2, r);
-        } else if (dstBpp === 16) {
-          pixel.set([r, g, b]);
-          encodeDibRow(pixel, 0, 1, dstBpp, bmp.dibMasks, encoded, 0);
-          emu.memory.copyFrom(dstRow + x * 2, encoded);
-        } else if (dstBpp === 32) {
-          emu.memory.writeU8(dstRow + x * 4, b);
-          emu.memory.writeU8(dstRow + x * 4 + 1, g);
-          emu.memory.writeU8(dstRow + x * 4 + 2, r);
-          emu.memory.writeU8(dstRow + x * 4 + 3, 0xFF);
-        }
-      }
-    }
-    return lines;
-  });
-
   // StretchBlt(hdcDest, x, y, width, height, hdcSrc, x, y, width, height, rop)
   gdi32.register('StretchBlt', 11, () => {
     const hdcDest = emu.readArg(0), dstDC = emu.getDC(hdcDest), srcDC = emu.getDC(emu.readArg(5));
@@ -579,7 +430,13 @@ export function registerBitmap(emu: Emulator): void {
     const from = areaArg(6);
     syncDibToCanvas(emu, srcDC);
     syncDibToCanvas(emu, dstDC);
-    stretchBlt(dstDC, areaArg(1), srcDC.canvas, { ...from, ...toCanvasPoint(srcDC, from.x, from.y) }, emu.readArg(10));
+    const source = { ...from, ...toCanvasPoint(srcDC, from.x, from.y) }, bitmap = emu.handles.get<BitmapInfo>(srcDC.selectedBitmap);
+    let { canvas } = srcDC;
+    if (!!bitmap?.monochrome !== !!dstDC.monochrome) {
+      canvas = new OffscreenCanvas(srcDC.canvas.width, srcDC.canvas.height);
+      (canvas.getContext('2d') as OffscreenCanvasRenderingContext2D).putImageData(convertedPixels(srcDC, bitmap, dstDC, 0, 0, canvas.width, canvas.height), 0, 0);
+    }
+    stretchBlt(dstDC, areaArg(1), canvas, source, emu.readArg(10));
     emu.syncDCToCanvas(hdcDest);
     return 1;
   });

@@ -128,8 +128,9 @@ export function registerMsvcrt(emu: Emulator): void {
   emu.memory.writeU32(argcVar, 1); // argc = 1
   msvcrt.register('__p___argc', 0, () => argcVar);
   const argvPtr = emu.allocHeap(8);
-  const argvStr = emu.allocHeap(16);
-  emu.memory.writeCString(argvStr, emu.exeName);
+  const programPath = emu.exePath || emu.exeName;
+  const argvStr = emu.allocHeap(ansiLength(programPath) + 1);
+  emu.memory.writeCString(argvStr, programPath);
   emu.memory.writeU32(argvPtr, argvStr);
   emu.memory.writeU32(argvPtr + 4, 0);
   msvcrt.register('__p___argv', 0, () => argvPtr);
@@ -137,9 +138,7 @@ export function registerMsvcrt(emu: Emulator): void {
   // __p__acmdln — returns pointer to char* _acmdln (the command line string pointer)
   // Must include program name prefix, matching GetCommandLineA behavior
   const acmdlnVar = emu.allocHeap(4);
-  const cmdArgs = emu.commandLine || '';
-  const exeName = emu.exeName;
-  const cmdStr = cmdArgs ? `${exeName} ${cmdArgs}` : exeName;
+  const cmdStr = emu.fullCommandLine;
   const cmdLineAddr = emu.allocHeap(ansiLength(cmdStr) + 1);
   emu.memory.writeCString(cmdLineAddr, cmdStr);
   emu.memory.writeU32(acmdlnVar, cmdLineAddr);
@@ -176,7 +175,7 @@ export function registerMsvcrt(emu: Emulator): void {
   // Parse command line into argv tokens
   function parseCmdArgs(): string[] {
     const cmd = emu.commandLine || '';
-    const args = [emu.exeName];
+    const args = [emu.exePath || emu.exeName];
     // Simple split on spaces (good enough for /s, /c, etc.)
     const parts = cmd.trim().split(/\s+/);
     for (const p of parts) { if (p) args.push(p); }
@@ -191,7 +190,7 @@ export function registerMsvcrt(emu: Emulator): void {
     emu.memory.writeU32(argcPtr, args.length);
     const argvArr = emu.allocHeap((args.length + 1) * 4);
     for (let i = 0; i < args.length; i++) {
-      const s = emu.allocHeap(args[i].length + 1);
+      const s = emu.allocHeap(ansiLength(args[i]) + 1);
       emu.memory.writeCString(s, args[i]);
       emu.memory.writeU32(argvArr + i * 4, s);
     }

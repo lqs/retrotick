@@ -327,11 +327,11 @@ function collectChildren(emu: Emulator, wnd: WindowInfo, offsetX: number, offset
       // are positioned by MoveWindow using the internal height, while canvas-
       // painted buttons use the DC ccsYOffset. Overlay children need a partial
       // offset to align with DC-shifted button painting.
-      const internalH = (child as any)._ccsInternalHeight;
+      const internalH = child.internalHeight;
       if (internalH && internalH > child.height) {
         childOffY += Math.round((internalH - child.height) / 5);
       }
-      const inset = emu.isNE ? { x: 0, y: 0 } : clientInset(child);
+      const inset = clientInset(child);
       collectChildren(emu, child, offsetX + child.x + inset.x, childOffY + inset.y, out, mdiParentHwnd, above);
     }
   }
@@ -381,13 +381,6 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
       if (!emu.isNE && wnd.style & WS_CLIPCHILDREN) continue;
       invalidate(child, null, !emu.isNE);
       if (child.wndProc === emu._builtinWndProcA) continue; // painted in its turn
-      // Safety net: pop any leaked ctx.save() from previous child paints.
-      // releaseChildDC uses dc.saveLevel to pop x86 SaveDC saves, but some
-      // saves may slip through (e.g. StretchBlt internal save/restore on the
-      // shared canvas). Popping stale saves prevents clip accumulation.
-      if (emu.isNE && emu.canvasCtx && !popup) {
-        for (let i = 0; i < 20; i++) emu.canvasCtx.restore();
-      }
       if (emu.isNE) {
         emu.callWndProc16(child.wndProc, childHwnd, 0x000F, 0, 0); // WM_PAINT (Win16 PASCAL)
       } else {

@@ -1,13 +1,14 @@
 import type { Emulator } from './emulator';
 import type { PEInfo } from '../pe/types';
 import { loadPE } from './pe-loader';
-import { isCodeSegment, loadNE, segmentLimit } from './ne-loader';
-import { HALT_THUNK_16, LARGE_BLOCK_FIRST_TILE, SYSTEM_CLASS_PROC_16, THUNK_LINEAR_BASE, THUNK_SELECTOR, TILE_SIZE, WNDPROC_RETURN_THUNK_16 } from './ne-selectors';
-import { createNeMachine, type NeCpu } from './machine/ne-machine';
-import type { LoadedNE } from './ne-loader';
+import { loadNE } from './ne-loader';
+import { initLibrary, loadNEDlls, mapNESegments } from './ne-libraries';
+import { HALT_THUNK_16, LARGE_BLOCK_FIRST_TILE, THUNK_LINEAR_BASE, THUNK_SELECTOR, TILE_SIZE, WNDPROC_RETURN_THUNK_16 } from './ne-selectors';
+import { createNeMachine } from './machine/ne-machine';
 import { detectCodePage } from './code-page';
 import { registerKernel32 } from './win32/kernel32/index';
 import { registerUser32 } from './win32/user32/index';
+import { STOCK_BASE_16 } from './win16/shared';
 import { registerGdi32 } from './win32/gdi32/index';
 import { registerMsvcrt } from './win32/msvcrt';
 import { registerAdvapi32 } from './win32/advapi32';
@@ -32,13 +33,6 @@ import { loadMZ, loadCOM } from './mz-loader';
 import { ArmCPU, SP as ARM_SP, LR as ARM_LR, PC as ARM_PC } from './arm/cpu';
 import { registerCoredll, registerWs2 } from './wince/coredll';
 
-interface NEDllEntry {
-  name: string;
-  entryPoint: number;
-  dataSegSelector: number;
-  codeSegSelector: number;
-  heapSize: number;
-}
 
 export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: PEInfo, canvas: HTMLCanvasElement): Promise<void> {
   console.log('[EMU] load() called, arrayBuffer size:', arrayBuffer.byteLength);
@@ -132,23 +126,12 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     emu.cpu.eip = emu.ne.entryPoint;
     emu.cpu.reg[4] = emu.ne.stackTop; // ESP = SS:SP linear address
 
-    // NE local heap: within auto-data segment, after static data
-    // Ensure local heap never starts at offset 0 (offset 0 is treated as NULL)
-    const dsBase = emu.ne.selectorToBase.get(emu.ne.dataSegSelector) || 0;
-    const localStart = Math.max(emu.ne.autoDataStaticSize, 4); // min offset 4 (offset 0 = NULL)
-    emu.localHeapBase = dsBase + localStart;
-    emu.localHeapPtr = emu.localHeapBase;
-    // Expand heap to fill gap between static data and stack, if SS == DS.
-    // Layout in segment: [static data | heap → ... ← stack]
-    const ssBase = emu.ne.selectorToBase.get(emu.ne.stackSegSelector) || 0;
-    let heapMax = Math.max(emu.ne.heapSize, 8192);
-    if (ssBase === dsBase && emu.ne.stackSize > 0) {
-      // Stack bottom offset = stackTop - stackSize (relative to dsBase)
-      const stackBottomOff = (emu.ne.stackTop - dsBase) - emu.ne.stackSize;
-      const safeHeap = stackBottomOff - localStart - 256; // 256-byte guard
-      if (safeHeap > heapMax) heapMax = safeHeap;
-    }
-    emu.localHeapEnd = emu.localHeapBase + heapMax;
+    // What start-up code finds in the registers: BX = stack size, CX = heap size, DI = instance
+    emu.cpu.setReg16(3, emu.ne.stackSize);
+    emu.cpu.setReg16(1, emu.ne.heapSize);
+    emu.cpu.setReg16(7, emu.ne.dataSegSelector);
+    // The local heap of the program lies between its data and the stack
+    emu.segStaticEnd.set(emu.ne.dataSegSelector, emu.ne.autoDataStaticSize);
 
     // Load NE DLLs referenced by the main exe (before setting heap base)
     const neDllEntries = await loadNEDlls(emu);
@@ -160,7 +143,9 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     // Register Win16 API handlers
     registerWin16Kernel(emu);
     registerWin16User(emu);
+    registerGdi32(emu);
     registerWin16Gdi(emu);
+    emu.handles.limitTo(STOCK_BASE_16);
     registerWin16Shell(emu);
     registerWin16Ddeml(emu);
     registerWin16Mmsystem(emu);
@@ -189,11 +174,6 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
       return emu.wndProcResult;
     }, stackBytes: 0 });
 
-    // System classes behave like DefWindowProc when called directly
-    const defWindowProc = emu.apiDefs.get('USER:ord_107')!;
-    emu.thunkToApi.set(SYSTEM_CLASS_PROC_16, { dll: 'SYSTEM', name: 'CLASS_PROC', stackBytes: defWindowProc.stackBytes });
-    emu.apiDefs.set('SYSTEM:CLASS_PROC', defWindowProc);
-
     // Push halt address as FAR return from WinMain
     emu.cpu.push16(THUNK_SELECTOR);
     emu.cpu.push16(HALT_THUNK_16 - THUNK_LINEAR_BASE);
@@ -217,14 +197,6 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
       }
     }
 
-    // Pre-load menu items from NE resources so GetMenuState works during init
-    if (!emu.menuItems) {
-      const menus = extractMenus(peInfo, arrayBuffer);
-      if (menus.length > 0) {
-        emu.menuItems = menus[0].menu.items;
-      }
-    }
-
     // Create main thread BEFORE DLL init so thread-delegated getters/setters
     // (wndProcResult, wndProcDepth, etc.) work during callWndProc16
     const mainThread = new Thread(1);
@@ -235,42 +207,8 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
     // The standard LIBENTRY stub expects: CX=heapSize, DI=hInstance(=dataSegSelector),
     // DS=autoDataSeg, ES:SI=cmdLine. It calls LocalInit then LibMain.
     for (const dllEntry of neDllEntries) {
-      console.log(`[NE DLL] Calling entry point for ${dllEntry.name} at 0x${dllEntry.entryPoint.toString(16)}`);
-      const savedEIP = emu.cpu.eip;
-      const savedCS = emu.cpu.cs;
-      const savedDS = emu.cpu.ds;
-      const savedES = emu.cpu.es;
-      const savedECX = emu.cpu.reg[1];
-      const savedEDI = emu.cpu.reg[7];
-      const savedESI = emu.cpu.reg[6];
-
-      // Set up registers expected by LIBENTRY
-      emu.cpu.ds = dllEntry.dataSegSelector;
-      emu.cpu.es = emu.ne.dataSegSelector; // ES:SI = command line (just point somewhere safe)
-      emu.cpu.reg[1] = (emu.cpu.reg[1] & 0xFFFF0000) | (dllEntry.heapSize & 0xFFFF); // CX = heapSize
-      emu.cpu.reg[7] = (emu.cpu.reg[7] & 0xFFFF0000) | (dllEntry.dataSegSelector & 0xFFFF); // DI = hInstance
-      emu.cpu.reg[6] = (emu.cpu.reg[6] & 0xFFFF0000) | 0; // SI = 0 (cmdline offset)
-
-      // Temporarily override DS restoration in callWndProc16
-      const origDataSel = emu.ne.dataSegSelector;
-      emu.ne.dataSegSelector = dllEntry.dataSegSelector;
-      const result = emu.callWndProc16(dllEntry.entryPoint, 0, 0, 0, 0);
-      emu.ne.dataSegSelector = origDataSel;
-      console.log(`[NE DLL] ${dllEntry.name} entry returned ${result}`);
-
-      // Restore all CPU state
-      emu.cpu.eip = savedEIP;
-      emu.cpu.cs = savedCS;
-      emu.cpu.ds = savedDS;
-      emu.cpu.es = savedES;
-      emu.cpu.reg[1] = savedECX;
-      emu.cpu.reg[7] = savedEDI;
-      emu.cpu.reg[6] = savedESI;
+      initLibrary(emu, dllEntry);
     }
-
-    // NE (Win16) programs expect C: as the current drive
-    emu.currentDrive = 'C';
-    emu.currentDirs.set('C', 'C:\\');
 
     // Allocate a default DTA for NE apps using DOS3Call (FindFirst/FindNext)
     // The DTA is 43 bytes; place it in the heap area
@@ -295,219 +233,6 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
   }
 
   await attachKernelPEToEmulator(emu, arrayBuffer, peInfo);
-}
-
-/** Search for a DLL in PATH directories via the FileManager. */
-async function findNEDllInPath(emu: Emulator, modName: string): Promise<ArrayBuffer | undefined> {
-  const pathEnv = emu.envVars.get('PATH') ?? '';
-  if (!pathEnv) return undefined;
-  const fs = emu.fs;
-  const dirs = pathEnv.split(';');
-  const modLower = modName.toLowerCase();
-  for (const dir of dirs) {
-    if (!dir) continue;
-    const sep = dir.endsWith('\\') ? '' : '\\';
-    for (const ext of ['.dll', '.ocx', '.vbx', '.drv']) {
-      const fullPath = dir + sep + modLower + ext;
-      const fileInfo = fs.findFile(fullPath, emu.additionalFiles);
-      if (!fileInfo) continue;
-      // Try synchronous sources first
-      if (fileInfo.source === 'additional') {
-        const data = emu.additionalFiles.get(fileInfo.name);
-        if (data) {
-          console.log(`[NE DLL] Found ${modName} in PATH dir ${dir}`);
-          return data;
-        }
-      } else if (fileInfo.source === 'external') {
-        const ext2 = fs.externalFiles.get(fullPath.toUpperCase());
-        if (ext2) {
-          console.log(`[NE DLL] Found ${modName} in PATH dir ${dir}`);
-          return ext2.data.buffer.slice(ext2.data.byteOffset, ext2.data.byteOffset + ext2.data.byteLength) as ArrayBuffer;
-        }
-      } else if (fileInfo.source === 'virtual') {
-        // Fetch from IndexedDB (async)
-        const buf = await fs.fetchFileData(fileInfo, emu.additionalFiles, fullPath);
-        if (buf) {
-          console.log(`[NE DLL] Found ${modName} in PATH dir ${dir} (IndexedDB)`);
-          return buf;
-        }
-      }
-    }
-  }
-  return undefined;
-}
-
-/** Set limits and types of the descriptors for a module's segments */
-function mapNESegments(cpu: NeCpu, module: LoadedNE): void {
-  for (const seg of module.segments) {
-    cpu.segLimits.set(seg.selector, segmentLimit(module, seg));
-    cpu.setCode(seg.selector, isCodeSegment(seg));
-  }
-}
-
-/** Load NE DLLs referenced by the main NE exe. Returns DLL entry points to call. */
-async function loadNEDlls(emu: Emulator): Promise<NEDllEntry[]> {
-  if (!emu.ne) return [];
-
-  const ne = emu.ne;
-  let nextSelector = ne.nextSelector;
-  let thunkAddr = ne.thunkAddrEnd;
-  const dllEntries: NEDllEntry[] = [];
-
-  // Built-in modules handled by JS stubs — don't try to load these as DLLs
-  const builtinModules = new Set([
-    'KERNEL', 'USER', 'GDI', 'KEYBOARD', 'WIN87EM',
-    'SHELL', 'COMMDLG', 'DDEML', 'MMSYSTEM', 'LZEXPAND',
-    'SOUND', 'TOOLHELP',
-  ]);
-
-  // Store loaded DLL info for resolving imports
-  const loadedDlls = new Map<string, LoadedNE>();
-
-  for (const modName of ne.moduleNames) {
-    if (builtinModules.has(modName)) continue;
-
-    // Look for the DLL in additionalFiles (case-insensitive, try common extensions)
-    // File keys may have path prefixes (e.g. "examples/CODEBRAK/VBRUN300.DLL")
-    let dllBuf: ArrayBuffer | undefined;
-    const modLower = modName.toLowerCase();
-    for (const ext of ['.dll', '.ocx', '.vbx', '.drv']) {
-      const target = modLower + ext;
-      for (const [key, data] of emu.additionalFiles) {
-        // Match by filename (ignoring path prefix), case-insensitive
-        const basename = key.replace(/.*[/\\]/, '').toLowerCase();
-        if (basename === target) {
-          dllBuf = data;
-          break;
-        }
-      }
-      if (dllBuf) break;
-    }
-    // If not in additionalFiles, search PATH directories via FileManager
-    if (!dllBuf) {
-      dllBuf = await findNEDllInPath(emu, modName);
-    }
-    if (!dllBuf) {
-      console.warn(`[NE DLL] Module ${modName} not found`);
-      emu.missingDlls.push(modName);
-      continue;
-    }
-
-    console.log(`[NE DLL] Loading ${modName} at selectorBase=${nextSelector}, thunkAddr=0x${thunkAddr.toString(16)}`);
-
-    const dll = loadNE(dllBuf, emu.memory, {
-      selectorBase: nextSelector,
-      thunkStartAddr: thunkAddr,
-      selectorToBase: ne.selectorToBase,  // share the selector map
-    });
-
-    loadedDlls.set(modName, dll);
-    nextSelector = dll.nextSelector;
-    thunkAddr = dll.thunkAddrEnd;
-
-    // Store DLL resources for cross-module resource loading (LoadBitmap etc.)
-    if (dll.resources.length > 0) {
-      emu.neDllResources.push({ resources: dll.resources, arrayBuffer: dllBuf });
-    }
-
-    // Record static data end for the DLL's auto-data segment
-    // so LocalInit can avoid clobbering initialized global variables
-    if (dll.dataSegSelector && dll.autoDataStaticSize > 0) {
-      emu.segStaticEnd.set(dll.dataSegSelector, dll.autoDataStaticSize);
-    }
-
-    // Track DLL data segment selectors for correct DS in wndProc dispatch
-    if (dll.dataSegSelector) {
-      emu.neDllDataSegs.add(dll.dataSegSelector);
-    }
-
-    // Merge DLL's API thunks (its imports from KERNEL/USER/etc) into the main apiMap
-    for (const [addr, info] of dll.apiMap) {
-      ne.apiMap.set(addr, info);
-    }
-
-    // Add DLL segments to the main segment list (for WILD EIP validation)
-    for (const seg of dll.segments) {
-      ne.segments.push(seg);
-    }
-    mapNESegments(emu.cpu as unknown as NeCpu, dll);
-
-    console.log(`[NE DLL] ${modName}: ${dll.segments.length} segments, ${dll.entryPoints.size} exports, ${dll.apiMap.size} imports`);
-
-    // Collect DLL entry point for calling LibMain/LibEntry later
-    if (dll.entryPoint) {
-      dllEntries.push({
-        name: modName,
-        entryPoint: dll.entryPoint,
-        dataSegSelector: dll.dataSegSelector,
-        codeSegSelector: dll.codeSegSelector,
-        heapSize: dll.heapSize,
-      });
-    }
-
-    // Recursively load DLLs that this DLL imports (if any non-builtin)
-    for (const subMod of dll.moduleNames) {
-      if (!builtinModules.has(subMod) && !loadedDlls.has(subMod)) {
-        // Add to moduleNames for processing in next iteration if needed
-        // For now, just warn
-        console.warn(`[NE DLL] ${modName} imports ${subMod} — nested DLL loading not yet supported`);
-      }
-    }
-  }
-
-  // Resolve exe→DLL imports: for thunks that reference loaded DLLs,
-  // register thunk handlers that perform a FAR JMP to the DLL's actual code.
-  let resolved = 0;
-  for (const [addr, info] of ne.apiMap) {
-    const dll = loadedDlls.get(info.dll);
-    if (!dll) continue;
-
-    let ordinal = info.ordinal;
-    // Resolve named imports (ordinal=0) via the DLL's resident name table
-    if (ordinal === 0 && info.name) {
-      const resolved = dll.nameToOrdinal.get(info.name.toUpperCase());
-      if (resolved !== undefined) ordinal = resolved;
-    }
-    const entry = dll.entryPoints.get(ordinal);
-    if (!entry) {
-      console.warn(`[NE DLL] ${info.dll}:ord_${info.ordinal} not found in DLL entry table`);
-      continue;
-    }
-
-    const seg = dll.segments[entry.seg - 1];
-    if (!seg) {
-      console.warn(`[NE DLL] ${info.dll}:ord_${info.ordinal} references invalid segment ${entry.seg}`);
-      continue;
-    }
-
-    const linearAddr = seg.linearBase + entry.offset;
-    const targetSelector = seg.selector;
-    const targetOffset = entry.offset;
-
-    // Register a thunk handler that jumps to the DLL code (FAR JMP)
-    const key = `${info.dll}:${info.name}`;
-    emu.apiDefs.set(key, {
-      handler: () => {
-        // The FAR CALL pushed IP/CS on the stack — leave them for the DLL's RETF
-        emu.cpu.cs = targetSelector;
-        emu.cpu.eip = linearAddr;
-        return undefined; // don't complete thunk — DLL code will RETF itself
-      },
-      stackBytes: 0,
-    });
-
-    resolved++;
-  }
-
-  if (resolved > 0) {
-    console.log(`[NE DLL] Resolved ${resolved} exe→DLL imports as FAR JMP thunks`);
-  }
-
-  // Update the ne object with new state
-  ne.thunkAddrEnd = thunkAddr;
-  ne.nextSelector = nextSelector;
-
-  return dllEntries;
 }
 
 /** Set up DOS environment (CPU, BDA, IVT, heap, audio) shared by MZ and COM loaders. */

@@ -4,6 +4,7 @@ import { encodeMBCS, getAnsiCodePage } from '../../memory';
 import type { GdiFont } from '../../../gdi';
 import { FW_NORMAL } from '../../../gdi/font';
 import { BLACK_PEN, DEFAULT_GUI_FONT, OEM_FIXED_FONT, SYSTEM_FIXED_FONT, ANSI_FIXED_FONT, WHITE_PEN } from '../types';
+import { deviceDepth } from '../../device-palette';
 import { charsetOfCodePage, STOCK_BASE } from './_helpers';
 
 const SIZEOF_BITMAP = 24, SIZEOF_DIBSECTION = 84, SIZEOF_LOGPEN = 16, SIZEOF_LOGBRUSH = 12, SIZEOF_BITMAPINFOHEADER = 40;
@@ -26,7 +27,7 @@ export function registerGetObject(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL'), { memory } = emu;
 
   const describeBitmap = (bitmap: BitmapInfo, room: number): Uint8Array => {
-    const depth = bitmap.monochrome ? 1 : bitmap.dibBpp || 32, align = bitmap.dibBitsPtr ? 32 : 16;
+    const depth = bitmap.monochrome ? 1 : bitmap.dibBpp || deviceDepth(emu), align = bitmap.dibBitsPtr ? 32 : 16;
     const line = Math.ceil((bitmap.width * depth) / align) * (align / 8);
     const section = bitmap.dibBitsPtr && room >= SIZEOF_DIBSECTION;
     const view = new DataView(new ArrayBuffer(section ? SIZEOF_DIBSECTION : SIZEOF_BITMAP));

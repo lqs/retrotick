@@ -21,13 +21,13 @@ export function isWindowVisible(emu: Emulator, hwnd: number): boolean {
 }
 
 /** Child windows of a parent; the top-level windows for 0 */
-function childrenOf(emu: Emulator, parent: number): number[] {
+export function childrenOf(emu: Emulator, parent: number): number[] {
   return emu.handles.findByType<WindowInfo>('window')
     .filter(([, w]) => (w.style & WS_CHILD ? w.parent : 0) === parent)
     .map(([hwnd]) => hwnd);
 }
 
-function descendantsOf(emu: Emulator, parent: number): number[] {
+export function descendantsOf(emu: Emulator, parent: number): number[] {
   return childrenOf(emu, parent).flatMap(hwnd => [hwnd, ...descendantsOf(emu, hwnd)]);
 }
 

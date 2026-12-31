@@ -137,7 +137,7 @@ export function fontFamilyFallback(faceName: string): string {
  *  fonts present on macOS / Win11 / Ubuntu / common Linux distros. */
 export function toCSSFont(font: GdiFont): string {
   const px = fontPixelSize(font);
-  const pixel = font.onBitmap ? pixelFont(font, font.height > 0 ? Math.round(px / CELL_TO_CHARACTER) : px) : null;
+  const pixel = font.onBitmap && !faceMetrics.has(font.faceName.trim().toLowerCase()) ? pixelFont(font, font.height > 0 ? Math.round(px / CELL_TO_CHARACTER) : px) : null;
   if (pixel) return `${font.weight >= FW_BOLD ? 'bold ' : ''}${pixel.size}px ${pixel.families}, ${fontFamilyFallback(font.faceName)}`;
   const style = font.italic ? 'italic ' : '';
   const weight = font.weight >= FW_BOLD ? 'bold ' : '';

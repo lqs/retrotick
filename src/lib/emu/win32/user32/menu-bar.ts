@@ -6,7 +6,7 @@ import type { WindowInfo } from './types';
 
 /** The menu bar appeared or went away, which changes the height of the client area */
 export function menuBarChanged(emu: Emulator, wnd: WindowInfo): number | undefined {
-  const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, false, wnd.shaped);
+  const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, !!wnd.win16, wnd.shaped);
   if (wnd.hwnd === emu.mainWindow) emu.setupCanvasSize(cw, ch);
   invalidate(wnd, null, true);
   emu.onWindowChange?.(wnd);

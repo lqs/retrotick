@@ -7,7 +7,7 @@ import { addedFamilies } from './font-resource';
 // EnumFonts, EnumFontFamilies and EnumFontFamiliesEx. All three report the same
 // structures: those of the older calls are prefixes of the newer ones.
 
-const TRUETYPE_FONTTYPE = 4;
+export const TRUETYPE_FONTTYPE = 4;
 const GDI_ERROR = 0xFFFFFFFF;
 const FW_NORMAL = 400;
 const FF_ROMAN = 0x10, FF_SWISS = 0x20, FF_MODERN = 0x30;
@@ -35,6 +35,20 @@ const NEWTEXTMETRICEX_SIZE = 100;
 
 const HEIGHT = 16, ASCENT = 13, AVERAGE_WIDTH = 7, MAX_WIDTH = 14, DPI = 96;
 
+/** All fonts, or those of one name; `pitch` as LOGFONT and TEXTMETRIC have it */
+export function fontsToEnumerate(emu: Emulator, wanted: string) {
+  const codePage = getAnsiCodePage(), [serif, sans] = EAST_ASIAN_FONTS[codePage] ?? [], charset = charsetOfCodePage(codePage);
+  const eastAsian = (serif ? [serif, sans] : []).map(face => ({ face, family: FF_MODERN, fixed: true, charset }));
+  const others = [...FONTS, ...addedFamilies(emu).map(face => ({ face, family: FF_SWISS, fixed: false }))].map(font => ({ ...font, charset: 0 }));
+  return [...eastAsian, ...others].filter(({ face }) => !wanted || face.toLowerCase() === wanted.toLowerCase()).map(font => ({
+    ...font,
+    pitch: {
+      font: font.family | (font.fixed ? FIXED_PITCH : VARIABLE_PITCH),
+      metric: font.family | TMPF_VECTOR | TMPF_TRUETYPE | (font.fixed ? 0 : TMPF_VARIABLE),
+    },
+  }));
+}
+
 export function registerFontEnum(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
 
@@ -44,21 +58,16 @@ export function registerFontEnum(emu: Emulator): void {
     const mem = emu.memory;
     const charSize = wide ? 2 : 1;
     const logFontSize = LF_FACE_OFFSET + ENUM_STRINGS * charSize;
-    const codePage = getAnsiCodePage(), [serif, sans] = EAST_ASIAN_FONTS[codePage] ?? [];
-    const eastAsian = serif ? [{ face: serif, family: FF_MODERN, fixed: true }, { face: sans, family: FF_MODERN, fixed: true }] : [];
-    const all = [...eastAsian, ...FONTS, ...addedFamilies(emu).map(face => ({ face, family: FF_SWISS, fixed: false }))];
-    const fonts = wanted ? all.filter(f => f.face.toLowerCase() === wanted.toLowerCase()) : all;
     const logFont = buffer ||= emu.allocHeap(LF_FACE_OFFSET + ENUM_STRINGS * 2 + NEWTEXTMETRICEX_SIZE);
     const metric = logFont + logFontSize;
     let result = 1;
-    for (const { face, family, fixed } of fonts) {
+    for (const { face, fixed, pitch, charset } of fontsToEnumerate(emu, wanted)) {
       mem.fill(logFont, logFontSize + NEWTEXTMETRICEX_SIZE, 0);
       mem.writeU32(logFont, HEIGHT);
       mem.writeU32(logFont + 4, AVERAGE_WIDTH);
       mem.writeU32(logFont + 16, FW_NORMAL);
-      const charset = eastAsian.some(font => font.face === face) ? charsetOfCodePage(codePage) : 0;
       mem.writeU8(logFont + 23, charset);
-      mem.writeU8(logFont + 27, family | (fixed ? FIXED_PITCH : VARIABLE_PITCH));
+      mem.writeU8(logFont + 27, pitch.font);
       let at = logFont + LF_FACE_OFFSET;
       for (const [text, size] of [[face, LF_FACESIZE], [face, LF_FULLFACESIZE], ['Regular', LF_FACESIZE], ['Western', LF_FACESIZE]] as const) {
         if (wide) mem.writeUTF16String(at, text); else mem.writeCString(at, text);
@@ -74,7 +83,7 @@ export function registerFontEnum(emu: Emulator): void {
       mem.writeU32(metric + 40, DPI);
       const chars = [0x20, 0xFF, 0x3F, 0x20]; // first, last, default, break
       chars.forEach((ch, i) => wide ? mem.writeU16(metric + 44 + i * 2, ch) : mem.writeU8(metric + 44 + i, ch));
-      mem.writeU8(metric + 44 + chars.length * charSize + 3, family | TMPF_VECTOR | TMPF_TRUETYPE | (fixed ? 0 : TMPF_VARIABLE));
+      mem.writeU8(metric + 44 + chars.length * charSize + 3, pitch.metric);
       mem.writeU8(metric + 44 + chars.length * charSize + 4, charset);
       result = emu.callWndProc(callback, logFont, metric, TRUETYPE_FONTTYPE, lParam) ?? 0;
       if (result === 0) break;

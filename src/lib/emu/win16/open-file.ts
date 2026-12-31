@@ -1,5 +1,6 @@
 import type { Emulator } from '../emulator';
 import type { FileInfo, OpenFile } from '../file-manager';
+import { closeDosFile, openDosFile } from '../dos/file';
 
 export const HFILE_ERROR = -1;
 const OF_WRITE = 0x0001, OF_READWRITE = 0x0002;
@@ -25,9 +26,9 @@ function locate(emu: Emulator, name: string, search: boolean): Located | null {
 
 /** Open a file that was found; `result` turns its handle into what the API returns, once the contents are there */
 function openLocated(emu: Emulator, { path, file }: Located, access: number, result: (handle: number) => number): number | undefined {
-  const open = (data: Uint8Array | null): number => result(data ? emu.handles.alloc('file', {
+  const open = (data: Uint8Array | null): number => result(data ? openDosFile(emu, {
     path: path.toUpperCase(), access, pos: 0, data, size: data.length, modified: false,
-  } satisfies OpenFile) : HFILE_ERROR);
+  }) : HFILE_ERROR);
   const loaded = emu.fs.loadedData(file, emu.additionalFiles, path);
   // Writing must not change the copy that others see before the file is closed
   if (loaded) return open(access & (OF_WRITE | OF_READWRITE) ? loaded.slice() : loaded);
@@ -47,9 +48,9 @@ export function openFile16(emu: Emulator, name: string, access: number): number 
 export function createFile16(emu: Emulator, name: string): number {
   const path = emu.resolvePath(name);
   if (!emu.fs.createEmptyFile(path)) return HFILE_ERROR;
-  return emu.handles.alloc('file', {
+  return openDosFile(emu, {
     path: path.toUpperCase(), access: OF_READWRITE, pos: 0, data: new Uint8Array(0), size: 0, modified: true,
-  } satisfies OpenFile);
+  });
 }
 
 /** OpenFile and LZOpenFile: (name, OFSTRUCT, style). `expand` may replace the contents of a file opened for reading. */
@@ -83,7 +84,7 @@ export function openFileApi(emu: Emulator, expand?: (data: Uint8Array) => Uint8A
     if (!file) { describe(located.path, ERROR_FILE_NOT_FOUND); return HFILE_ERROR; }
     if (expand && !access) { file.data = expand(file.data!); file.size = file.data.length; }
     if (!(style & OF_EXIST)) return handle;
-    emu.handles.free(handle); // it was only to be seen whether the file is there
+    closeDosFile(emu, handle); // it was only to be seen whether the file is there
     return handle;
   });
 }

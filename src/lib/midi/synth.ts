@@ -1,11 +1,12 @@
-import { findDrum, type Drum } from './drums';
+import { findDrum } from './drums';
 import { createChorus, createReverb } from './effects';
+import type { RealLayer } from './real-tones';
+import type { MidiEvent } from './smf';
+import { SoundStore, type Sound } from './sound-store';
+import { hzOf, isReal, soundOfDrum, soundOfTone, type SoundKey } from './sounds';
 import { LEVELS, TONES, type Layer } from './tones';
-import { RATE, type Wave } from './waves';
 
-const CHANNELS = 16, DRUM_CHANNEL = 9, MAX_VOICES = 96;
-/** One computed sound serves this many keys */
-const KEYS_PER_WAVE = 4;
+const CHANNELS = 16, DRUM_CHANNEL = 9, MAX_VOICES = 128;
 const VOLUME = 0.75;
 const VIBRATO_HZ = 5.6, VIBRATO_DELAY = 0.35;
 
@@ -14,7 +15,14 @@ export interface MidiOutput {
   /** Send a message that takes effect after `delayMs` */
   send(data: number[], delayMs: number): void;
   silence(): void;
+  /** Get the sounds of a song ready that is about to play; resolves when it can start */
+  prepare?(events: MidiEvent[]): Promise<void>;
 }
+
+/** What has to be ready before a song starts, and how long it waits for that */
+const READY_MS = 1500, LONGEST_WAIT_MS = 3000;
+/** Seconds by which a note may be late when its sound was not ready */
+const LATEST = 0.25;
 
 interface Voice {
   channel: number;
@@ -27,6 +35,9 @@ interface Voice {
   held: boolean;
   start: number;
   group?: number;
+  /** How many of its sounds play, and how many are still being computed */
+  playing?: number;
+  waiting?: number;
 }
 
 /** A part, with the controllers as GS sets them at the start */
@@ -123,26 +134,11 @@ const EDIT_CUTOFF = 0x20, EDIT_RESONANCE = 0x21, EDIT_ATTACK = 0x63, EDIT_DECAY 
 /** Twice as much for every 16 steps */
 const factor = (edit = 0): number => 2 ** (edit / 16);
 
-const buffers = new Map<Layer | Drum, Map<number, { buffer: AudioBuffer; hz: number; loop: boolean }>>();
-
-function bufferOf(source: Layer | Drum, zone: number, compute: () => Wave): { buffer: AudioBuffer; hz: number; loop: boolean } {
-  let zones = buffers.get(source);
-  if (!zones) buffers.set(source, zones = new Map());
-  let found = zones.get(zone);
-  if (!found) {
-    const { data, hz, loop } = compute(), buffer = new AudioBuffer({ length: data.length, sampleRate: RATE });
-    buffer.getChannelData(0).set(data);
-    zones.set(zone, found = { buffer, hz, loop });
-  }
-  return found;
-}
-
-const hzOf = (key: number): number => 440 * 2 ** ((key - 69) / 12);
-
 /** A General MIDI and GS synthesizer, whose sounds are computed when they are first played */
 export class GsSynth implements MidiOutput {
   private readonly dry: GainNode;
   private readonly channels: Channel[];
+  private readonly sounds = new SoundStore();
   private voices: Voice[] = [];
 
   constructor(private readonly context: BaseAudioContext) {
@@ -167,6 +163,24 @@ export class GsSynth implements MidiOutput {
       case 0xC0: channel.program = first; break;
       case 0xE0: channel.setBend((first + second * 128 - 8192) / 8192, time); break;
     }
+  }
+
+  prepare(events: MidiEvent[]): Promise<void> {
+    const programs = this.channels.map(() => 0), first: Promise<unknown>[] = [], start = events.find(({ data }) => (data[0] & 0xF0) === 0x90)?.ms ?? 0;
+    this.sounds.cancel();
+    for (const { ms, data: [status, key, velocity] } of events) {
+      const channel = status & 0xF, kind = status & 0xF0;
+      if (kind === 0xC0) programs[channel] = key;
+      if (kind !== 0x90 || !velocity) continue;
+      const program = programs[channel];
+      const keys = channel === DRUM_CHANNEL ? [soundOfDrum(program, key, velocity)]
+        : TONES[program].map((layer, i) => soundOfTone(program, i, key + (layer.semitones ?? 0), velocity));
+      for (const sound of keys) {
+        const ready = this.sounds.request(sound);
+        if (ms <= start + READY_MS) first.push(ready);
+      }
+    }
+    return Promise.race([Promise.all(first), new Promise(done => { setTimeout(done, LONGEST_WAIT_MS); })]).then(() => {});
   }
 
   silence(): void {
@@ -209,72 +223,107 @@ export class GsSynth implements MidiOutput {
       const length = seconds ?? release.seconds;
       release.gain.setTargetAtTime(0, Math.max(time, voice.start), length / 4);
     }
-    const longest = seconds ?? Math.max(...voice.releases.map(r => r.seconds));
+    const longest = seconds ?? Math.max(0, ...voice.releases.map(r => r.seconds));
     for (const source of voice.sources) source.stop(Math.max(time, voice.start) + longest * 2);
   }
 
   private keyDown(channel: Channel, key: number, velocity: number, time: number): void {
     if (this.voices.length >= MAX_VOICES) this.release(this.voices.find(v => v.released) ?? this.voices[0], time, 0.02);
     const voice: Voice = { channel: channel.number, key, sources: [], releases: [], released: false, held: false, start: time };
-    if (channel.drums) this.strike(voice, channel, key, velocity, time);
-    else for (const layer of TONES[channel.program]) this.sound(voice, channel, layer, key, velocity, time);
-    if (!voice.sources.length) return;
     this.voices.push(voice);
-    let playing = voice.sources.length;
-    for (const source of voice.sources) source.onended = () => { if (!--playing) this.voices = this.voices.filter(v => v !== voice); };
+    if (channel.drums) this.strike(voice, channel, key, velocity, time);
+    else TONES[channel.program].forEach((layer, i) => this.sound(voice, channel, layer, i, key, velocity, time));
+    if (!voice.sources.length && !voice.waiting) this.voices.pop();
   }
 
-  private strike(voice: Voice, channel: Channel, key: number, velocity: number, time: number): void {
+  /** Play a sound now, or as soon as it has been computed; not at all when it is too late for that */
+  private whenReady(voice: Voice, key: SoundKey, time: number, play: (sound: Sound, time: number) => AudioBufferSourceNode): void {
+    const begin = (sound: Sound | null, at: number): void => {
+      if (sound && this.voices.includes(voice)) {
+        const source = play(sound, at);
+        voice.sources.push(source);
+        voice.playing = (voice.playing ?? 0) + 1;
+        source.onended = () => { voice.playing!--; this.leave(voice); };
+      } else this.leave(voice);
+    };
+    const found = this.sounds.find(key);
+    if (found !== undefined) { begin(found, time); return; }
+    voice.waiting = (voice.waiting ?? 0) + 1;
+    this.sounds.request(key, true).then(sound => {
+      const now = this.context.currentTime;
+      voice.waiting!--;
+      begin(voice.released || now > time + LATEST ? null : sound, Math.max(time, now));
+    });
+  }
+
+  private leave(voice: Voice): void {
+    if (!voice.playing && !voice.waiting) this.voices = this.voices.filter(v => v !== voice);
+  }
+
+  private strike(voice: Voice, channel: Channel, key: number, velocity: number, start: number): void {
     const { context } = this, drum = findDrum(channel.program, key);
     if (!drum) return;
-    if (drum.group) for (const other of this.voices) if (other.group === drum.group) this.release(other, time, 0.03);
+    if (drum.group) for (const other of this.voices) if (other !== voice && other.group === drum.group) this.release(other, start, 0.03);
     voice.group = drum.group;
-    const source = new AudioBufferSourceNode(context, { buffer: bufferOf(drum, key, drum.wave).buffer });
-    const gain = new GainNode(context, { gain: drum.gain * (velocity / 127) ** 2 });
-    source.connect(gain).connect(new StereoPannerNode(context, { pan: drum.pan })).connect(channel.input);
-    source.start(time);
-    voice.sources.push(source);
-    voice.releases.push({ gain: gain.gain, seconds: 0.05 });
+    this.whenReady(voice, soundOfDrum(channel.program, key, velocity), start, ({ buffer }, time) => {
+      const source = new AudioBufferSourceNode(context, { buffer }), gain = new GainNode(context, { gain: drum.gain * (velocity / 127) ** 2 });
+      source.connect(gain).connect(new StereoPannerNode(context, { pan: drum.pan })).connect(channel.input);
+      source.start(time);
+      voice.releases.push({ gain: gain.gain, seconds: 0.05 });
+      return source;
+    });
   }
 
-  private sound(voice: Voice, channel: Channel, layer: Layer, key: number, velocity: number, at: number): void {
-    const { context } = this, { edits } = channel, time = at + (layer.delay ?? 0);
-    const pitch = key + (layer.semitones ?? 0), zone = Math.round(pitch / KEYS_PER_WAVE) * KEYS_PER_WAVE;
-    const { buffer, hz, loop } = bufferOf(layer, zone, () => layer.wave(hzOf(zone)));
-    const source = new AudioBufferSourceNode(context, { buffer, loop, playbackRate: hz ? hzOf(pitch) / hz : 1, detune: layer.cents ?? 0 });
-    channel.tune(source.detune);
+  private sound(voice: Voice, channel: Channel, layer: Layer | RealLayer, index: number, key: number, velocity: number, start: number): void {
+    const { context } = this, { edits, program } = channel, pitch = key + (layer.semitones ?? 0);
+    const formula = isReal(layer) ? null : layer;
+    this.whenReady(voice, soundOfTone(program, index, pitch, velocity), start + (formula?.delay ?? 0), ({ buffer, hz, loop, loopStart }, time) => {
+      const source = new AudioBufferSourceNode(context, {
+        buffer, loop, loopStart, loopEnd: buffer.duration, playbackRate: hz ? hzOf(pitch) / hz : 1, detune: layer.cents ?? 0,
+      });
+      channel.tune(source.detune);
+      let last: AudioNode = source;
 
-    // Softer notes are darker, as they are on real instruments
-    const cutoff = Math.min(15000, (layer.cutoff ?? 11000) * 2 ** ((velocity - 100) / 50 + (pitch - 60) / 36) * factor(edits[EDIT_CUTOFF]));
-    const filter = new BiquadFilterNode(context, { type: 'lowpass', frequency: cutoff, Q: Math.max(0, (edits[EDIT_RESONANCE] ?? 0) / 4) });
-    if (layer.opens) {
-      filter.frequency.setValueAtTime(cutoff * 2 ** -layer.opens, time);
-      filter.frequency.setTargetAtTime(cutoff, time, (layer.opening ?? 0.1) / 2);
-    }
+      // Measured sounds are darker by themselves when they are played softly
+      if (formula || edits[EDIT_CUTOFF] || edits[EDIT_RESONANCE]) {
+        const base = formula ? (formula.cutoff ?? 11000) * 2 ** ((velocity - 100) / 50 + (pitch - 60) / 36) : 9000 * 2 ** ((velocity - 100) / 50);
+        const cutoff = Math.min(18000, base * factor(edits[EDIT_CUTOFF]));
+        const filter = new BiquadFilterNode(context, { type: 'lowpass', frequency: cutoff, Q: Math.max(0, (edits[EDIT_RESONANCE] ?? 0) / 4) });
+        if (formula?.opens) {
+          filter.frequency.setValueAtTime(cutoff * 2 ** -formula.opens, time);
+          filter.frequency.setTargetAtTime(cutoff, time, (formula.opening ?? 0.1) / 2);
+        }
+        last = last.connect(filter);
+      }
 
-    const { attack = 0.002, decay, sustain = 1, release = 0.25, vibrato = 0, tremolo = 0 } = layer;
-    const level = (layer.gain ?? 1) * 10 ** ((LEVELS[channel.program] ?? 0) / 20) * (velocity / 127) ** 2, rise = attack * factor(edits[EDIT_ATTACK]);
-    const envelope = new GainNode(context, { gain: 0 }), off = new GainNode(context);
-    envelope.gain.setValueAtTime(0, time);
-    envelope.gain.linearRampToValueAtTime(level, time + rise);
-    if (decay) envelope.gain.setTargetAtTime(level * sustain, time + rise, (decay * factor(edits[EDIT_DECAY])) / 3);
+      const { attack = 0.002, release = 0.25, tremolo = 0 } = layer, { decay, sustain = 1, vibrato = 0 } = formula ?? {};
+      const level = (layer.gain ?? 1) * 10 ** ((LEVELS[program] ?? 0) / 20) * (velocity / 127) ** 2, rise = attack * factor(edits[EDIT_ATTACK]);
+      const envelope = new GainNode(context, { gain: 0 });
+      envelope.gain.setValueAtTime(0, time);
+      envelope.gain.linearRampToValueAtTime(level, time + rise);
+      if (decay) envelope.gain.setTargetAtTime(level * sustain, time + rise, (decay * factor(edits[EDIT_DECAY])) / 3);
+      last = last.connect(envelope);
 
-    if (vibrato) {
-      const depth = new GainNode(context, { gain: 0 });
-      depth.gain.setValueAtTime(0, time + VIBRATO_DELAY);
-      depth.gain.linearRampToValueAtTime(vibrato, time + VIBRATO_DELAY + 0.4);
-      channel.vibrato.connect(depth).connect(source.detune);
-    }
-    if (tremolo) channel.vibrato.connect(new GainNode(context, { gain: tremolo * 0.5 })).connect(off.gain);
-
-    source.connect(filter).connect(envelope).connect(off);
-    // `off` may swing with the tremolo, so the key is released on a node of its own
-    const last = new GainNode(context);
-    off.connect(last);
-    if (layer.pan) last.connect(new StereoPannerNode(context, { pan: layer.pan })).connect(channel.input); else last.connect(channel.input);
-    source.start(time);
-    voice.sources.push(source);
-    voice.releases.push({ gain: last.gain, seconds: release * factor(edits[EDIT_RELEASE]) });
+      if (vibrato) {
+        const depth = new GainNode(context, { gain: 0 });
+        depth.gain.setValueAtTime(0, time + VIBRATO_DELAY);
+        depth.gain.linearRampToValueAtTime(vibrato, time + VIBRATO_DELAY + 0.4);
+        channel.vibrato.connect(depth).connect(source.detune);
+      }
+      if (tremolo) {
+        const swing = new GainNode(context);
+        channel.vibrato.connect(new GainNode(context, { gain: tremolo * 0.5 })).connect(swing.gain);
+        last = last.connect(swing);
+      }
+      // The gain before may swing with the tremolo, so the key is released on a node of its own
+      const off = new GainNode(context);
+      last = last.connect(off);
+      if (layer.pan) last = last.connect(new StereoPannerNode(context, { pan: layer.pan }));
+      last.connect(channel.input);
+      source.start(time);
+      voice.releases.push({ gain: off.gain, seconds: release * factor(edits[EDIT_RELEASE]) });
+      return source;
+    });
   }
 }
 

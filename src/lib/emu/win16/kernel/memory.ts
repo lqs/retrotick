@@ -29,10 +29,6 @@ export function registerKernelMemory(kernel: Win16Module, emu: Emulator, state: 
 
     const newHandle = reallocGlobal(emu, state, handle, size);
     console.log(`[KERNEL16] GlobalReAlloc(handle=0x${handle.toString(16)}, size=${size}, flags=0x${flags.toString(16)}) → 0x${newHandle.toString(16)}`);
-    // A grown DGROUP gives its local heap more room
-    if (newHandle === handle && emu.ne && handle === emu.ne.dataSegSelector) {
-      emu.localHeapEnd = (emu.cpu.segBases.get(handle) ?? 0) + size;
-    }
     return newHandle;
   }, 16);
 
@@ -169,120 +165,65 @@ export function registerKernelMemory(kernel: Win16Module, emu: Emulator, state: 
 
   // ---- Local Memory ----
 
+  const heaps = emu.localHeaps;
+  heaps.growSegment = (selector, size) => {
+    // Only segments from GlobalAlloc or GlobalReAlloc have a size of their own; the others are as large as can be
+    if ((state.globalHandleToSize.get(selector) ?? size) < size) reallocGlobal(emu, state, selector, size);
+  };
+  /** Handles and offsets are returned in CX too, where start-up code looks for them */
+  const inCX = (value: number): number => {
+    emu.cpu.setReg16(1, value);
+    return value;
+  };
+
   // --- Ordinal 4: LocalInit(segment, start, end) — 6 bytes (word+word+word) ---
   kernel.register('LocalInit', 6, () => {
-    const [segment, start, end] = emu.readPascalArgs16([2, 2, 2]);
-    const base = emu.cpu.segBases.get(segment) ?? (segment * 16);
-    // When start=0, the heap must begin AFTER initialized static data in the segment
-    // to avoid clobbering global variables loaded from the NE file.
-    const staticEnd = emu.segStaticEnd.get(segment) || 0;
-    const effectiveStart = (start === 0 && staticEnd > 0) ? staticEnd : start;
-    // Reserve 4 bytes at heap start for the heap header — real Windows local heap
-    // stores management info there, so the first allocation offset is never 0
-    // (callers treat offset 0 as NULL/failure).
-    const heapStart = Math.max(effectiveStart, 4) + 4;
-    emu.segLocalHeaps.set(segment, { ptr: base + heapStart, end: base + end });
+    const [segment, start] = emu.readPascalArgs16([2, 2, 2]);
+    const selector = segment || emu.cpu.ds;
+    // Without a start the heap follows the data the segment was loaded with
+    heaps.init(selector, start || (emu.segStaticEnd.get(selector) ?? 0));
     return 1;
   }, 4);
 
   // --- Ordinal 5: LocalAlloc(flags, bytes) — 4 bytes (word+word) ---
   kernel.register('LocalAlloc', 4, () => {
     const [flags, size] = emu.readPascalArgs16([2, 2]);
-    const actualSize = size || 1;
-    const result = emu.allocLocal(actualSize);
-    if (result) state.localSizes.set(result, actualSize);
-    console.log(`[KERNEL16] LocalAlloc(flags=0x${flags.toString(16)}, size=${actualSize}) DS=0x${emu.cpu.ds.toString(16)} → 0x${result.toString(16)}`);
-    return result;
+    return inCX(heaps.alloc(flags, size));
   }, 5);
 
   // --- Ordinal 6: LocalReAlloc(handle, bytes, flags) — 6 bytes (word+word+word) ---
   kernel.register('LocalReAlloc', 6, () => {
-    const [handle, bytes, flags] = emu.readPascalArgs16([2, 2, 2]);
-    if (!handle) return 0;
-    const LMEM_MODIFY = 0x80;
-    if (flags & LMEM_MODIFY) {
-      // LMEM_MODIFY: only change flags, don't reallocate
-      console.log(`[KERNEL16] LocalReAlloc(handle=0x${handle.toString(16)}, bytes=${bytes}, flags=0x${flags.toString(16)}) MODIFY only`);
-      return handle;
-    }
-    const oldSize = state.localSizes.get(handle) || 0;
-    if (bytes <= oldSize && oldSize > 0) {
-      console.log(`[KERNEL16] LocalReAlloc(handle=0x${handle.toString(16)}, bytes=${bytes}, flags=0x${flags.toString(16)}) shrink in-place`);
-      state.localSizes.set(handle, bytes);
-      return handle;
-    }
-    // Allocate new block and copy
-    const newHandle = emu.allocLocal(bytes);
-    if (!newHandle) return 0;
-    const dsBase = emu.cpu.segBases.get(emu.cpu.ds) ?? 0;
-    const oldAddr = dsBase + handle;
-    const newAddr = dsBase + newHandle;
-    // If oldSize is unknown (handle not tracked), copy the full requested size
-    // from the old location to preserve any pre-existing data (e.g. static/DLL data)
-    const copyLen = oldSize > 0 ? Math.min(oldSize, bytes) : bytes;
-    for (let i = 0; i < copyLen; i++) {
-      emu.memory.writeU8(newAddr + i, emu.memory.readU8(oldAddr + i));
-    }
-    if ((flags & GMEM_ZEROINIT) && bytes > oldSize && oldSize > 0) {
-      for (let i = oldSize; i < bytes; i++) emu.memory.writeU8(newAddr + i, 0);
-    }
-    state.localSizes.set(newHandle, bytes);
-    // Track relocation so LocalLock(oldHandle) returns the new address
-    if (!state.localRelocations) { state.localRelocations = new Map(); emu._localRelocations = state.localRelocations; }
-    state.localRelocations.set(handle, newHandle);
-    console.log(`[KERNEL16] LocalReAlloc(handle=0x${handle.toString(16)}, bytes=${bytes}, flags=0x${flags.toString(16)}) → 0x${newHandle.toString(16)}`);
-    return newHandle;
+    const [handle, size, flags] = emu.readPascalArgs16([2, 2, 2]);
+    return inCX(handle && heaps.realloc(handle, size, flags));
   }, 6);
 
   // --- Ordinal 7: LocalFree(handle) — 2 bytes (word) ---
   kernel.register('LocalFree', 2, () => {
     const handle = emu.readArg16(0);
-    console.log(`[KERNEL16] LocalFree(handle=0x${handle.toString(16)})`);
-    state.localSizes.delete(handle);
-    state.localLockCounts.delete(handle);
-    return 0;
+    return inCX(handle && heaps.free(handle));
   }, 7);
 
   // --- Ordinal 8: LocalLock(handle) — 2 bytes (word) ---
   kernel.register('LocalLock', 2, () => {
-    let handle = emu.readArg16(0);
-    // Follow relocation chain (LocalReAlloc may have moved the block)
-    if (state.localRelocations) {
-      let steps = 0;
-      while (state.localRelocations.has(handle) && steps < 20) {
-        handle = state.localRelocations.get(handle)!;
-        steps++;
-      }
-    }
-    state.localLockCounts.set(handle, (state.localLockCounts.get(handle) || 0) + 1);
-    return handle;
+    const handle = emu.readArg16(0);
+    heaps.lock(handle, 1);
+    return inCX(heaps.offsetOf(handle));
   }, 8);
 
   // --- Ordinal 9: LocalUnlock(handle) — 2 bytes (word) ---
-  kernel.register('LocalUnlock', 2, () => {
-    const handle = emu.readArg16(0);
-    const count = state.localLockCounts.get(handle) || 0;
-    if (count > 0) state.localLockCounts.set(handle, count - 1);
-    return count > 1 ? 1 : 0;
-  }, 9);
+  kernel.register('LocalUnlock', 2, () => inCX(heaps.lock(emu.readArg16(0), -1)), 9);
 
   // --- Ordinal 10: LocalSize(handle) — 2 bytes (word) ---
-  kernel.register('LocalSize', 2, () => {
-    const handle = emu.readArg16(0);
-    return state.localSizes.get(handle) || 0;
-  }, 10);
+  kernel.register('LocalSize', 2, () => inCX(heaps.size(emu.readArg16(0))), 10);
 
   // --- Ordinal 11: LocalHandle(mem) — 2 bytes (word) ---
-  kernel.register('LocalHandle', 2, () => emu.readArg16(0), 11);
+  kernel.register('LocalHandle', 2, () => inCX(heaps.handleOf(emu.readArg16(0))), 11);
 
   // --- Ordinal 12: LocalFlags(handle) — 2 bytes (word) ---
-  kernel.register('LocalFlags', 2, () => {
-    const handle = emu.readArg16(0);
-    return (state.localLockCounts.get(handle) || 0) & 0xFF;
-  }, 12);
+  kernel.register('LocalFlags', 2, () => heaps.flags(emu.readArg16(0)), 12);
 
   // --- Ordinal 13: LocalCompact(minFree) — 2 bytes (word) ---
-  kernel.register('LocalCompact', 2, () => 0x2000, 13);
+  kernel.register('LocalCompact', 2, () => heaps.largestFree(), 13);
 
   // --- Ordinal 14: LocalNotify(lpNotifyProc) — 4 bytes (long) ---
   kernel.register('LocalNotify', 4, () => 0, 14);

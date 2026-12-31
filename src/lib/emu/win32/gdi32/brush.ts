@@ -1,7 +1,9 @@
 import type { Emulator } from '../../emulator';
-import type { BitmapInfo, PenInfo, BrushInfo } from './types';
+import type { BitmapInfo, BrushInfo, DCInfo, PenInfo } from './types';
 import { decodeDib } from '../../../pe/decode-dib';
+import { DIB_PAL_COLORS } from '../types';
 import { hatchPattern } from './brush-fill';
+import { dibColors } from './dib-colors';
 import { packedDib } from './dib-pixels';
 import { readPixels } from './get-dibits';
 
@@ -55,10 +57,27 @@ export function registerBrush(emu: Emulator): void {
     return emu.handles.alloc('pen', pen);
   });
 
-  const hatched = (style: number, color: number) => emu.handles.alloc('brush', { color, style: BS_HATCHED, isNull: false, patternBitmap: hatchPattern(style, color) });
+  const hatched = (style: number, color: number) => emu.handles.alloc('brush', { color, style: BS_HATCHED, hatch: style, isNull: false, patternBitmap: hatchPattern(style, color) });
   gdi32.register('CreateHatchBrush', 2, () => hatched(emu.readArg(0), emu.readArg(1)));
 
-  gdi32.register('SetBrushOrgEx', 4, () => 1);
+  const writeOrigin = (at: number, dc: DCInfo) => {
+    if (!at) return;
+    emu.memory.writeU32(at, (dc.brushOrgX ?? 0) >>> 0);
+    emu.memory.writeU32(at + 4, (dc.brushOrgY ?? 0) >>> 0);
+  };
+  gdi32.register('SetBrushOrgEx', 4, () => { // (hdc, x, y, old origin)
+    const dc = emu.getDC(emu.readArg(0));
+    if (!dc) return 0;
+    writeOrigin(emu.readArg(3), dc);
+    dc.brushOrgX = emu.readArg(1) | 0;
+    dc.brushOrgY = emu.readArg(2) | 0;
+    return 1;
+  });
+  gdi32.register('GetBrushOrgEx', 2, () => {
+    const dc = emu.getDC(emu.readArg(0));
+    if (dc) writeOrigin(emu.readArg(1), dc);
+    return dc ? 1 : 0;
+  });
 
   gdi32.register('CreatePatternBrush', 1, () => patternBrush(emu.readArg(0)));
   const patternBrush = (handle: number) => {
@@ -66,25 +85,14 @@ export function registerBrush(emu: Emulator): void {
     if (!bitmap) return 0;
     const tile = new OffscreenCanvas(bitmap.width, bitmap.height), pixels = new ImageData(new Uint8ClampedArray(readPixels(emu, handle, bitmap)), bitmap.width, bitmap.height);
     tile.getContext('2d')!.putImageData(pixels, 0, 0);
-    return emu.handles.alloc('brush', { color: 0xFFFFFF, style: BS_PATTERN, isNull: false, patternBitmap: tile });
+    return emu.handles.alloc('brush', { color: 0xFFFFFF, style: BS_PATTERN, isNull: false, patternBitmap: tile, monochrome: bitmap.monochrome });
   };
 
   gdi32.register('FixBrushOrgEx', 4, () => 0);
   const dibBrush = () => { // (packed DIB or its handle, use of the color table)
-    const at = emu.readArg(0), dib = at && packedDib(emu, at);
+    const at = emu.readArg(0), dib = at && packedDib(emu, at, 0, dibColors(emu, 0, at, emu.readArg(1)), emu.readArg(1) === DIB_PAL_COLORS);
     return dib ? emu.handles.alloc('brush', { color: 0xFFFFFF, style: BS_PATTERN, isNull: false, patternBitmap: decodeDib(dib).canvas }) : 0;
   };
   gdi32.register('CreateDIBPatternBrush', 2, dibBrush);
   gdi32.register('CreateDIBPatternBrushPt', 2, dibBrush);
-
-  // GetBrushOrgEx(HDC, LPPOINT) — return brush origin (always 0,0)
-  gdi32.register('GetBrushOrgEx', 2, () => {
-    const _hdc = emu.readArg(0);
-    const lppt = emu.readArg(1);
-    if (lppt) {
-      emu.memory.writeU32(lppt, 0);     // x
-      emu.memory.writeU32(lppt + 4, 0); // y
-    }
-    return 1;
-  });
 }

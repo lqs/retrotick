@@ -17,6 +17,7 @@ import { registerFontResource } from './font-resource';
 import { registerBrush } from './brush';
 import { registerClip } from './clip';
 import { registerRegion } from './region';
+import { registerPixelFormat } from './pixel-format';
 import { registerPalette } from './palette';
 import { registerMetafile } from './metafile/index';
 
@@ -41,6 +42,7 @@ export function registerGdi32(emu: Emulator): void {
   registerBrush(emu);
   registerClip(emu);
   registerRegion(emu);
+  registerPixelFormat(emu);
   registerPalette(emu);
   registerMetafile(emu);
 }

@@ -136,6 +136,8 @@ interface WindowProps {
   flashTrigger?: number;
   /** Background color for the client area (default: inherited from frame) */
   clientBg?: string;
+  /** What nobody has painted shows the windows below */
+  seeThrough?: boolean;
   lang?: string;
   /** When provided, renders a "2×" button in the title bar that toggles zoom. */
   onZoomToggle?: () => void;
@@ -165,7 +167,7 @@ export function Window({
   focused = true, maximized, minimized,
   menus, onClose, onMinimize, onMaximize,
   onTitleBarMouseDown, onTitleBarDblClick, onResizeStart,
-  hasHelp, draggable, initialPos, blocked, onBlockedClick, flashTrigger, clientBg, lang,
+  hasHelp, draggable, initialPos, blocked, onBlockedClick, flashTrigger, clientBg, seeThrough, lang,
   onZoomToggle, zoomActive, fullscreenActive, onFullscreenToggle,
   onSmoothToggle, smoothActive,
   onSystemMove, onSystemSize, borderless, children,
@@ -351,7 +353,7 @@ export function Window({
       </>}
       {/* Frame border */}
       <div style={{
-        background: '#D4D0C8', ...(clientW != null ? { width: `${clientW}px` } : {}), boxSizing: 'content-box',
+        background: seeThrough ? 'none' : '#D4D0C8', ...(clientW != null ? { width: `${clientW}px` } : {}), boxSizing: 'content-box',
         ...(maximized || borderless ? {} :
           (wStyle & WS_THICKFRAME) ? {
             padding: '4px',

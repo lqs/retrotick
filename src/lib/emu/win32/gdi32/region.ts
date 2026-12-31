@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { drawWithRop2 } from '../../gdi-rop2';
 import type { Box } from '../../rect-list';
 import { ERROR_REGION, NULLREGION, RGN_COPY, SIZEOF_POINT, WINDING } from '../types';
 import { brushFill } from './brush-fill';
@@ -98,8 +99,12 @@ export function registerRegion(emu: Emulator): void {
     const brush = emu.getBrush(hBrush);
     if (!dc || !shape) return 0;
     if (!brush || brush.isNull) return 1;
-    dc.ctx.fillStyle = brushFill(dc, brush);
-    for (const [l, t, r, b] of shape) dc.ctx.fillRect(l, t, r - l, b - t);
+    if (kindOf(shape) === NULLREGION) return 1;
+    const [left, top, right, bottom] = bounds(shape);
+    drawWithRop2(dc, dc.rop2, () => {
+      dc.ctx.fillStyle = brushFill(dc, brush);
+      for (const [l, t, r, b] of shape) dc.ctx.fillRect(l, t, r - l, b - t);
+    }, { left, top, right, bottom });
     emu.syncDCToCanvas(emu.readArg(0));
     return 1;
   };

@@ -8,11 +8,13 @@ import { TB_SETBITMAPSIZE, TB_SETBUTTONSIZE } from './toolbar-constants';
 import { WS_CHILD, WS_VISIBLE } from './types';
 import { addToolbarBitmap, placeToolbar, readToolbarButtons, toolbarState } from './user32/toolbar';
 import type { WindowInfo } from './user32/types';
+import { registerWindowSubclass } from './window-subclass';
 import { registerPropertySheet } from './property-sheet';
 
 export function registerComctl32(emu: Emulator): void {
   const comctl32 = emu.registerDll('COMCTL32.DLL');
 
+  registerWindowSubclass(emu);
   comctl32.register('InitCommonControlsEx', 1, () => 1);
   comctl32.register('InitCommonControls', 0, () => 0);
   comctl32.register('ord_17', 0, () => 0); // InitCommonControls
@@ -182,4 +184,5 @@ export function registerComctl32(emu: Emulator): void {
 
   // _TrackMouseEvent(lpEventTrack) → BOOL
   comctl32.register('_TrackMouseEvent', 1, () => 1);
+  emu.registerDll('USER32.DLL').register('TrackMouseEvent', 1, () => 1);
 }

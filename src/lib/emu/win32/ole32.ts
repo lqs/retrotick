@@ -6,6 +6,7 @@ import { registerUnsupportedOle } from './ole/unsupported';
 import { CLSID_DIRECTMUSIC, createDirectMusicFactory } from './dmusic';
 import { createMultiMediaStreamFactory } from './amstream';
 import { CLSID_AMMULTIMEDIASTREAM } from './amstream/constants';
+import { createFileDialogFactory } from './file-dialog';
 import type { Emulator } from '../emulator';
 
 const REGDB_E_CLASSNOTREG = 0x80040154;
@@ -20,6 +21,7 @@ export function registerOle32(emu: Emulator): void {
   for (const name of ['OleBuildVersion', 'CoBuildVersion']) ole32.register(name, 0, () => (OLE_MAIN_VERSION << 16) | OLE_BUILD);
   const createDirectMusic = createDirectMusicFactory(emu);
   const createMultiMediaStream = createMultiMediaStreamFactory(emu);
+  const createFileDialog = createFileDialogFactory(emu);
   ole32.register('CoCreateInstance', 5, () => {
     const rclsid = emu.readArg(0);
     const ppv = emu.readArg(4);
@@ -47,6 +49,8 @@ export function registerOle32(emu: Emulator): void {
         }
       }
       if (d1 === CLSID_AMMULTIMEDIASTREAM) return createMultiMediaStream(emu.readArg(3), ppv);
+      const fileDialog = createFileDialog(rclsid, emu.readArg(3), ppv);
+      if (fileDialog !== null) return fileDialog;
       if (d1 === CLSID_DIRECTMUSIC) return createDirectMusic(emu.readArg(3), ppv);
     }
     if (ppv) emu.memory.writeU32(ppv, 0);

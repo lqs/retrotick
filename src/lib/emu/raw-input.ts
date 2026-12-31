@@ -39,8 +39,14 @@ export class RawInput {
     this.move(x - from.x, y - from.y);
   }
 
+  /** The program put the pointer elsewhere, which is not a movement of the mouse */
+  placeAt(x: number, y: number): void { this.position = { x, y }; }
+
   /** The mouse went on moving against an edge of the screen, where the pointer stays */
   moveBeyond(dx: number, dy: number): void { this.move(dx, dy, true); }
+
+  /** A locked mouse moved on by just so much while the pointer stayed at an edge */
+  moveFurther(dx: number, dy: number): void { this.move(dx, dy); }
 
   private move(dx: number, dy: number, beyond = false): void {
     if (dx) this.report({ device: 'mouse', axis: 0, delta: dx, beyond });

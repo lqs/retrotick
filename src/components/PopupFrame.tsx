@@ -3,10 +3,10 @@ import type { Emulator, PopupWindow } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import {
   SC_CLOSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
-  WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WS_DISABLED,
+  WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WS_BORDER, WS_DISABLED, WS_DLGFRAME, WS_THICKFRAME,
 } from '../lib/emu/win32/types';
 import { renderControlOverlay } from './ControlOverlay';
-import { postPointerMessage } from './surface-input';
+import { postPointerMessage, postWheelMessage } from './surface-input';
 import { Window } from './win2k/Window';
 
 /** A top-level window other than the main one, with its own surface. */
@@ -53,10 +53,11 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
     const wnd = emu?.handles.get<WindowInfo>(hwnd);
     if (!emu || !wnd) return;
     e.preventDefault();
-    const dx = wnd.x - e.clientX, dy = wnd.y - e.clientY;
+    const { x, y } = wnd, box = canvasRef.current?.getBoundingClientRect();
+    const scale = box?.width ? box.width / clientW : 1; // on the full screen
     const move = (ev: PointerEvent) => {
-      wnd.x = ev.clientX + dx;
-      wnd.y = ev.clientY + dy;
+      wnd.x = Math.round(x + (ev.clientX - e.clientX) / scale);
+      wnd.y = Math.round(y + (ev.clientY - e.clientY) / scale);
       emu.notifyControlOverlays();
     };
     const up = () => {
@@ -70,12 +71,14 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
   const disabled = !!(popup.style & WS_DISABLED);
   return (
     <div style={{ position: 'absolute', left: `${popup.x - originX}px`, top: `${popup.y - originY}px`, zIndex: 200, pointerEvents: disabled ? 'none' : 'auto' }}>
+      <div style={{ display: 'contents' }} onWheel={(e) => { if (view.current && canvasRef.current) postWheelMessage(view.current, e.currentTarget, canvasRef.current, e); }}>
       <Window
         title={popup.title}
         style={popup.style}
         clientW={clientW}
         clientH={clientH}
         focused={focused && !disabled}
+        seeThrough={!(popup.style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME))}
         lang={lang}
         onTitleBarMouseDown={startDrag}
         onClose={() => emu?.postMessage(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0)}
@@ -85,7 +88,7 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
           style={{ display: 'block', position: 'relative', zIndex: 0, imageRendering: 'pixelated', touchAction: 'none' }}
           onPointerDown={(e) => {
             e.preventDefault();
-            e.currentTarget.setPointerCapture(e.pointerId);
+            if (!document.pointerLockElement) e.currentTarget.setPointerCapture(e.pointerId);
             const dbl = e.detail >= 2;
             if (e.button === 0) post(e, dbl ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN);
             else if (e.button === 2) post(e, dbl ? WM_RBUTTONDBLCLK : WM_RBUTTONDOWN);
@@ -99,6 +102,7 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
         />
         {popup.controls.map(ctrl => renderControlOverlay(ctrl, view, setPressedControl, pressedControl))}
       </Window>
+      </div>
     </div>
   );
 }

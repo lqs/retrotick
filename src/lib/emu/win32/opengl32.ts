@@ -1,6 +1,9 @@
 import type { Emulator } from '../emulator';
-import { resetSurface } from '../window-surface';
 import { GL1Context } from './gl-context';
+import type { GLState } from './gl-state';
+import { drawableOf, getPixelFormat, presentGL, PIXEL_FORMAT_DOUBLE_BUFFERED } from './gl-present';
+
+const GL_FRONT_LEFT = 0x0400, GL_FRONT = 0x0404, GL_FRONT_AND_BACK = 0x0408;
 
 // Helper: read a float from stack arg (passed as 32-bit IEEE 754)
 function readFloat(emu: Emulator, argIdx: number): number {
@@ -53,59 +56,73 @@ function getGL(emu: Emulator): GL1Context | null {
 export function registerOpengl32(emu: Emulator): void {
   const opengl32 = emu.registerDll('OPENGL32.DLL');
 
-  // Map of HGLRC handle → GL1Context
-  const glContexts = new Map<number, GL1Context>();
+  /** The rendering contexts (HGLRC): the state of each, and the picture it draws on */
+  const glContexts = new Map<number, { surface: GL1Context; state: GLState }>();
+  /** The pictures. Rendering contexts that were made for the same window draw on the same one. */
+  const surfaces = new Map<object, GL1Context>();
   let currentHglrc = 0;
   let currentHdc = 0;
 
-  // wgl context management
-  const GL_SCALE = 1; // Supersampling factor for GL rendering
+  function surfaceFor(hdc: number): GL1Context {
+    const width = emu.canvas?.width || 640, height = emu.canvas?.height || 480;
+    const drawable = drawableOf(emu, hdc) ?? emu;
+    const known = surfaces.get(drawable);
+    if (known && known.canvas.width === width && known.canvas.height === height) return known;
+    const surface = new GL1Context(width, height);
+    surfaces.set(drawable, surface);
+    console.log(`[GL] Created GL1Context ${width}x${height}`);
+    return surface;
+  }
 
+  // wgl context management
   opengl32.register('wglCreateContext', 1, () => {
-    const w = (emu.canvas?.width || 640) * GL_SCALE;
-    const h = (emu.canvas?.height || 480) * GL_SCALE;
-    const handle = emu.handles.alloc('glrc', {});
     try {
-      const ctx = new GL1Context(w, h);
-      glContexts.set(handle, ctx);
-      console.log(`[GL] Created GL1Context ${w}x${h} handle=0x${handle.toString(16)}`);
+      const surface = surfaceFor(emu.readArg(0));
+      const handle = emu.handles.alloc('glrc', {});
+      glContexts.set(handle, { surface, state: surface.createState() });
+      return handle;
     } catch (e: unknown) {
       console.warn(`[GL] Failed to create GL1Context: ${e instanceof Error ? e.message : String(e)}`);
+      return 0;
     }
-    return handle;
   });
 
   opengl32.register('wglMakeCurrent', 2, () => {
     const hdc = emu.readArg(0);
     const hglrc = emu.readArg(1);
-    if (hglrc === 0) {
-      // Deactivate
-      emu.glContext = null;
-      currentHglrc = 0;
-      currentHdc = 0;
-    } else {
-      const ctx = glContexts.get(hglrc);
-      if (ctx) {
-        emu.glContext = ctx;
-        currentHglrc = hglrc;
-        currentHdc = hdc;
-      }
-    }
+    const context = glContexts.get(hglrc);
+    if (hglrc && !context) return 0;
+    if (context && hglrc !== currentHglrc) context.surface.use(context.state);
+    emu.glContext = context?.surface ?? null;
+    currentHglrc = hglrc;
+    currentHdc = context ? hdc : 0;
     return 1;
   });
   opengl32.register('wglDeleteContext', 1, () => {
     const hglrc = emu.readArg(0);
+    const context = glContexts.get(hglrc);
+    if (!context) return 0;
     glContexts.delete(hglrc);
     if (currentHglrc === hglrc) {
       emu.glContext = null;
       currentHglrc = 0;
+      currentHdc = 0;
+    }
+    if (![...glContexts.values()].some(other => other.surface === context.surface)) {
+      for (const [drawable, surface] of surfaces) if (surface === context.surface) surfaces.delete(drawable);
     }
     return 1;
   });
   opengl32.register('wglGetProcAddress', 1, () => 0);
   opengl32.register('wglGetCurrentContext', 0, () => currentHglrc);
-  opengl32.register('wglGetCurrentDC', 0, () => currentHglrc ? 1 : 0);
-  opengl32.register('wglShareLists', 2, () => 1);
+  opengl32.register('wglGetCurrentDC', 0, () => currentHdc);
+  // The second context gets the display lists and textures of the first. Lists cannot be used on another picture.
+  opengl32.register('wglShareLists', 2, () => {
+    const from = glContexts.get(emu.readArg(0)), to = glContexts.get(emu.readArg(1));
+    if (!from || !to) return 0;
+    if (from.surface === to.surface) to.state.objects = from.state.objects;
+    return 1;
+  });
 
   // wglUseFontOutlinesW(hdc, first, count, listBase, deviation, extrusion, format, lpgmf)
   opengl32.register('wglUseFontOutlinesW', 8, () => {
@@ -307,7 +324,7 @@ export function registerOpengl32(emu: Emulator): void {
 
   // Viewport and state
   opengl32.register('glViewport', 4, () => {
-    getGL(emu)?.viewport(emu.readArg(0) * GL_SCALE, emu.readArg(1) * GL_SCALE, emu.readArg(2) * GL_SCALE, emu.readArg(3) * GL_SCALE);
+    getGL(emu)?.viewport(emu.readArg(0), emu.readArg(1), emu.readArg(2), emu.readArg(3));
     return 0;
   });
   opengl32.register('glScissor', 4, () => {
@@ -526,7 +543,12 @@ export function registerOpengl32(emu: Emulator): void {
   // Stub: leave destination unchanged (caller sees garbage or zeros).
   opengl32.register('glReadPixels', 7, () => 0);
   opengl32.register('glReadBuffer', 1, () => 0);
-  opengl32.register('glDrawBuffer', 1, () => 0);
+  let drawsToFront = false;
+  opengl32.register('glDrawBuffer', 1, () => {
+    const buffer = emu.readArg(0);
+    drawsToFront = buffer === GL_FRONT || buffer === GL_FRONT_LEFT || buffer === GL_FRONT_AND_BACK;
+    return 0;
+  });
   opengl32.register('glCopyTexImage2D', 8, () => 0);
   opengl32.register('glCopyTexSubImage2D', 8, () => 0);
   opengl32.register('glCopyPixels', 5, () => 0);
@@ -788,62 +810,10 @@ export function registerOpengl32(emu: Emulator): void {
     return 0;
   });
 
-  // Flush/Finish — auto-blit GL canvas to main canvas (needed for stretch-mode apps that use BitBlt instead of SwapBuffers)
-  const blitGL = () => {
-    const glc = emu.glContext;
-    if (glc && emu.canvasCtx && emu.canvas) {
-      glc.gl.flush();
-      // Read the current viewport to determine the rendered region
-      const vp = glc.gl.getParameter(glc.gl.VIEWPORT) as Int32Array;
-      const sx = vp[0], sy = vp[1], sw = vp[2], sh = vp[3];
-      // Blit viewport region stretched to fill the main canvas
-      // GL viewport Y is bottom-up, canvas Y is top-down: flip by reading from (sx, canvasH - sy - sh)
-      const srcY = glc.canvas.height - sy - sh;
-      const dc = emu.getDC(currentHdc);
-      if (dc && !dc.hwnd && dc.canvas !== emu.canvas) {
-        // Rendering to a bitmap: the program copies it to the window itself
-        dc.ctx.save();
-        dc.ctx.resetTransform();
-        dc.ctx.drawImage(glc.canvas, sx, srcY, sw, sh, sx, dc.canvas.height - sy - sh, sw, sh);
-        dc.ctx.restore();
-        emu.syncDCToCanvas(currentHdc);
-        return;
-      }
-      resetSurface(emu.canvasCtx);
-      emu.canvasCtx.drawImage(glc.canvas, sx, srcY, sw, sh, 0, 0, emu.canvas.width, emu.canvas.height);
-    }
+  // Drawing is seen at once when there is no back buffer, or when the program draws to the front one
+  const showIfDirect = () => {
+    if (drawsToFront || getPixelFormat(emu, currentHdc) !== PIXEL_FORMAT_DOUBLE_BUFFERED) presentGL(emu, currentHdc, false);
   };
-  opengl32.register('glFlush', 0, () => { getGL(emu)?.flush(); blitGL(); return 0; });
-  opengl32.register('glFinish', 0, () => {
-    // If previous frame yielded at glFinish but never reached SwapBuffers,
-    // treat this glFinish as the start of a new frame.
-    if (emu.glSyncYieldedThisFrame && emu.glSyncAwaitingSwap) {
-      emu.glSyncYieldedThisFrame = false;
-      emu.glSyncAwaitingSwap = false;
-    }
-    // v86 backend: blit synchronously, don't rAF-defer (would mis-resume an
-    // unrelated parked thunk). v86's scheduler handles frame pacing.
-    if (emu._v86Runtime) {
-      getGL(emu)?.finish();
-      blitGL();
-      return 0;
-    }
-
-    // If this frame already yielded (e.g. at SwapBuffers), don't block again.
-    if (emu.glSyncYieldedThisFrame) {
-      getGL(emu)?.finish();
-      blitGL();
-      return 0;
-    }
-
-    const complete = emu.suspendCall();
-    emu.glSyncYieldedThisFrame = true;
-    emu.glSyncAwaitingSwap = true;
-    requestAnimationFrame(() => {
-      getGL(emu)?.finish();
-      blitGL();
-      complete(() => 0);
-    });
-    return undefined;
-  });
+  opengl32.register('glFlush', 0, () => { showIfDirect(); return 0; });
+  opengl32.register('glFinish', 0, () => { showIfDirect(); return 0; });
 }

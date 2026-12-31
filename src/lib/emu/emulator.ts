@@ -1,7 +1,8 @@
+import { Session } from './session';
 import type { Box } from './rect-list';
 import { invalidate } from './update-area';
 import { RawInput } from './raw-input';
-import { WM_COMMAND } from './win32/types';
+import { VK_BACK, VK_CANCEL, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP } from './win32/types';
 import { decodeMBCS, Memory } from './memory';
 import { shortListing, shortPath, type ShortEntry } from './short-names';
 import type { X86Cpu } from './backend';
@@ -51,6 +52,8 @@ export interface WinMsg {
   message: number;
   wParam: number;
   lParam: number;
+  /** For a key: the keys that were down before it */
+  keysBefore?: Set<number>;
 }
 
 export interface DialogControlInfo {
@@ -216,6 +219,8 @@ export interface WindowEntry {
 }
 
 export class ProcessRegistry {
+  /** What the programs share */
+  readonly session = new Session();
   private nextPid = 100;
   private entries = new Map<number, ProcessEntry>();
   private emulators = new Map<number, Emulator>();
@@ -244,11 +249,14 @@ export class ProcessRegistry {
       cpuTime: 0,
     });
     this.emulators.set(pid, emu);
+    emu.session = this.session;
     return pid;
   }
 
   unregister(pid: number): void {
     this.entries.delete(pid);
+    const emu = this.emulators.get(pid);
+    if (emu) this.session.remove(emu);
     this.emulators.delete(pid);
   }
 
@@ -522,6 +530,8 @@ export class Emulator {
   screenWidth = 800;
   screenHeight = 600;
   screenBpp = 32;
+  /** The program has changed the display mode */
+  displayModeSet = false;
   /** The program waited for its last frame, so an idle PeekMessage need not wait once more */
   frameYielded = false;
 
@@ -723,6 +733,7 @@ export class Emulator {
   _dispatchMessage?: (msg: WinMsg, after?: (ret: number) => number | undefined) => number | undefined;
   /** What DefWindowProc does with a message */
   defWindowProc?: (wide: boolean, hwnd: number, message: number, wParam: number, lParam: number) => number | undefined;
+  _builtinWndProc?: (wide: boolean) => () => number | undefined;
   _handleBuiltinMessage?: (hwnd: number, message: number, wParam: number, lParam: number, wide?: boolean) => number | null | undefined;
   _builtinWndProcA = 0;
   _builtinWndProcW = 0;
@@ -731,9 +742,6 @@ export class Emulator {
   _paintSynthBudget = 0;
   // Active FINDREPLACEW struct pointer for FindTextW/ReplaceTextW
   findReplacePtr = 0;
-  // GL sync-yield guard: avoid double-yield when apps call both glFinish and SwapBuffers per frame.
-  glSyncYieldedThisFrame = false;
-  glSyncAwaitingSwap = false;
   keyStates = new Set<number>(); // Currently pressed virtual key codes
   readonly rawInput = new RawInput();
   /** Mouse position relative to the client area of a window (0: the screen) */
@@ -753,6 +761,8 @@ export class Emulator {
   _initThreadTls?: (tebVA: number) => void;
   /** To be called when a thread that others may wait for has ended */
   _waitObjectsChanged?: () => void;
+  /** Wait for objects or a message, as the last step of an API handler */
+  _waitForInput?: (handles: number[], all: boolean, timeout: number, hasInput: () => boolean) => number | undefined;
 
   // CBT hooks (WH_CBT = 5)
   cbtHooks: { lpfn: number; hMod: number }[] = [];
@@ -879,6 +889,8 @@ export class Emulator {
   onCloseDialog?: () => void;
   onControlsChanged?: (controls: ControlOverlay[]) => void;
   /** Top-level windows other than the main one, bottom to top */
+  /** Move the pointer that the user sees by so many pixels; false when that is the pointer of the browser, which cannot be moved */
+  onMovePointer?: (dx: number, dy: number) => boolean;
   onPopupsChanged?: (popups: PopupWindow[]) => void;
   onMenuChanged?: () => void;
   /** Show a context menu at a place on the screen; `onDone` takes the chosen command, or 0 */
@@ -890,6 +902,8 @@ export class Emulator {
   onReboot?: () => void;
   /** DLL modules requested by the executable but not found during loading */
   missingDlls: string[] = [];
+  /** Those that the program looked for itself without success */
+  librariesNotFound = new Set<string>();
   /** Addresses of the variables that the C runtime exports */
   crtData = new Map<string, number>();
   /** Write what is still in the buffers of the C runtime's streams */
@@ -897,7 +911,6 @@ export class Emulator {
   /** What a program set with SetErrorMode */
   errorMode = 0;
   /** Callback when a DLL is discovered missing at runtime (LoadLibrary) */
-  onMissingDll?: (dllName: string) => void;
   onCreateProcess?: (child: ChildProcess) => void;
   /** How often a Win16 program has asked for messages in vain in this time slice */
   idlePolls = 0;
@@ -917,6 +930,10 @@ export class Emulator {
 
   // Shared process registry (set by host to share across emulator instances)
   processRegistry?: ProcessRegistry;
+  /** What this program shares with the others on the desktop */
+  session = new Session();
+  /** Bring the window of the program to the front */
+  onActivate?: () => void;
   /** PID assigned to this emulator instance */
   pid = 0;
   /** EXE name for this instance (e.g. "taskmgr.exe") */
@@ -1367,8 +1384,24 @@ export class Emulator {
         return;
       }
     }
-    queue.push({ hwnd, message, wParam, lParam });
+    queue.push({ hwnd, message, wParam, lParam, keysBefore: this.keysBefore(message, wParam) });
     this.wakeForMessage(targetThread);
+  }
+
+  private keysBefore(message: number, vk: number): Set<number> | undefined {
+    if (message < WM_KEYDOWN || message > WM_SYSKEYUP) return undefined;
+    const down = message === WM_KEYDOWN || message === WM_SYSKEYDOWN, up = message === WM_KEYUP || message === WM_SYSKEYUP;
+    if (!down && !up) return undefined;
+    const keys = new Set(this.keyStates);
+    if (down) keys.delete(vk); else keys.add(vk);
+    return keys;
+  }
+
+  /** Whether a key is down as far as the program knows: those whose messages still wait do not count yet */
+  isKeyDown(vk: number): boolean {
+    const mouseButton = vk < VK_BACK && vk !== VK_CANCEL;
+    const keys = mouseButton ? undefined : this.messageQueue.find(message => message.keysBefore)?.keysBefore;
+    return (keys ?? this.keyStates).has(vk);
   }
 
   /** Go on with a thread that waits in GetMessage or a similar call */
@@ -1614,12 +1647,16 @@ export class Emulator {
       return then();
     });
   }
+  /** Has a thread handle a message that somebody else waits for */
+  receiveSent(thread: Thread, sent: SentMessage): void {
+    thread.sent.push(sent);
+    if (thread.wakeForSent) thread.wakeForSent(); else this.wakeForMessage(thread);
+  }
   /** Lets the thread of a window call its procedure while this one waits; false when it cannot wait */
   private sendTo(owner: Thread, wndProc: number, args: SentMessage['args'], after: (ret: number) => number | undefined = ret => ret): boolean {
     let answer = 0, wake: (() => void) | null = null;
     const sent: SentMessage = { wndProc, args, reply: ret => { answer = ret; wake?.(); } };
-    owner.sent.push(sent);
-    if (owner.wakeForSent) owner.wakeForSent(); else this.wakeForMessage(owner);
+    this.receiveSent(owner, sent);
     wake = this.parkThen(() => after(answer), this._currentThunkStackBytes, true);
     if (!wake) owner.sent.splice(owner.sent.indexOf(sent), 1);
     return !!wake;

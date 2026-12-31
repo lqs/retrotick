@@ -9,7 +9,7 @@ import { loadIconImage, type IconInfo } from './icon';
 const IMAGE_BITMAP = 0, IMAGE_ICON = 1, IMAGE_CURSOR = 2;
 const LR_LOADFROMFILE = 0x0010, LR_CREATEDIBSECTION = 0x2000;
 const BITMAP_SIGNATURE = 0x4D42, SIZEOF_BITMAPFILEHEADER = 14, SIZEOF_BITMAPCOREHEADER = 12;
-const BI_RGB = 0;
+const BI_RGB = 0, RT_BITMAP = 2;
 
 /** Data URL of the smallest image, from 16 pixels up, of an icon resource of the program */
 function iconDataUrl(emu: Emulator, resourceId: number): string | undefined {
@@ -73,25 +73,38 @@ function iconDataUrl(emu: Emulator, resourceId: number): string | undefined {
   return dataUrl;
 }
 
-/** Bitmap object from the contents of a .bmp file; a DIB section also has its pixels in the program's memory */
-function createBitmap(emu: Emulator, file: Uint8Array, section: boolean): number {
-  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
-  if (file.length < SIZEOF_BITMAPFILEHEADER + SIZEOF_BITMAPCOREHEADER || view.getUint16(0, true) !== BITMAP_SIGNATURE) return 0;
-  const dib = file.subarray(SIZEOF_BITMAPFILEHEADER), header = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
+/** Bitmap object from a DIB; a DIB section also has its pixels in the program's memory. `bits`: where they are, right after the colors by default */
+function createBitmap(emu: Emulator, dib: Uint8Array, section: boolean, bits?: number): number {
+  const header = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
   const { width, height, canvas, ctx, imageData } = decodeDib(dib);
   const bitmap: BitmapInfo = { width, height, canvas, ctx, imageData };
   const headerSize = header.getUint32(0, true);
   if (section && headerSize > SIZEOF_BITMAPCOREHEADER && header.getUint32(16, true) === BI_RGB) {
     const bpp = header.getUint16(14, true), stride = Math.floor((width * bpp + 31) / 32) * 4;
     const colors = bpp <= 8 ? header.getUint32(32, true) || 1 << bpp : 0;
-    const start = view.getUint32(10, true);
+    const start = bits ?? headerSize + colors * 4;
     bitmap.dibBitsPtr = emu.allocHeap(stride * height);
-    emu.memory.copyFrom(bitmap.dibBitsPtr, file.subarray(start, start + stride * height));
+    emu.memory.copyFrom(bitmap.dibBitsPtr, dib.subarray(start, start + stride * height));
     bitmap.dibBpp = bpp;
     bitmap.dibTopDown = header.getInt32(8, true) < 0;
     if (colors) bitmap.dibColorTable = Array.from({ length: colors }, (_, i) => header.getUint32(headerSize + i * 4, true));
   }
   return emu.handles.alloc('bitmap', bitmap);
+}
+
+/** The same from the contents of a .bmp file */
+function createBitmapFromFile(emu: Emulator, file: Uint8Array, section: boolean): number {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  if (file.length < SIZEOF_BITMAPFILEHEADER + SIZEOF_BITMAPCOREHEADER || view.getUint16(0, true) !== BITMAP_SIGNATURE) return 0;
+  return createBitmap(emu, file.subarray(SIZEOF_BITMAPFILEHEADER), section, view.getUint32(10, true) - SIZEOF_BITMAPFILEHEADER);
+}
+
+/** DIB section from a bitmap resource */
+function createSectionFromResource(emu: Emulator, instance: number, name: number): number {
+  const kernel = (call: string, ...args: number[]) => emu.callApi(`KERNEL32.DLL:${call}`, ...args);
+  const resource = kernel('FindResourceW', instance, name, RT_BITMAP);
+  if (!resource) return 0;
+  return createBitmap(emu, emu.memory.slice(kernel('LoadResource', instance, resource), kernel('SizeofResource', instance, resource)), true);
 }
 
 export function registerLoadImage(emu: Emulator): void {
@@ -103,7 +116,7 @@ export function registerLoadImage(emu: Emulator): void {
     if (!found) return fail();
     const complete = emu.suspendCall();
     emu.fs.fetchFileData(found, emu.additionalFiles, path).then(
-      data => complete(() => (data ? createBitmap(emu, new Uint8Array(data), section) : fail())),
+      data => complete(() => (data ? createBitmapFromFile(emu, new Uint8Array(data), section) : fail())),
       () => complete(fail),
     );
     return undefined;
@@ -116,6 +129,7 @@ export function registerLoadImage(emu: Emulator): void {
     const name = id || !nameArg ? '' : wide ? emu.memory.readUTF16String(nameArg) : emu.memory.readCString(nameArg);
     if (type === IMAGE_BITMAP) {
       if (flags & LR_LOADFROMFILE && name) return loadFile(name, (flags & LR_CREATEDIBSECTION) !== 0);
+      if (flags & LR_CREATEDIBSECTION && (wide || id)) return createSectionFromResource(emu, instance, nameArg);
       const number = id || parseInt(name.replace(/^#/, ''));
       if (!number) return emu.loadBitmapResourceByName(name);
       const ofModule = instance && instance !== emu.pe.imageBase ? emu.loadBitmapResourceFromModule(instance, number) : 0;

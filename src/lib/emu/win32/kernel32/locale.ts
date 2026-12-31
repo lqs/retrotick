@@ -1,4 +1,6 @@
 import type { Emulator } from '../../emulator';
+import { ERROR_INSUFFICIENT_BUFFER } from '../types';
+import { mapText } from './text-mapping';
 import { ansiLength, getAnsiCodePage, isLeadByte, leadByteRanges } from '../../memory';
 import { localePreset, registerLocaleInfo } from './locale-info';
 import { loadSettings, getLocalePreset } from '../../../regional-settings';
@@ -223,18 +225,11 @@ export function registerLocale(emu: Emulator): void {
       return n + 3;
     }
 
-    if (cchDest === 0) return cchSrc;
-    const n = Math.min(cchSrc, cchDest);
-    for (let i = 0; i < n; i++) {
-      let ch = emu.memory.readU16(lpSrcStr + i * 2);
-      if (dwMapFlags & LCMAP_LOWERCASE) {
-        if (ch >= 0x41 && ch <= 0x5A) ch += 0x20;
-      } else if (dwMapFlags & LCMAP_UPPERCASE) {
-        if (ch >= 0x61 && ch <= 0x7A) ch -= 0x20;
-      }
-      emu.memory.writeU16(lpDestStr + i * 2, ch);
-    }
-    return n;
+    const text = mapText(String.fromCharCode(...new Uint16Array(emu.memory.slice(lpSrcStr, cchSrc * 2).buffer)), dwMapFlags);
+    if (cchDest === 0) return text.length;
+    if (cchDest < text.length) { emu.lastError = ERROR_INSUFFICIENT_BUFFER; return 0; }
+    for (let i = 0; i < text.length; i++) emu.memory.writeU16(lpDestStr + i * 2, text.charCodeAt(i));
+    return text.length;
   });
 
   registerLocaleInfo(emu);

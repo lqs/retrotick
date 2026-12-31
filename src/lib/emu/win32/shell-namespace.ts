@@ -10,6 +10,11 @@ const CSIDL_FOLDER_MASK = 0xFF, CSIDL_DRIVES = 0x11;
 export const SPECIAL_FOLDERS: Record<number, string> = {
   0x00: 'D:\\', 0x05: 'D:\\', 0x10: 'D:\\', 0x1A: 'D:\\', 0x1C: 'D:\\', 0x23: 'D:\\', // desktop, documents, application data
   0x14: 'C:\\WINDOWS\\FONTS', 0x24: 'C:\\WINDOWS', 0x25: 'C:\\WINDOWS\\SYSTEM32',
+  // Start menu: programs, start-up, all of it; the same for all users
+  0x02: 'C:\\WINDOWS\\START MENU\\PROGRAMS', 0x07: 'C:\\WINDOWS\\START MENU\\PROGRAMS\\STARTUP', 0x0B: 'C:\\WINDOWS\\START MENU',
+  0x17: 'C:\\WINDOWS\\START MENU\\PROGRAMS', 0x18: 'C:\\WINDOWS\\START MENU\\PROGRAMS\\STARTUP', 0x16: 'C:\\WINDOWS\\START MENU',
+  0x19: 'D:\\', 0x2E: 'D:\\', // desktop and documents of all users
+  0x06: 'C:\\WINDOWS\\FAVORITES', 0x08: 'C:\\WINDOWS\\RECENT', 0x09: 'C:\\WINDOWS\\SENDTO', 0x15: 'C:\\WINDOWS\\SHELLNEW',
   0x26: 'C:\\PROGRAM FILES', 0x2B: 'C:\\PROGRAM FILES\\COMMON FILES',
 };
 export const specialFolderPath = (csidl: number): string | undefined => SPECIAL_FOLDERS[csidl & CSIDL_FOLDER_MASK];
@@ -140,6 +145,7 @@ export function registerShellNamespace(emu: Emulator): void {
 
   shell32.register('SHGetSpecialFolderLocation', 3, () => { // (hwnd, csidl, result)
     const csidl = emu.readArg(1) & CSIDL_FOLDER_MASK, path = specialFolderPath(csidl);
+    memory.writeU32(emu.readArg(2), 0);
     if (!path && csidl !== CSIDL_DRIVES) return E_INVALIDARG;
     memory.writeU32(emu.readArg(2), makeList(!csidl ? [] : path ? listOfPath(path) : [MY_COMPUTER]));
     return S_OK;

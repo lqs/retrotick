@@ -1,0 +1,109 @@
+/** Where the pointer may go, in the coordinates of the page; it may reach beyond the screen */
+export interface PointerArea { left: number; top: number; right: number; bottom: number; scale: number }
+
+const EVENTS = ['pointermove', 'pointerdown', 'pointerup', 'mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel'] as const;
+/** A program that keeps putting the pointer back only wants to know how far the mouse went */
+const PUT_BACK_MS = 250;
+const FOCUSABLE = 'input, select, textarea, button, [tabindex]';
+const CURSOR_IMAGE = /^url\("((?:[^"\\]|\\.)*)"\)\s*([\d.]+)?\s*([\d.]+)?/;
+
+/**
+ * Keeps the mouse inside `root`, so that it cannot reach the bars that the browser and the system show at the edges of
+ * the screen. A locked mouse only reports movement: the pointer is moved and drawn here, and what the mouse does is
+ * sent to the element below that pointer. `onBeyond` hears of movement against an edge. `move` is for programs that put
+ * the pointer elsewhere, and false while the mouse is not locked.
+ */
+export function lockPointer(root: HTMLElement, area: () => PointerArea, onBeyond: (dx: number, dy: number) => void): { move: (dx: number, dy: number) => boolean; end: () => void } {
+  let x = window.innerWidth / 2, y = window.innerHeight / 2, frame = 0, shown = '', putBack = -Infinity;
+  const picture = document.createElement('img');
+  Object.assign(picture.style, { position: 'absolute', left: '0', top: '0', maxWidth: 'none', pointerEvents: 'none', transformOrigin: '0 0', zIndex: '2147483647', display: 'none' });
+  const isLocked = (): boolean => document.pointerLockElement === root;
+
+  const lock = async (): Promise<void> => {
+    if (isLocked() || document.fullscreenElement !== root) return;
+    try { await root.requestPointerLock?.(); } catch { /* at the next click */ }
+  };
+
+  const below = (): Element => {
+    const inside = (position: number, size: number): number => Math.max(0, Math.min(size - 1, position));
+    const element = document.elementFromPoint(inside(x, window.innerWidth), inside(y, window.innerHeight));
+    return element && root.contains(element) ? element : root;
+  };
+
+  const moveBy = (dx: number, dy: number): void => {
+    const { left, top, right, bottom, scale } = area();
+    const toX = x + dx, toY = y + dy;
+    // Inside the last pixel
+    x = Math.max(left, Math.min(right - scale / 2, toX));
+    y = Math.max(top, Math.min(bottom - scale / 2, toY));
+    const beyondX = Math.trunc((toX - x) / scale), beyondY = Math.trunc((toY - y) / scale);
+    if (beyondX || beyondY) onBeyond(beyondX, beyondY);
+  };
+
+  const redirect = (e: Event): void => {
+    if (!e.isTrusted || !(e instanceof MouseEvent)) return;
+    if (!isLocked()) {
+      x = e.clientX;
+      y = e.clientY;
+      if (e.type === 'pointerdown') void lock();
+      return;
+    }
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    if (e.type === 'pointermove') {
+      // As far as on a screen of the size the program sees
+      const speed = performance.now() - putBack < PUT_BACK_MS ? area().scale : 1;
+      moveBy(e.movementX * speed, e.movementY * speed);
+    }
+    const init: PointerEventInit & WheelEventInit = {
+      bubbles: true, cancelable: true, composed: true, view: window, detail: e.detail, button: e.button, buttons: e.buttons,
+      clientX: x, clientY: y, screenX: x, screenY: y, movementX: e.movementX, movementY: e.movementY,
+      shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey,
+    };
+    const target = below();
+    if (e instanceof WheelEvent) {
+      target.dispatchEvent(new WheelEvent(e.type, { ...init, deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode }));
+    } else if (e instanceof PointerEvent) {
+      target.dispatchEvent(new PointerEvent(e.type, { ...init, pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary }));
+    } else if (target.dispatchEvent(new MouseEvent(e.type, init)) && e.type === 'mousedown') {
+      target.closest<HTMLElement>(FOCUSABLE)?.focus();
+    }
+  };
+
+  // Programs change the cursor at any time, also while the mouse rests
+  const draw = (): void => {
+    frame = requestAnimationFrame(draw);
+    const cursor = isLocked() ? getComputedStyle(below()).cursor : 'none';
+    if (cursor !== shown) {
+      shown = cursor;
+      // Shapes that only the system can draw become the arrow
+      const image = CURSOR_IMAGE.exec(cursor) ?? CURSOR_IMAGE.exec(getComputedStyle(document.documentElement).cursor);
+      picture.style.display = cursor === 'none' || !image ? 'none' : 'block';
+      if (image) {
+        picture.src = image[1].replace(/\\(.)/g, '$1');
+        picture.dataset.hotspot = `${-(image[2] ?? 0)}px, ${-(image[3] ?? 0)}px`;
+      }
+    }
+    if (picture.style.display !== 'none') picture.style.transform = `translate(${x}px, ${y}px) scale(${area().scale}) translate(${picture.dataset.hotspot})`;
+  };
+
+  for (const type of EVENTS) window.addEventListener(type, redirect, { capture: true, passive: false });
+  root.append(picture);
+  draw();
+  void lock();
+  const move = (dx: number, dy: number): boolean => {
+    if (!isLocked()) return false;
+    // The part of a pixel that the pointer has gone stays, or slow movements would be lost
+    x += dx;
+    y += dy;
+    putBack = performance.now();
+    return true;
+  };
+  const end = (): void => {
+    for (const type of EVENTS) window.removeEventListener(type, redirect, { capture: true });
+    cancelAnimationFrame(frame);
+    picture.remove();
+    if (isLocked()) document.exitPointerLock();
+  };
+  return { move, end };
+}

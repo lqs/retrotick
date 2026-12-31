@@ -33,6 +33,19 @@ export function registerClipboard(emu: Emulator): void {
     return clipboardFormats.has(uFormat) ? 1 : 0;
   });
 
+  /** In the order in which the program put them there */
+  const availableFormats = (): number[] => {
+    const CF_TEXT = 1, CF_UNICODETEXT = 13;
+    return [...new Set([...clipboardFormats, ...(emu._clipboardText ? [CF_UNICODETEXT, CF_TEXT] : [])])];
+  };
+  user32.register('CountClipboardFormats', 0, () => availableFormats().length);
+  // EnumClipboardFormats(format): the one after it, the first for 0
+  user32.register('EnumClipboardFormats', 1, () => {
+    const format = emu.readArg(0), formats = availableFormats(), at = formats.indexOf(format);
+    emu.lastError = 0;
+    return format && at < 0 ? 0 : formats[at + 1] ?? 0;
+  });
+
   user32.register('GetClipboardData', 1, () => {
     const uFormat = emu.readArg(0);
     const CF_TEXT = 1, CF_UNICODETEXT = 13;

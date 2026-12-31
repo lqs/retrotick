@@ -19,11 +19,11 @@ export class Display {
   private exclusive = false;
   private modeSet = false;
   private saved: SavedWindow | null = null;
-  private readonly desktop: { width: number; height: number };
+  readonly desktop: { width: number; height: number; bpp: number };
   private lastFlip = 0;
 
   constructor(private readonly emu: Emulator) {
-    this.desktop = { width: emu.screenWidth, height: emu.screenHeight };
+    this.desktop = { width: emu.screenWidth, height: emu.screenHeight, bpp: DESKTOP_BPP };
     this.width = emu.screenWidth;
     this.height = emu.screenHeight;
   }
@@ -39,14 +39,14 @@ export class Display {
   }
 
   setMode(width: number, height: number, bpp: number): void {
-    this.modeSet = true;
+    this.modeSet = this.emu.displayModeSet = true;
     this.applyMode(width, height, bpp);
     this.coverScreen();
   }
 
   restoreMode(): void {
     if (!this.modeSet) return;
-    this.modeSet = false;
+    this.modeSet = this.emu.displayModeSet = false;
     this.applyMode(this.desktop.width, this.desktop.height, DESKTOP_BPP);
     this.uncoverWindow();
   }

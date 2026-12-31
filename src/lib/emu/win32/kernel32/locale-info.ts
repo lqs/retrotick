@@ -74,6 +74,7 @@ function localeValues(preset: LocalePreset): Record<number, string> {
     0x0051: '-', // LOCALE_SNEGATIVESIGN
     0x0059: isoLanguage, // LOCALE_SISO639LANGNAME
     0x005A: isoCountry, // LOCALE_SISO3166CTRYNAME
+    0x005C: preset.isoTag, // LOCALE_SNAME
     0x1001: englishLanguage, // LOCALE_SENGLANGUAGE
     0x1002: englishCountry, // LOCALE_SENGCOUNTRY
     0x1003: preset.timeFormat, // LOCALE_STIMEFORMAT

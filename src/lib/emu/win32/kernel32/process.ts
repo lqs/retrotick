@@ -89,7 +89,7 @@ export function registerProcess(emu: Emulator): void {
   });
 
   kernel32.register('GetCurrentProcessId', 0, () => {
-    return 1234;
+    return emu.pid || 1234;
   });
 
   kernel32.register('GetCurrentThreadId', 0, () => {

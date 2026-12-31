@@ -6,6 +6,7 @@ import { drawIcon, imageFromBitmaps, type IconInfo } from './user32/icon';
 
 const ILD_BLEND25 = 2, ILD_BLEND50 = 4, ILD_MASK = 0x10, ILD_OVERLAYMASK = 0x0F00;
 const CLR_DEFAULT = 0xFF000000, CLR_NONE = 0xFFFFFFFF, NO_COLOR = CLR_NONE;
+const ILC_COLORMASK = 0xFE, ILC_COLOR32 = 0x20;
 const IMAGE_BITMAP = 0, SIZEOF_IMAGEINFO = 32, IMAGE_RECT = 16;
 
 export interface ImageList {
@@ -16,10 +17,12 @@ export interface ImageList {
   images: (string | undefined)[];
   background: number;
   overlays: number[];
+  /** Pictures with 32 bits per pixel keep their transparency */
+  alpha?: boolean;
 }
 
-export const createImageList = (emu: Emulator, cx: number, cy: number): number =>
-  emu.handles.alloc('imagelist', { cx, cy, pictures: [], images: [], background: CLR_NONE, overlays: [] } satisfies ImageList);
+export const createImageList = (emu: Emulator, cx: number, cy: number, alpha = false): number =>
+  emu.handles.alloc('imagelist', { cx, cy, pictures: [], images: [], background: CLR_NONE, overlays: [], alpha } satisfies ImageList);
 
 export const imageList = (emu: Emulator, handle: number): ImageList | null => emu.handles.get<ImageList>(handle) ?? null;
 
@@ -49,19 +52,28 @@ function part(image: IconImage, left: number, width: number, height: number): Ic
   return { width, height, hotspotX: 0, hotspotY: 0, pixels, inverted: null };
 }
 
+/** Transparency of the pixels of a DIB section, bottom line first unless it is top-down; null when it has none */
+function alphaOf(emu: Emulator, { dibBitsPtr, dibBpp, dibTopDown, width, height }: BitmapInfo): Uint8Array | null {
+  if (!dibBitsPtr || dibBpp !== 32) return null;
+  const raw = emu.memory.slice(dibBitsPtr, width * height * 4), alpha = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) alpha[y * width + x] = raw[((dibTopDown ? y : height - 1 - y) * width + x) * 4 + 3];
+  return alpha.some(value => value) ? alpha : null;
+}
+
 /** Add the pictures that stand side by side in a bitmap; its transparent color may be that of the first pixel */
 export function addBitmap(emu: Emulator, list: ImageList, handle: number, mask: number, transparent = NO_COLOR, replace = -1): number {
   const bitmap = emu.handles.get<BitmapInfo>(handle), maskBitmap = emu.handles.get<BitmapInfo>(mask);
   if (!bitmap?.ctx) return -1;
   let strip: IconImage;
-  if (maskBitmap?.ctx) strip = imageFromBitmaps(emu, maskBitmap, bitmap, 0, 0);
+  const alpha = list.alpha ? alphaOf(emu, bitmap) : null;
+  if (!alpha && maskBitmap?.ctx) strip = imageFromBitmaps(emu, maskBitmap, bitmap, 0, 0);
   else {
     const { width, height } = bitmap, source = dibSectionPixels(emu, bitmap) ?? bitmap.ctx.getImageData(0, 0, width, height);
     const pixels = source.data.slice(), colorAt = (at: number) => pixels[at] | pixels[at + 1] << 8 | pixels[at + 2] << 16;
     const clear = transparent === CLR_DEFAULT ? colorAt(0) : transparent;
-    for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+    for (let i = 3; i < pixels.length; i += 4) pixels[i] = alpha ? alpha[i >> 2] : 255;
     strip = { width, height, hotspotX: 0, hotspotY: 0, pixels, inverted: null };
-    if (clear !== NO_COLOR) strip = combineMask({ ...strip, pixels: pixels.map((value, i) => (i % 4 < 3 && colorAt(i - i % 4) === clear ? 0 : value)) },
+    if (!alpha && clear !== NO_COLOR) strip = combineMask({ ...strip, pixels: pixels.map((value, i) => (i % 4 < 3 && colorAt(i - i % 4) === clear ? 0 : value)) },
       (x, y) => colorAt((y * width + x) * 4) === clear);
   }
   const first = replace < 0 ? list.pictures.length : replace;
@@ -102,7 +114,11 @@ export function registerImageList(emu: Emulator): void {
   const comctl32 = emu.registerDll('COMCTL32.DLL'), { memory } = emu;
   const arg = (i: number) => emu.readArg(i), theList = () => imageList(emu, arg(0));
 
-  comctl32.register('ImageList_Create', 5, () => createImageList(emu, arg(0), arg(1)));
+  comctl32.register('ImageList_Create', 5, () => createImageList(emu, arg(0), arg(1), (arg(2) & ILC_COLORMASK) === ILC_COLOR32));
+  comctl32.register('ImageList_Duplicate', 1, () => {
+    const list = theList();
+    return list ? emu.handles.alloc('imagelist', { ...list, pictures: [...list.pictures], images: [...list.images], overlays: [...list.overlays] } satisfies ImageList) : 0;
+  });
   comctl32.register('ImageList_Destroy', 1, () => {
     if (!theList()) return 0;
     emu.handles.free(arg(0));

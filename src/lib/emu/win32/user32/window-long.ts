@@ -9,7 +9,11 @@ const GWL_HWNDPARENT = -8;
 export function registerWindowLong(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
-  user32.register('GetWindowLongA', 2, () => {
+  // A program that puts its own procedure before the built-in one passes on the text it gets
+  const procedureOf = (wnd: WindowInfo, wide: boolean): number =>
+    (wnd.wndProc && wnd.wndProc !== emu._builtinWndProcA && wnd.wndProc !== emu._builtinWndProcW ? wnd.wndProc : wide ? emu._builtinWndProcW : emu._builtinWndProcA);
+
+  const getWindowLong = (wide: boolean) => () => {
     const hwnd = emu.readArg(0);
     const index = emu.readArg(1) | 0;
     const wnd = emu.handles.get<WindowInfo>(hwnd);
@@ -18,7 +22,7 @@ export function registerWindowLong(emu: Emulator): void {
     if (index === -16) return wnd.style; // GWL_STYLE
     if (index === -20) return wnd.exStyle; // GWL_EXSTYLE
     if (index === -21) return wnd.userData; // GWL_USERDATA
-    if (index === GWL_WNDPROC) return wnd.wndProc || emu._builtinWndProcA;
+    if (index === GWL_WNDPROC) return procedureOf(wnd, wide);
     if (index === GWL_HWNDPARENT) return wnd.parent;
     if (index === -12) return wnd.controlId ?? 0; // GWL_ID
     if (index === -6) return wnd.classInfo?.hInstance ?? emu.pe?.imageBase ?? 0; // GWL_HINSTANCE
@@ -29,7 +33,9 @@ export function registerWindowLong(emu: Emulator): void {
         (wnd.extraBytes[index + 2] << 16) | (wnd.extraBytes[index + 3] << 24)) >>> 0;
     }
     return 0;
-  });
+  };
+  user32.register('GetWindowLongA', 2, getWindowLong(false));
+  user32.register('GetWindowLongW', 2, getWindowLong(true));
 
   // The 16-bit words exist for the extra bytes alone
   const wordAt = (bytes: Uint8Array | undefined, index: number) => (bytes && index >= 0 && index + 2 <= bytes.length ? bytes[index] | (bytes[index + 1] << 8) : 0);
@@ -40,7 +46,7 @@ export function registerWindowLong(emu: Emulator): void {
     return old;
   });
 
-  user32.register('SetWindowLongA', 3, () => {
+  const setWindowLong = (wide: boolean) => () => {
     const hwnd = emu.readArg(0);
     const index = emu.readArg(1) | 0;
     const value = emu.readArg(2);
@@ -49,7 +55,7 @@ export function registerWindowLong(emu: Emulator): void {
 
     let old = 0;
     if (index === GWL_WNDPROC) {
-      old = wnd.wndProc || emu._builtinWndProcA;
+      old = procedureOf(wnd, wide);
       wnd.wndProc = value === emu._builtinWndProcA || value === emu._builtinWndProcW ? 0 : value;
     }
     else if (index === -16) {
@@ -75,11 +81,9 @@ export function registerWindowLong(emu: Emulator): void {
       wnd.extraBytes[index + 3] = (value >> 24) & 0xFF;
     }
     return old;
-  });
-
-  // W versions are identical to A
-  user32.register('GetWindowLongW', 2, emu.apiDefs.get('USER32.DLL:GetWindowLongA')?.handler!);
-  user32.register('SetWindowLongW', 3, emu.apiDefs.get('USER32.DLL:SetWindowLongA')?.handler!);
+  };
+  user32.register('SetWindowLongA', 3, setWindowLong(false));
+  user32.register('SetWindowLongW', 3, setWindowLong(true));
 
   const getPropKey = (namePtr: number, wide: boolean): string => {
     if (namePtr < 0x10000) return `#ATOM:${namePtr}`;

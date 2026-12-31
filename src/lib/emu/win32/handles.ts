@@ -2,6 +2,9 @@ export class HandleTable {
   private handles = new Map<number, { type: string; data: unknown }>();
   private nextHandle = 0x1000;
 
+  /** Give handles from here on */
+  startAt(handle: number): void { this.nextHandle = handle; }
+
   alloc(type: string, data: unknown): number {
     const h = this.nextHandle++;
     this.handles.set(h, { type, data });

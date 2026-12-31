@@ -4,6 +4,7 @@ import { registerMmio } from './winmm-mmio';
 import { MMSYSERR_INVALHANDLE, MMSYSERR_INVALPARAM, MMSYSERR_NOERROR } from './winmm-constants';
 import type { Emulator } from '../emulator';
 import { registerMci } from './mci';
+import { MCIERR_DEVICE_NOT_INSTALLED, MCIERR_INVALID_DEVICE_NAME } from './mci/constants';
 import { rvaToFileOffset } from '../../pe/read';
 
 // PlaySound flags
@@ -481,8 +482,13 @@ export function registerWinmm(emu: Emulator): void {
 
   // MCI — stub: return 0 (success, no-op)
   registerMci(emu);
-  winmm.register('mciSendStringA', 4, () => 0);
-  winmm.register('mciSendStringW', 4, () => 0);
+  // Devices are not opened by name
+  const sendString = (wide: boolean) => (): number => {
+    const address = emu.readArg(0), command = address ? (wide ? emu.memory.readUTF16String(address) : emu.memory.readCString(address)) : '';
+    return /^\s*open\s/i.test(command) ? MCIERR_DEVICE_NOT_INSTALLED : MCIERR_INVALID_DEVICE_NAME;
+  };
+  winmm.register('mciSendStringA', 4, sendString(false));
+  winmm.register('mciSendStringW', 4, sendString(true));
 
   // MIDI — stub: no devices
   const NO_DEVICE = 2, INVALID_HANDLE = 5; // MMSYSERR_BADDEVICEID, MMSYSERR_INVALHANDLE

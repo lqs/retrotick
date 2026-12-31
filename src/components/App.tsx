@@ -108,6 +108,8 @@ export function App() {
   const [windowIcons, setWindowIcons] = useState<Map<number, string | null>>(new Map());
   const [appLangs, setAppLangs] = useState<Map<number, string | null>>(new Map());
   const [minimizedApps, setMinimizedApps] = useState<Set<number>>(new Set());
+  /** Programs without anything on the screen: they are not on the taskbar */
+  const [unseenApps, setUnseenApps] = useState<Set<number>>(new Set());
   const [showWelcome, setShowWelcome] = useState(() => !localStorage.getItem('welcome-dismissed'));
   const [showRegionalSettings, setShowRegionalSettings] = useState(false);
   const [showDosSettings, setShowDosSettings] = useState(false);
@@ -287,6 +289,7 @@ export function App() {
     setWindowIcons(prev => { const m = new Map(prev); m.delete(id); return m; });
     setAppLangs(prev => { const m = new Map(prev); m.delete(id); return m; });
     setMinimizedApps(prev => { const s = new Set(prev); s.delete(id); return s; });
+    setUnseenApps(prev => { const s = new Set(prev); s.delete(id); return s; });
     focusHistory.current = focusHistory.current.filter(h => h !== id);
     setFocusedAppId(prev => prev === id ? (focusHistory.current[focusHistory.current.length - 1] ?? null) : prev);
     closeHandlers.current.delete(id);
@@ -334,6 +337,12 @@ export function App() {
       return null;
     });
   }, []);
+
+  const handleUnseenChange = useCallback((id: number, unseen: boolean) => {
+    setUnseenApps(prev => { const s = new Set(prev); if (unseen) s.add(id); else s.delete(id); return s; });
+    if (!unseen) focusApp(id);
+    else setFocusedAppId(prev => (prev === id ? focusHistory.current.filter(other => other !== id).pop() ?? null : prev));
+  }, [focusApp]);
 
   const handleExportWorkbench = useCallback(async () => {
     const caption = t().workbenchExporting;
@@ -431,7 +440,7 @@ export function App() {
   }, []);
 
   const allApps = [
-    ...runningApps.filter(app => !loadingAppIds.has(app.id)).map(app => ({
+    ...runningApps.filter(app => !loadingAppIds.has(app.id) && !unseenApps.has(app.id)).map(app => ({
       id: app.id,
       title: windowTitles.get(app.id) || app.exeName,
       iconUrl: windowIcons.get(app.id),
@@ -534,6 +543,8 @@ export function App() {
             onStop={() => handleStopApp(app.id)}
             onFocus={() => handleFocusApp(app.id)}
             onReady={() => handleAppReady(app.id)}
+            onActivate={() => handleTaskbarActivate(app.id)}
+            onUnseenChange={unseen => handleUnseenChange(app.id, unseen)}
             onRunExe={handleRunExe}
             onOpenHelp={handleOpenHelp}
             onTitleChange={(title) => setWindowTitles(prev => new Map(prev).set(app.id, title))}

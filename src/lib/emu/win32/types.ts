@@ -1,5 +1,6 @@
 // Win32 message constants
 export const WM_NULL = 0x0000;
+export const WM_DISPLAYCHANGE = 0x007E;
 export const WM_CREATE = 0x0001;
 export const WM_DESTROY = 0x0002;
 export const WM_MOVE = 0x0003;
@@ -40,6 +41,7 @@ export const WM_CTLCOLORMSGBOX = 0x0132;
 export const WM_NCHITTEST = 0x0084;
 export const WM_NCPAINT = 0x0085;
 export const WM_NCACTIVATE = 0x0086;
+export const WM_GETFONT = 0x0031;
 export const WM_GETDLGCODE = 0x0087;
 export const WM_KEYDOWN = 0x0100;
 export const WM_KEYUP = 0x0101;
@@ -452,7 +454,7 @@ export const REG_MULTI_SZ = 7;
 export const ERROR_DIRECTORY = 267;
 export const ERROR_ACCESS_DENIED = 5;
 export const ERROR_INVALID_ADDRESS = 487;
-export const HKEY_CURRENT_USER = 0x80000001;
+export const HKEY_CLASSES_ROOT = 0x80000000, HKEY_CURRENT_USER = 0x80000001, HKEY_LOCAL_MACHINE = 0x80000002, HKEY_USERS = 0x80000003;
 
 // Heap flags
 export const HEAP_ZERO_MEMORY = 0x00000008;
@@ -547,8 +549,12 @@ export const BI_BITFIELDS = 3;
 export const DIB_PAL_COLORS = 1;
 
 // Virtual keys
+export const VK_CANCEL = 0x03;
+export const VK_BACK = 0x08;
 export const VK_TAB = 0x09;
+export const VK_RETURN = 0x0D;
 export const VK_SHIFT = 0x10;
+export const VK_ESCAPE = 0x1B;
 export const VK_CONTROL = 0x11;
 export const VK_F4 = 0x73;
 export const VK_F6 = 0x75;
@@ -569,3 +575,10 @@ export const SEM_NOOPENFILEERRORBOX = 0x8000;
 // Waiting
 export const INFINITE = 0xFFFFFFFF;
 export const WAIT_TIMEOUT = 0x102;
+export const MWMO_WAITALL = 1;
+
+// Display settings
+export const ENUM_CURRENT_SETTINGS = -1, ENUM_REGISTRY_SETTINGS = -2;
+export const CDS_TEST = 0x00000002;
+export const DISP_CHANGE_SUCCESSFUL = 0, DISP_CHANGE_BADMODE = -2;
+export const DM_BITSPERPEL = 0x00040000, DM_PELSWIDTH = 0x00080000, DM_PELSHEIGHT = 0x00100000, DM_DISPLAYFREQUENCY = 0x00400000;

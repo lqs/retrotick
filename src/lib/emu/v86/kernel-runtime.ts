@@ -796,7 +796,7 @@ export class KernelRuntime implements KernelMemHost {
             // Notify the UI the process ended. Without this the EmulatorView
             // never closes.
             const e = dead.emu;
-            if (e) e.halted = true;
+            if (e) { e.halted = true; e.session.remove(e); }
             if (e && !e._kExitNotified) {
                 e._kExitNotified = true;
                 try {
@@ -829,6 +829,7 @@ export class KernelRuntime implements KernelMemHost {
         }
         if (notifyEmu && !notifyEmu._kExitNotified) {
             notifyEmu._kExitNotified = true;
+            notifyEmu.session.remove(notifyEmu);
             notifyEmu.exitCode = exitCode; notifyEmu.exitedNormally = true;
             try { notifyEmu.onExit?.(); } catch (e) { console.error('[kernel] terminate notify threw:', e); }
         }
@@ -842,10 +843,16 @@ export class KernelRuntime implements KernelMemHost {
         return true;
     }
 
+    /** What programs on other machines share with those here */
+    private exchangeShared(): void {
+        for (const emu of new Set(this.procs.filter(p => p.emu && p.state !== 'zombie').map(p => p.emu))) emu.session.exchange(emu);
+    }
+
     private goIdle(): void {
         this._idle = true;
         this.haltCpu();
         for (const p of this.procs) if (p.emu) this.syncThread(p.emu);
+        this.exchangeShared();
         this.startFramePump();
     }
 
@@ -910,9 +917,11 @@ export class KernelRuntime implements KernelMemHost {
     /** Make `proc` the running process: switch CR3/FS/TSS, then launch it
      *  (state 'new' → ring3 launcher) or restore its saved CPU state. */
     private runProc(proc: KProc, kick: boolean): void {
+        const wasIdle = this._idle;
         this._idle = false;
         this._sliceStart = nowMs();
         this.switchTo(proc);
+        if (wasIdle) this.exchangeShared();
         // Fresh per-schedule WM_PAINT synthesis budget. Without this
         // the budget stays 0 and GetMessage never synthesizes WM_PAINT → owner-
         // draw controls (e.g. calc's digit buttons) never repaint. Parking on an

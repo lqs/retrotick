@@ -277,6 +277,23 @@ export function registerAdvapi32(emu: Emulator): void {
     return ERROR_FILE_NOT_FOUND;
   });
 
+  // RegGetValue(key, name of a key below it, value, accepted types, type, data, size)
+  for (const suffix of ['A', 'W']) {
+    advapi32.register(`RegGetValue${suffix}`, 7, () => {
+      const ACCEPTED: Record<number, number> = { [REG_NONE]: 1, [REG_SZ]: 2, [REG_EXPAND_SZ]: 4, [REG_BINARY]: 8, [REG_DWORD]: 0x10, [REG_MULTI_SZ]: 0x20 };
+      const ANY = 0xFFFF, ERROR_UNSUPPORTED_TYPE = 1630, wide = suffix === 'W';
+      const [parent, below, name, flags, type, data, size] = [0, 1, 2, 3, 4, 5, 6].map(i => emu.readArg(i));
+      const read = (address: number) => (!address ? '' : wide ? emu.memory.readUTF16String(address) : emu.memory.readCString(address));
+      const path = read(below), key = path ? store()?.openKey(parent, path) : parent;
+      const found = key ? store()?.queryValue(key, read(name)) : null;
+      let result = ERROR_FILE_NOT_FOUND;
+      if (found && (flags & ANY) !== ANY && !(flags & (ACCEPTED[found.type] ?? 0))) result = ERROR_UNSUPPORTED_TYPE;
+      else if (found) result = emu.callApi(`ADVAPI32.DLL:RegQueryValueEx${suffix}`, key!, name, 0, type, data, size);
+      if (path && key) store()?.closeKey(key);
+      return result;
+    });
+  }
+
   advapi32.register('RegQueryValueExW', 6, () => {
     const hKey = emu.readArg(0);
     const valueNamePtr = emu.readArg(1);

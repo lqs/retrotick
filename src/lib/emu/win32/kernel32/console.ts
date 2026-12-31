@@ -14,6 +14,7 @@ export function registerConsole(emu: Emulator): void {
 
   kernel32.register('GetStdHandle', 1, () => {
     const n = emu.readArg(0);
+    if (!emu.isConsole) return 0; // programs with windows have none
     if (n === (STD_INPUT_HANDLE >>> 0)) return STD_INPUT_HANDLE;
     if (n === (STD_OUTPUT_HANDLE >>> 0)) return STD_OUTPUT_HANDLE;
     if (n === (STD_ERROR_HANDLE >>> 0)) return STD_ERROR_HANDLE;
@@ -263,6 +264,8 @@ export function registerConsole(emu: Emulator): void {
 
   // A console is there from the start or not at all
   kernel32.register('AllocConsole', 0, () => { emu.lastError = ERROR_ACCESS_DENIED; return 0; });
+
+  kernel32.register('FreeConsole', 0, () => 1);
 
   kernel32.register('SetConsoleTitleA', 1, () => {
     const lpTitle = emu.readArg(0);

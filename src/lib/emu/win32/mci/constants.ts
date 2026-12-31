@@ -31,7 +31,7 @@ export const MCI_FORMAT_MILLISECONDS = 0, MCI_SEQ_FORMAT_SONGPTR = 0x4001;
 export const MCI_SEQ_DIV_PPQN = 1216, MCI_SEQ_DIV_SMPTE_24 = 1217;
 
 // Errors
-export const MCIERR_INVALID_DEVICE_ID = 257, MCIERR_UNRECOGNIZED_COMMAND = 261;
+export const MCIERR_INVALID_DEVICE_ID = 257, MCIERR_UNRECOGNIZED_COMMAND = 261, MCIERR_INVALID_DEVICE_NAME = 263;
 export const MCIERR_MISSING_PARAMETER = 273, MCIERR_UNSUPPORTED_FUNCTION = 274, MCIERR_FILE_NOT_FOUND = 275, MCIERR_DEVICE_NOT_READY = 276;
 export const MCIERR_OUTOFRANGE = 282, MCIERR_INVALID_FILE = 296, MCIERR_NULL_PARAMETER_BLOCK = 297, MCIERR_DEVICE_NOT_INSTALLED = 306;
 
@@ -39,6 +39,7 @@ export const MCI_ERROR_TEXTS: Record<number, string> = {
   0: 'The specified command was carried out.',
   [MCIERR_INVALID_DEVICE_ID]: 'Invalid MCI device ID.',
   [MCIERR_UNRECOGNIZED_COMMAND]: 'The driver cannot recognize the specified command.',
+  [MCIERR_INVALID_DEVICE_NAME]: 'The specified device is not open or is not recognized by MCI.',
   [MCIERR_MISSING_PARAMETER]: 'A required parameter is missing.',
   [MCIERR_UNSUPPORTED_FUNCTION]: 'The device does not support this command.',
   [MCIERR_FILE_NOT_FOUND]: 'Cannot find the specified file.',

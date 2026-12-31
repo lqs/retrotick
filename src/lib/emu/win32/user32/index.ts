@@ -1,3 +1,6 @@
+import { registerForeignWindows } from './foreign-windows';
+import { registerComboBoxInfo } from './combo-parts';
+import { registerDragDetect } from './drag-detect';
 import { registerUpdateRegion } from './update-region';
 import type { Emulator } from '../../emulator';
 import { registerRegisterClass } from './register-class';
@@ -24,6 +27,7 @@ import { registerText } from './text';
 import { registerScroll } from './scroll';
 import { registerFocus } from './focus';
 import { registerMisc } from './misc';
+import { registerDisplaySettings } from './display-settings';
 import { registerSystemParameters } from './system-parameters';
 import { registerScrollWindow } from './scroll-window';
 import { registerCharTypes } from './char-types';
@@ -43,6 +47,7 @@ export function registerUser32(emu: Emulator): void {
   registerPaint(emu);
   registerUpdateRegion(emu);
   registerDialog(emu);
+  registerDisplaySettings(emu);
   registerTimer(emu);
   registerRect(emu);
   registerMenu(emu);
@@ -63,8 +68,11 @@ export function registerUser32(emu: Emulator): void {
   registerSystemParameters(emu);
   registerSystemMetrics(emu);
   registerClipboard(emu);
+  registerComboBoxInfo(emu);
+  registerDragDetect(emu);
   registerScrollWindow(emu);
   registerCharTypes(emu);
   registerAccelerators(emu);
   registerInputState(emu);
+  registerForeignWindows(emu); // last
 }

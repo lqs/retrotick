@@ -25,6 +25,11 @@ export function promoteShownWindow(emu: Emulator, hwnd: number, wnd: WindowInfo)
     emu.promoteToMainWindow(hwnd, wnd);
     return;
   }
+  // The owner is back, whose place one of its windows had taken
+  if (emu.handles.get<WindowInfo>(emu.mainWindow)?.parent === hwnd) {
+    emu.promoteToMainWindow(hwnd, wnd);
+    return;
+  }
   if (wnd.style & WS_POPUP) return;
   // Replace a main window only if it is hidden or has no area: a visible
   // splash screen keeps its place until it goes away.
@@ -32,6 +37,15 @@ export function promoteShownWindow(emu: Emulator, hwnd: number, wnd: WindowInfo)
   if (!main || !main.visible || main.width === 0 || main.height === 0) {
     emu.promoteToMainWindow(hwnd, wnd);
   }
+}
+
+/** The windows a window owns stay on the screen when it is hidden: the topmost of them becomes the main window */
+export function promoteOwnedWindow(emu: Emulator, owner: number): void {
+  let topmost: WindowInfo | null = null;
+  for (const [, wnd] of emu.handles.findByType<WindowInfo>('window')) {
+    if (wnd && wnd.parent === owner && wnd.visible && !wnd.minimized && wnd.width > 0 && wnd.height > 0 && !(wnd.style & WS_CHILD) && wnd.wndProc) topmost = wnd;
+  }
+  if (topmost) emu.promoteToMainWindow(topmost.hwnd, topmost);
 }
 
 /**

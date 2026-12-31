@@ -95,6 +95,8 @@ export interface FileManager {
 
   /** Save a file to D:\ (updates virtualFiles + triggers onFileSave). */
   saveVirtualFile(storeName: string, data: Uint8Array): void;
+  /** The name under which a new file with this path is stored */
+  storeNameOf(resolved: string): string;
 
   /** Remove a file from D:\ virtualFiles and trigger onFileDelete. */
   removeVirtualFile(srcRelPath: string, srcName: string): void;
@@ -144,10 +146,12 @@ const KNOWN_FILES = new Map<string, { name: string; size: number }[]>([
 
 /** Where what is written lasts as long as the program and those it starts */
 const UNSAVED_DIRS = ['C:\\TEMP\\', 'C:\\WINDOWS\\'];
+/** The same goes for what is directly in C:\, but its other folders are kept; their paths need the last backslash here */
+const ROOT_FILE = /^C:\\[^\\]+$/;
 
 /** Whether files at this path (uppercase) are kept in `externalFiles` */
 export function isMemoryPath(upper: string): boolean {
-  return upper.startsWith('Z:\\') || UNSAVED_DIRS.some(dir => upper.startsWith(dir));
+  return upper.startsWith('Z:\\') || UNSAVED_DIRS.some(dir => upper.startsWith(dir)) || ROOT_FILE.test(upper);
 }
 
 const SYSTEM_DIRS = /^C:\\(WINDOWS|TEMP)\\/i;
@@ -420,7 +424,7 @@ export class DefaultFileManager implements FileManager {
     const results: DirEntry[] = [];
 
     // Files from the browser file picker, and temporary files
-    if (isMemoryPath(dirPart)) {
+    if (isMemoryPath(dirPart) || dirPart === 'C:\\') {
       for (const [key, ext] of this.externalFiles) {
         const isDir = key.endsWith('\\');
         const keyDir = key.substring(0, key.lastIndexOf('\\', key.length - (isDir ? 2 : 1)) + 1);
@@ -567,7 +571,7 @@ export class DefaultFileManager implements FileManager {
       return true;
     }
     if (!storedPath(upper).startsWith('D:\\')) return false;
-    this.saveVirtualFile(resolved.substring(3).replace(/\\/g, '/'), data);
+    this.saveVirtualFile(this.storeNameOf(resolved), data);
     return true;
   }
 
@@ -591,7 +595,7 @@ export class DefaultFileManager implements FileManager {
   createDirectory(resolved: string): boolean {
     let upper = resolved.toUpperCase();
     if (upper.endsWith('\\')) upper = upper.slice(0, -1);
-    if (isMemoryPath(upper)) {
+    if (isMemoryPath(upper + '\\')) {
       if (KNOWN_DIRS.has(upper) || this.externalFiles.has(upper + '\\')) return false;
       this.externalFiles.set(upper + '\\', { data: new Uint8Array(0), name: resolved.substring(upper.lastIndexOf('\\') + 1, upper.length) });
       return true;
@@ -602,7 +606,7 @@ export class DefaultFileManager implements FileManager {
     const storeName = relPath.replace(/\\/g, '/') + '/';
     if (this.virtualFiles.some(f => f.name.toUpperCase() === storeName)) return false;
     const given = resolved.substring(3, 3 + relPath.length).replace(/\\/g, '/') + '/';
-    const name = given === storeName ? storeName.toLowerCase() : given; // names from DOS are all capitals
+    const name = this.inKnownFolder(given === storeName ? storeName.toLowerCase() : given); // names from DOS are all capitals
     this.virtualFiles.push({ name, size: 0 });
     // Persist folder marker to IndexedDB
     if (this.onFileSave) this.onFileSave(name, new ArrayBuffer(0));
@@ -612,7 +616,7 @@ export class DefaultFileManager implements FileManager {
   removeDirectory(resolved: string): boolean {
     let upper = resolved.toUpperCase();
     if (upper.endsWith('\\')) upper = upper.slice(0, -1);
-    if (isMemoryPath(upper)) return this.externalFiles.delete(upper + '\\');
+    if (isMemoryPath(upper + '\\')) return this.externalFiles.delete(upper + '\\');
     if (!storedDir(upper).startsWith('D:\\')) return true;
     const relPath = upper.substring(3);
     if (!relPath) return false;
@@ -626,8 +630,20 @@ export class DefaultFileManager implements FileManager {
     return true;
   }
 
-  saveVirtualFile(storeName: string, data: Uint8Array): void {
-    const existing = this.virtualFiles.find(f => f.name.toUpperCase() === storeName.toUpperCase());
+  storeNameOf(resolved: string): string { return this.inKnownFolder(resolved.substring(3).replace(/\\/g, '/')); }
+
+  /** The name with its folders spelled as they were made, for the store tells capitals from small letters */
+  private inKnownFolder(name: string): string {
+    for (let end = name.lastIndexOf('/', name.length - 2); end > 0; end = name.lastIndexOf('/', end - 1)) {
+      const upper = name.slice(0, end + 1).toUpperCase(), folder = this.virtualFiles.find(f => f.name.toUpperCase() === upper);
+      if (folder) return folder.name + name.slice(end + 1);
+    }
+    return name;
+  }
+
+  saveVirtualFile(path: string, data: Uint8Array): void {
+    const existing = this.virtualFiles.find(f => f.name.toUpperCase() === path.toUpperCase());
+    const storeName = existing?.name ?? this.inKnownFolder(path);
     if (existing) {
       existing.size = data.length;
     } else {

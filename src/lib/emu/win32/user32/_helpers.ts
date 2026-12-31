@@ -128,3 +128,9 @@ export function isTransparentToMouse({ classInfo, style }: WindowInfo): boolean 
   const name = (classInfo.baseClassName ?? classInfo.className).toUpperCase();
   return name === 'STATIC' ? !(style & SS_NOTIFY) : name === 'BUTTON' && (style & BS_TYPEMASK) === BS_GROUPBOX;
 }
+
+/** Whether a window has the screen for itself: in DirectDraw's exclusive mode, or without a frame over all of a display mode the program has set */
+export function takesScreen(emu: Emulator, wnd: WindowInfo): boolean {
+  if (wnd.fullscreen) return true;
+  return emu.displayModeSet && wnd.visible && (wnd.style & WS_CAPTION) !== WS_CAPTION && wnd.width >= emu.screenWidth && wnd.height >= emu.screenHeight;
+}

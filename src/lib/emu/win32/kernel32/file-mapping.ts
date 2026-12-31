@@ -33,13 +33,23 @@ export function registerFileMapping(emu: Emulator): void {
   const named = new Map<string, FileMapping>();
   const writable = new Set<FileMapping>(); // a view outlives the handles of its mapping and file
 
+  /** Memory that another program shares under this name */
+  const fromOthers = (name: string): FileMapping | undefined => {
+    const section = name ? emu.session.section(name) : undefined;
+    if (!section) return undefined;
+    const size = section.data.length, mapping: FileMapping = { addr: emu.allocVirtual(0, size), size, name, file: null };
+    emu.session.mapSection(emu, name, mapping.addr, size);
+    named.set(name, mapping);
+    return mapping;
+  };
+
   const readName = (address: number, wide: boolean): string =>
     (!address ? '' : wide ? emu.memory.readUTF16String(address) : emu.memory.readCString(address));
 
   // CreateFileMapping(hFile, attributes, protect, sizeHigh, sizeLow, name)
   const createFileMapping = (wide: boolean) => (): number => {
     const name = readName(emu.readArg(5), wide);
-    const existing = named.get(name);
+    const existing = named.get(name) ?? fromOthers(name);
     emu.lastError = existing ? ERROR_ALREADY_EXISTS : 0;
     if (existing) return emu.handles.alloc('fileMapping', existing);
 
@@ -48,7 +58,7 @@ export function registerFileMapping(emu: Emulator): void {
     const size = emu.readArg(4) || file?.data?.length || file?.size || DEFAULT_SIZE;
     const mapping: FileMapping = { addr: emu.allocVirtual(0, size), size, name, file: writes ? file : null };
     if (file?.data) emu.memory.copyFrom(mapping.addr, file.data.subarray(0, size));
-    if (name) named.set(name, mapping);
+    if (name) { named.set(name, mapping); emu.session.mapSection(emu, name, mapping.addr, size); }
     if (mapping.file) writable.add(mapping);
     return emu.handles.alloc('fileMapping', mapping);
   };
@@ -57,7 +67,7 @@ export function registerFileMapping(emu: Emulator): void {
 
   // OpenFileMapping(access, inherit, name)
   const openFileMapping = (wide: boolean) => (): number => {
-    const mapping = named.get(readName(emu.readArg(2), wide));
+    const name = readName(emu.readArg(2), wide), mapping = named.get(name) ?? fromOthers(name);
     emu.lastError = mapping ? 0 : ERROR_FILE_NOT_FOUND;
     return mapping ? emu.handles.alloc('fileMapping', mapping) : 0;
   };

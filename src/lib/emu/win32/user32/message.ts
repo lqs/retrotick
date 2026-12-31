@@ -2,7 +2,7 @@ import { statusBarMessage } from './status-bar';
 import { mdiClientMessage } from './mdi-client';
 import { listViewMessage } from './list-view';
 import { toolbarMessage } from './toolbar';
-import { invalidate, takePaint } from '../../update-area';
+import { invalidate, takePaint, validate } from '../../update-area';
 import {
 } from '../types';
 import { scrollBarMessage } from './scroll';
@@ -12,7 +12,9 @@ import type { Emulator, WinMsg } from '../../emulator';
 import type { WindowInfo, TreeViewItem } from './types';
 import { builtinDialogCode } from './dialog-code';
 import { writeMsgStruct, getClientSize, selectComboItem } from './_helpers';
-import { WM_SETCURSOR } from '../types';
+import { WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_SETCURSOR } from '../types';
+import { activateWindow } from './activation';
+import { topLevelOf } from './top-level';
 import { encodeMBCS } from '../../memory';
 import { emuCompleteThunk } from '../../emu-exec';
 import { getNextCascadePos } from '../../emulator';
@@ -27,6 +29,7 @@ import {
 import { choosesCursor, setClassCursor, setCursorParam } from './cursor';
 import { runMessageHooks } from './hooks';
 import { registerMessageRetrieval } from './message-retrieval';
+import { drawListItems, LB_DRAWITEMS, listItemHeight } from './owner-drawn-list';
 import { translateMessage } from './translate-message';
 import { prepareCreateStruct, sendNcCalcSize } from './create-messages';
 
@@ -66,6 +69,11 @@ export function registerMessage(emu: Emulator): void {
         }
         return after(ret);
       });
+    }
+
+    if (message === WM_LBUTTONDOWN || message === WM_RBUTTONDOWN) {
+      const top = topLevelOf(emu, hwnd);
+      if (top && emu.activeWindow && top.hwnd !== emu.activeWindow) activateWindow(emu, top.hwnd);
     }
 
     // Track whether endPaint was called during WM_PAINT
@@ -724,7 +732,7 @@ export function registerMessage(emu: Emulator): void {
       if (message === LB_GETITEMRECT) {
         // Write a basic RECT — approximate 16px item height
         if (lParam) {
-          const itemH = 16;
+          const itemH = listItemHeight(emu, wnd);
           emu.memory.writeU32(lParam, 0);                    // left
           emu.memory.writeU32(lParam + 4, wParam * itemH);   // top
           emu.memory.writeU32(lParam + 8, wnd.width);        // right
@@ -734,8 +742,13 @@ export function registerMessage(emu: Emulator): void {
       }
       if (message === LB_SETTOPINDEX) return 0;
       if (message === LB_GETTOPINDEX) return 0;
-      if (message === LB_SETITEMHEIGHT) return 0;
-      if (message === LB_GETITEMHEIGHT) return 16;
+      if (message === LB_SETITEMHEIGHT) {
+        wnd.listRowHeight = lParam & 0xFFFF;
+        emu.notifyControlOverlays();
+        return 0;
+      }
+      if (message === LB_GETITEMHEIGHT) return listItemHeight(emu, wnd);
+      if (message === LB_DRAWITEMS) return drawListItems(emu, wnd);
       if (message === LB_SETCOLUMNWIDTH) return 0;
       if (message === LB_SETHORIZONTALEXTENT) return 0;
       if (message === LB_GETHORIZONTALEXTENT) return 0;
@@ -759,7 +772,7 @@ export function registerMessage(emu: Emulator): void {
       if (message === LB_ITEMFROMPOINT) {
         // lParam = MAKELPARAM(x, y) — return item index from point
         const y = (lParam >> 16) & 0xFFFF;
-        const itemH = 16;
+        const itemH = listItemHeight(emu, wnd);
         const idx = Math.floor(y / itemH);
         if (idx >= 0 && idx < wnd.lbItems!.length) return idx;
         return 0x10000 | idx; // high word non-zero = outside client area
@@ -1188,6 +1201,17 @@ export function registerMessage(emu: Emulator): void {
   // Expose for the BUILTIN_WNDPROC thunk (superclassed built-in controls
   // call the original class wndProc via CallWindowProc)
   emu._handleBuiltinMessage = handleBuiltinMessage;
+  /** The window procedure of a built-in control; undefined when it goes on in the program */
+  const builtinWndProc = (wide: boolean) => (): number | undefined => {
+    const hwnd = emu.readArg(0), message = emu.readArg(1);
+    const answer = handleBuiltinMessage(hwnd, message, emu.readArg(2), emu.readArg(3), wide);
+    if (answer !== null) return answer;
+    // The page draws the control, so nothing is left to be painted
+    const wnd = message === WM_PAINT ? emu.handles.get<WindowInfo>(hwnd) : null;
+    if (wnd) validate(wnd);
+    return 0;
+  };
+  emu._builtinWndProc = builtinWndProc;
 
   // Callable wndProc thunks for built-in control classes. GetClassInfo
   // returns these so a superclass's CallWindowProc reaches the built-in
@@ -1198,19 +1222,32 @@ export function registerMessage(emu: Emulator): void {
     emu.thunkToApi.set(addr, { dll: 'SYSTEM', name, stackBytes: 16 });
     emu.thunkPages.add(addr >>> 12);
     emu.apiDefs.set(`SYSTEM:${name}`, {
-      handler: () => {
-        const hwnd = emu.readArg(0);
-        const message = emu.readArg(1);
-        const wParam = emu.readArg(2);
-        const lParam = emu.readArg(3);
-        const r = handleBuiltinMessage(hwnd, message, wParam, lParam, wide);
-        return r === null ? 0 : r;
-      },
+      handler: builtinWndProc(wide),
       stackBytes: 16,
     });
   }
   emu._builtinWndProcA = BUILTIN_WNDPROC_A;
   emu._builtinWndProcW = BUILTIN_WNDPROC_W;
+
+  // Text in a message is what the sender says it is, whichever of the two procedures the window has
+  const isBuiltinProcedure = (address: number): boolean => address === emu._builtinWndProcA || address === emu._builtinWndProcW;
+  const answerAsBuiltin = (hwnd: number, message: number, wParam: number, lParam: number, wide: boolean): number | undefined => {
+    const answer = handleBuiltinMessage(hwnd, message, wParam, lParam, wide);
+    return answer === null ? 0 : answer; // undefined: goes on in the program
+  };
+
+  /**
+   * Messages that SendMessage has built-in controls answer even when the program put a procedure before theirs.
+   * All others go to that procedure alone: it passes them on, and they must not take effect twice.
+   */
+  const answersDirectly = (message: number): boolean => message === WM_GETTEXT || message === WM_GETTEXTLENGTH
+    || message === 0x00F0 || message === 0x00F1 || message === 0x0030 || message === 0x0031
+    || message === 0x0172 || message === 0x0173 // STM_SETIMAGE / STM_GETIMAGE
+    || (message >= 0x00B0 && message <= 0x00D5) // EM_* Edit control messages
+    || (message >= 0x0180 && message <= 0x01B3) // LB_* ListBox messages
+    || (message >= 0x0140 && message <= 0x0163) // CB_* ComboBox messages
+    || (message >= 0x0300 && message <= 0x0303) // WM_CUT/WM_COPY/WM_PASTE/WM_CLEAR
+    || message >= 0x1000; // Common control messages (ListView, TabControl, TreeView, etc.)
 
   user32.register('SendMessageA', 4, () => {
     const hwnd = emu.readArg(0);
@@ -1241,19 +1278,12 @@ export function registerMessage(emu: Emulator): void {
       return 0; // no wndProc to call
     }
 
-    // Try built-in handling first for messages we intercept (but not WM_SETTEXT — forward that to wndProc)
-    const builtin = handleBuiltinMessage(resolvedHwnd, message, wParam, lParam);
-    if (builtin !== null && (message === WM_GETTEXT || message === WM_GETTEXTLENGTH
-        || message === 0x00F0 || message === 0x00F1 || message === 0x0030 || message === 0x0031
-        || message === 0x0172 || message === 0x0173 // STM_SETIMAGE / STM_GETIMAGE
-        || (message >= 0x00B0 && message <= 0x00D5) // EM_* Edit control messages
-        || (message >= 0x0180 && message <= 0x01B3) // LB_* ListBox messages
-        || (message >= 0x0140 && message <= 0x0163) // CB_* ComboBox messages
-        || (message >= 0x0300 && message <= 0x0303) // WM_CUT/WM_COPY/WM_PASTE/WM_CLEAR
-        || message >= 0x1000)) { // Common control messages
-      return builtin;
+    if (answersDirectly(message)) {
+      const answer = handleBuiltinMessage(resolvedHwnd, message, wParam, lParam);
+      if (answer !== null) return answer;
     }
 
+    if (isBuiltinProcedure(wnd.wndProc)) return answerAsBuiltin(resolvedHwnd, message, wParam, lParam, false);
     return emu.tailCallWndProc(wnd.wndProc, resolvedHwnd, message, wParam, lParam);
   });
 
@@ -1332,19 +1362,12 @@ export function registerMessage(emu: Emulator): void {
       return 0; // no wndProc to call
     }
 
-    // Try built-in handling first for messages we intercept (but not WM_SETTEXT — forward that to wndProc)
-    const builtin = handleBuiltinMessage(resolvedHwnd, message, wParam, lParam, true);
-    if (builtin !== null && (message === WM_GETTEXT || message === WM_GETTEXTLENGTH
-        || message === 0x00F0 || message === 0x00F1 || message === 0x0030 || message === 0x0031
-        || message === 0x0172 || message === 0x0173 // STM_SETIMAGE / STM_GETIMAGE
-        || (message >= 0x00B0 && message <= 0x00D5) // EM_* Edit control messages
-        || (message >= 0x0180 && message <= 0x01B3) // LB_* ListBox messages
-        || (message >= 0x0140 && message <= 0x0163) // CB_* ComboBox messages
-        || (message >= 0x0300 && message <= 0x0303) // WM_CUT/WM_COPY/WM_PASTE/WM_CLEAR
-        || message >= 0x1000)) { // Common control messages (ListView, TabControl, TreeView, etc.)
-      return builtin;
+    if (answersDirectly(message)) {
+      const answer = handleBuiltinMessage(resolvedHwnd, message, wParam, lParam, true);
+      if (answer !== null) return answer;
     }
 
+    if (isBuiltinProcedure(wnd.wndProc)) return answerAsBuiltin(resolvedHwnd, message, wParam, lParam, true);
     return emu.tailCallWndProc(wnd.wndProc, resolvedHwnd, message, wParam, lParam);
   });
 
@@ -1377,6 +1400,7 @@ export function registerMessage(emu: Emulator): void {
     if (!wnd?.wndProc) return 1;
     return emu.callWndProc(wnd.wndProc, hwnd, message, wParam, lParam);
   });
+  user32.register('SendNotifyMessageW', 4, emu.apiDefs.get('USER32.DLL:SendNotifyMessageA')!.handler);
 }
 
 /** Populate task/application ListView from processRegistry (for taskmgr's Applications tab) */

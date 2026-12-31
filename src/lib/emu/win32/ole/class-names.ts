@@ -1,8 +1,8 @@
+import { HKEY_CLASSES_ROOT } from '../types';
 import type { Emulator } from '../../emulator';
 import { allocWideString, fileTimeNow, parseGuid, readGuid, writeU64 } from './com-helpers';
 import { CO_E_CLASSSTRING, SIZEOF_GUID, S_OK } from './constants';
 
-const HKEY_CLASSES_ROOT = 0x80000000;
 
 /** Class identifiers as text, and by the names that programs register */
 export function registerClassNames(emu: Emulator): void {

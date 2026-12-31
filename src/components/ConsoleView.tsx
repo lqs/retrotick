@@ -388,7 +388,12 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
 
   // Focus input when window becomes active
   useEffect(() => {
-    if (focused) inputRef.current?.focus();
+    if (!focused) return;
+    const focus = (): void => inputRef.current?.focus();
+    focus();
+    // The button for the full screen has taken it
+    document.addEventListener('fullscreenchange', focus);
+    return () => document.removeEventListener('fullscreenchange', focus);
   }, [focused]);
 
   // Build palette: use VGA registers for DOS, fallback for Win32

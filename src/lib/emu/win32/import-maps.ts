@@ -21,7 +21,7 @@ export const ORDINAL_MAP: Record<string, Record<number, string>> = {
         90: '_TrackMouseEvent', 236: 'Str_SetPtrW', 320: 'DSA_Create', 321: 'DSA_Destroy', 328: 'DPA_Create',
         329: 'DPA_Destroy', 332: 'DPA_GetPtr', 334: 'DPA_InsertPtr', 336: 'DPA_DeletePtr',
         337: 'DPA_DeleteAllPtrs', 340: 'DPA_CreateEx', 358: 'StrChrW', 359: 'StrRChrW', 363: 'StrStrIW',
-        365: 'StrToIntW', 410: 'SetWindowSubclass', 413: 'DefSubclassProc',
+        365: 'StrToIntW', 410: 'SetWindowSubclass', 411: 'GetWindowSubclass', 412: 'RemoveWindowSubclass', 413: 'DefSubclassProc',
     },
     'SHLWAPI.DLL': {
         219: 'SHLoadIndirectString',
@@ -134,24 +134,24 @@ export const ORDINAL_MAP: Record<string, Record<number, string>> = {
 };
 
 export const DLL_ALIASES: Record<string, string> = {
-    'API-MS-WIN-CRT-RUNTIME-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-STDIO-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-STRING-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-MATH-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-HEAP-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-LOCALE-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-CONVERT-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-ENVIRONMENT-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-TIME-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-FILESYSTEM-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-UTILITY-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-MULTIBYTE-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-CONIO-L1-1-0.DLL': 'MSVCRT.DLL',
-    'API-MS-WIN-CRT-PROCESS-L1-1-0.DLL': 'MSVCRT.DLL',
     'UCRTBASE.DLL': 'MSVCRT.DLL',
     'VCRUNTIME140.DLL': 'MSVCRT.DLL',
     'WSOCK32.DLL': 'WS2_32.DLL',
 };
+
+/** The libraries behind the API sets, which are names without a file such as API-MS-WIN-CORE-SYNCH-L1-2-0.DLL */
+const API_SETS: [RegExp, string][] = [
+    [/^API-MS-WIN-CRT-/, 'MSVCRT.DLL'],
+    [/^API-MS-WIN-CORE-COM-/, 'OLE32.DLL'],
+    [/^API-MS-WIN-(CORE-REGISTRY|SECURITY)-/, 'ADVAPI32.DLL'],
+    [/^API-MS-WIN-CORE-VERSION-/, 'VERSION.DLL'],
+    [/^API-MS-WIN-CORE-/, 'KERNEL32.DLL'],
+    [/^(API|EXT)-MS-WIN-(NTUSER|RTCORE-NTUSER)-/, 'USER32.DLL'],
+    [/^(API|EXT)-MS-WIN-GDI-/, 'GDI32.DLL'],
+];
+export const isApiSet = (dll: string): boolean => /^(API|EXT)-MS-/i.test(dll);
+/** The library that has the functions of another name, in capitals */
+export const aliasedDll = (dll: string): string => DLL_ALIASES[dll] ?? (isApiSet(dll) ? API_SETS.find(([names]) => names.test(dll))?.[1] : undefined) ?? dll;
 
 export const CDECL_DLLS = new Set([
     'MSVCRT.DLL', 'MSVCRT20.DLL', 'MSVCRT40.DLL',
@@ -162,7 +162,7 @@ export const CDECL_DLLS = new Set([
 
 /** Normalize an import (DLL alias + ordinal→name) to its canonical (dll, name). */
 export function normalizeImport(dll: string, name: string): { dll: string; name: string } {
-    const aliased = DLL_ALIASES[dll] ?? dll;
+    const aliased = aliasedDll(dll);
     const m = /^ord_(\d+)$/.exec(name);
     if (m) {
         const resolved = ORDINAL_MAP[dll]?.[parseInt(m[1], 10)] ?? ORDINAL_MAP[aliased]?.[parseInt(m[1], 10)];

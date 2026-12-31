@@ -23,6 +23,8 @@ import { TabControl } from './win2k/TabControl';
 import { Static } from './win2k/Static';
 import { formatMnemonic } from '../lib/format';
 import { ComboBox } from './win2k/ComboBox';
+import { OwnerDrawnItems } from './OwnerDrawnItems';
+import { isOwnerDrawnList } from '../lib/emu/win32/user32/owner-drawn-list';
 
 export function ctrlFont(ctrl: ControlOverlay): string {
   const size = ctrl.fontHeight ? `${Math.abs(ctrl.fontHeight)}px` : '12px';
@@ -419,6 +421,7 @@ export function renderControlOverlay(
         wnd.domInput = el ?? undefined;
         if (el) {
           el.dataset.hwnd = String(ctrl.childHwnd);
+          if (emu.focusedWindow === ctrl.childHwnd && !emu.isNE) el.focus();
           // Save selection when textarea loses focus (e.g. menu click)
           el.addEventListener('blur', () => {
             wnd.editSelStart = el.selectionStart ?? 0;
@@ -524,6 +527,9 @@ export function renderControlOverlay(
       return idx === selIndex;
     };
 
+    const drawing = emuRef.current && !emuRef.current.isNE && isOwnerDrawnList(ctrl.style) ? emuRef.current : null;
+    const itemHeight = (drawing?.handles.get<WindowInfo>(ctrl.childHwnd)?.listRowHeight) || 16;
+
     return (
       <div key={ctrl.childHwnd} style={{
         ...posStyle, background: '#FFF', boxSizing: 'border-box',
@@ -531,7 +537,7 @@ export function renderControlOverlay(
         boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8',
         overflow: 'hidden', font: ctrlFont(ctrl) || '11px/1 "Tahoma", "MS Sans Serif", sans-serif',
       }}>
-        <div style={{ height: '100%', overflowY: 'auto', overflowX: 'hidden' }}
+        <div style={{ height: '100%', overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}
           onClick={(e: Event) => {
             if (e.target === e.currentTarget && !noSel) {
               // Clicked empty area — deselect
@@ -546,18 +552,19 @@ export function renderControlOverlay(
               if (mainWnd) mainWnd.needsPaint = true;
             }
           }}>
+          {drawing && <OwnerDrawnItems ctrl={ctrl} emu={drawing} itemHeight={itemHeight} />}
           {lbItems.map((text: string, i: number) => {
-            const selected = isSelected(i);
+            const selected = !drawing && isSelected(i);
             return (
               <div key={i}
                 onClick={(e: Event) => { e.stopPropagation(); onItemClick(i, e as MouseEvent); }}
                 onDblClick={(e: Event) => { e.stopPropagation(); onItemDblClick(i, e as MouseEvent); }}
                 style={{
-                  height: '16px', padding: '0 2px', display: 'flex', alignItems: 'center',
+                  height: `${itemHeight}px`, padding: '0 2px', display: 'flex', alignItems: 'center',
                   cursor: 'var(--win2k-cursor)', fontSize: '11px', whiteSpace: 'nowrap', overflow: 'hidden',
                   background: selected ? '#0A246A' : undefined,
                   color: selected ? '#FFF' : undefined,
-                }}>{text}</div>
+                }}>{drawing ? '' : text}</div>
             );
           })}
         </div>
@@ -637,7 +644,9 @@ export function renderControlOverlay(
       const edit = combo?.comboEdit ? windows?.get<WindowInfo>(combo.comboEdit) : null;
       if (!edit) return;
       edit.domInput = input ?? undefined;
-      if (input) input.dataset.hwnd = String(edit.hwnd);
+      if (!input) return;
+      input.dataset.hwnd = String(edit.hwnd);
+      if (emuRef.current?.focusedWindow === edit.hwnd && !emuRef.current.isNE) input.focus();
     };
     const onEditChange = (text: string) => {
       const wnd = emuRef.current?.handles.get<WindowInfo>(ctrl.childHwnd);

@@ -106,6 +106,12 @@ export function cursorPosition(emu: Emulator, originOf: (hwnd: number) => { x: n
   };
 }
 
+/** SetCursorPos, in coordinates of the screen */
+export function movePointerTo(emu: Emulator, x: number, y: number, from: { x: number; y: number }): void {
+  if (emu.onMovePointer?.(x - from.x, y - from.y)) emu.rawInput.placeAt(x, y);
+  emu.pointer = { hwnd: 0, x, y };
+}
+
 export function registerCursor(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
   const readName = (address: number, wide: boolean) => (wide ? emu.memory.readUTF16String(address) : emu.memory.readCString(address));
@@ -139,7 +145,7 @@ export function registerCursor(emu: Emulator): void {
     return 1;
   });
   user32.register('SetCursorPos', 2, () => {
-    emu.pointer = { hwnd: 0, x: emu.readArg(0) | 0, y: emu.readArg(1) | 0 };
+    movePointerTo(emu, emu.readArg(0) | 0, emu.readArg(1) | 0, position());
     return 1;
   });
   // Windows keeps the position with each message; this is the current one

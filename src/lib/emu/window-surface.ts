@@ -54,9 +54,33 @@ function enter(ctx: Context, state: Shared): void {
   }
 }
 
+/** Pictures that go onto a canvas at the end of the frame, or before anything else is drawn there */
+const waiting = new WeakMap<Context, Map<object, () => void>>();
+
+/** Draw a whole picture later: of several from one source within a frame only the last is seen, and copying each would take long */
+export function drawLater(ctx: Context, source: object, draw: () => void): void {
+  if (typeof requestAnimationFrame !== 'function') { resetSurface(ctx); draw(); return; }
+  let pictures = waiting.get(ctx);
+  if (!pictures) {
+    resetSurface(ctx);
+    waiting.set(ctx, pictures = new Map());
+    requestAnimationFrame(() => drawWaiting(ctx));
+  }
+  pictures.set(source, draw);
+}
+
+function drawWaiting(ctx: Context): void {
+  const pictures = waiting.get(ctx);
+  if (!pictures) return;
+  waiting.delete(ctx);
+  for (const draw of pictures.values()) draw();
+}
+
 /** Take a canvas back from the DC that has it, so that drawing starts at its corner and is not clipped */
 export function resetSurface(ctx: Context | null | undefined): void {
-  const holder = ctx && holders.get(ctx);
+  if (!ctx) return;
+  drawWaiting(ctx);
+  const holder = holders.get(ctx);
   if (!holder) return;
   holders.delete(ctx);
   // A canvas that got a new size has lost its state by itself

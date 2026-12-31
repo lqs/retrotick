@@ -8,11 +8,15 @@ import { extractDialogs, parseDialogTemplate } from '../../../pe';
 import type { DialogTemplate } from '../../../pe/types';
 import { emuFindResourceEntryForModule } from '../../emu-load';
 import { renderChildControls } from '../../emu-render';
-import { IDCANCEL, WM_ERASEBKGND, WM_INITDIALOG, WM_PAINT, WS_VISIBLE } from '../types';
+import { IDCANCEL, WM_ERASEBKGND, WM_INITDIALOG, WM_PAINT, WS_CHILD, WS_VISIBLE } from '../types';
+import { setFocus } from './activation';
+import { isDialogMessage, nextTabStop } from './dialog-keys';
 import { endModalDialog, runModalLoop } from './modal-loop';
 import { getNonClientMetrics } from './_helpers';
 
 const RT_DIALOG = 5;
+
+const SW_SHOWNORMAL = 1;
 
 export function registerDialog(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -61,12 +65,30 @@ export function registerDialog(emu: Emulator): void {
     }
   }
 
+  /** Dialog template in the resources of a loaded library */
+  function templateOfModule(hInstance: number, templateId: number | string): DialogTemplate | null {
+    for (const [, { imageBase, base, resourceRva }] of emu.loadedModules) {
+      if ((imageBase !== hInstance && base !== hInstance) || !resourceRva) continue;
+      const entry = emuFindResourceEntryForModule(emu, imageBase, resourceRva, RT_DIALOG, templateId);
+      if (!entry) continue;
+      try {
+        return parseDialogTemplate(emu.memory.slice(imageBase + entry.dataRva, entry.dataSize).buffer as ArrayBuffer, 0, entry.dataSize);
+      } catch (e: unknown) {
+        console.warn(`[DLG] Failed to parse DLL dialog template ${templateId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return null;
+  }
+
   /**
    * Find a dialog template by ID, checking both the main exe and loaded DLL modules.
    * hInstance indicates which module to search.
    */
   function findDialogTemplate(hInstance: number, templateId: number | string): DialogTemplate | null {
-    // First check main exe
+    if (hInstance && hInstance !== emu.pe.imageBase) {
+      const ofModule = templateOfModule(hInstance, templateId);
+      if (ofModule) return ofModule;
+    }
     const mainResult = typeof templateId === 'string'
       ? allDialogs.find(d => d.name?.toUpperCase() === templateId.toUpperCase())
       : allDialogs.find(d => d.id === templateId);
@@ -88,44 +110,11 @@ export function registerDialog(emu: Emulator): void {
       console.warn(`[DLG] Failed to parse main-exe dialog template ${templateId} from memory: ${e instanceof Error ? e.message : String(e)}`);
     }
 
-    // Check loaded DLL modules by hInstance
-    for (const [, mod] of emu.loadedModules) {
-      if (mod.imageBase !== hInstance && mod.base !== hInstance) continue;
-      if (!mod.resourceRva) continue;
-      const entry = emuFindResourceEntryForModule(emu, mod.imageBase, mod.resourceRva, RT_DIALOG, templateId);
-      if (!entry) continue;
-      try {
-        // Read dialog template data from emulator memory into a buffer
-        const addr = mod.imageBase + entry.dataRva;
-        const buf = new ArrayBuffer(entry.dataSize);
-        const u8 = new Uint8Array(buf);
-        for (let i = 0; i < entry.dataSize; i++) {
-          u8[i] = emu.memory.readU8(addr + i);
-        }
-        return parseDialogTemplate(buf, 0, entry.dataSize);
-      } catch (e: unknown) {
-        console.warn(`[DLG] Failed to parse DLL dialog template ${templateId}: ${e instanceof Error ? e.message : String(e)}`);
-      }
+    // Some programs pass a wrong instance
+    for (const [, { imageBase }] of emu.loadedModules) {
+      const found = templateOfModule(imageBase, templateId);
+      if (found) return found;
     }
-
-    // Also try all loaded modules regardless of hInstance (some programs pass wrong hInstance)
-    for (const [, mod] of emu.loadedModules) {
-      if (!mod.resourceRva) continue;
-      const entry = emuFindResourceEntryForModule(emu, mod.imageBase, mod.resourceRva, RT_DIALOG, templateId);
-      if (!entry) continue;
-      try {
-        const addr = mod.imageBase + entry.dataRva;
-        const buf = new ArrayBuffer(entry.dataSize);
-        const u8 = new Uint8Array(buf);
-        for (let i = 0; i < entry.dataSize; i++) {
-          u8[i] = emu.memory.readU8(addr + i);
-        }
-        return parseDialogTemplate(buf, 0, entry.dataSize);
-      } catch {
-        // continue
-      }
-    }
-
     return null;
   }
 
@@ -411,6 +400,17 @@ export function registerDialog(emu: Emulator): void {
   user32.register('DialogBoxIndirectParamA', 5, () => dialogBoxIndirectParamImpl());
   user32.register('DialogBoxIndirectParamW', 5, () => dialogBoxIndirectParamImpl());
 
+  /** Show a modeless dialog made with WS_VISIBLE after its WM_INITDIALOG, and focus its first control if that returned true */
+  const showDialog = (hwnd: number, wnd: WindowInfo, chooseFocus: number): number | undefined => {
+    const exists = () => emu.handles.get<WindowInfo>(hwnd) === wnd;
+    const focus = () => {
+      if (chooseFocus && exists() && wnd.visible && !(wnd.style & WS_CHILD)) setFocus(emu, nextTabStop(emu, hwnd, 0, false));
+      return hwnd;
+    };
+    const show = !wnd.visible && wnd.style & WS_VISIBLE && exists() ? emu._kernelGetProcThunk?.('USER32.DLL', 'ShowWindow') : 0;
+    return show ? emu.tailCall(show, [hwnd, SW_SHOWNORMAL], focus) : focus();
+  };
+
   // CreateDialogParam — creates a modeless dialog (calc.exe main window)
   const createDialogParamImpl = (wide: boolean) => {
     const hInstance = emu.readArg(0);
@@ -555,6 +555,7 @@ export function registerDialog(emu: Emulator): void {
     if (dlg.font) {
       const fontHeight = Math.round(dlg.font.pointSize * 96 / 72); // pt → px at 96 DPI
       const hFont = emu.handles.alloc('font', { height: fontHeight });
+      wnd.hFont = hFont;
       for (const [, childHwnd] of (wnd.children ?? new Map())) {
         const childWnd = emu.handles.get<WindowInfo>(childHwnd);
         if (childWnd) {
@@ -568,7 +569,6 @@ export function registerDialog(emu: Emulator): void {
 
     // For dialog-based apps: promote top-level dialog to mainWindow before WM_INITDIALOG
     // so that canvas is ready for any painting during init
-    const WS_CHILD = 0x40000000;
 
     // Register as child of parent window (for WS_CHILD dialogs like tab pages)
     if (hwndParent && (dlg.style & WS_CHILD)) {
@@ -598,7 +598,8 @@ export function registerDialog(emu: Emulator): void {
       emu.setupCanvasSize(clientW, clientH);
     }
 
-    const finish = () => {
+    const finish = (chooseFocus = 0) => {
+      if (!shouldPromote) return showDialog(hwnd, wnd, chooseFocus);
       // After WM_INITDIALOG, ensure the dialog is visible and painted
       if (shouldPromote) {
         wnd.visible = true;
@@ -771,8 +772,7 @@ export function registerDialog(emu: Emulator): void {
     return hwnd & 0xFFFF;
   });
 
-  user32.register('IsDialogMessageA', 2, () => 0);
-  user32.register('IsDialogMessageW', 2, () => 0);
+  for (const name of ['IsDialogMessageA', 'IsDialogMessageW']) user32.register(name, 2, () => isDialogMessage(emu));
 
   // Parse a DLGTEMPLATE or DLGTEMPLATEEX from emulator memory at `baseAddr`
   const DIALOG_CLASS_NAMES: Record<number, string> = {
@@ -930,8 +930,7 @@ export function registerDialog(emu: Emulator): void {
     announceDialogWindow(emu, hwnd, wnd);
 
     // Register as child of parent window (for WS_CHILD dialogs)
-    const WS_CHILD2 = 0x40000000;
-    if (hwndParent && (dlg.style & WS_CHILD2)) {
+    if (hwndParent && (dlg.style & WS_CHILD)) {
       const parentWnd = emu.handles.get<WindowInfo>(hwndParent);
       if (parentWnd) {
         if (!parentWnd.childList) parentWnd.childList = [];
@@ -976,6 +975,7 @@ export function registerDialog(emu: Emulator): void {
     if (dlg.font) {
       const fontHeight = Math.round(dlg.font.pointSize * 96 / 72);
       const hFont = emu.handles.alloc('font', { height: fontHeight });
+      wnd.hFont = hFont;
       for (const [, childHwnd] of (wnd.children ?? new Map())) {
         const childWnd = emu.handles.get<WindowInfo>(childHwnd);
         if (childWnd) {
@@ -986,11 +986,11 @@ export function registerDialog(emu: Emulator): void {
     }
 
     // Promote to main window if top-level
-    const WS_CHILD = 0x40000000;
     const isTopLevel = emu.mainWindow === 0 && width > 0 && height > 0 && !(dlg.style & WS_CHILD);
     if (isTopLevel) emu.promoteToMainWindow(hwnd, wnd as WindowInfo);
 
-    const finish = () => {
+    const finish = (chooseFocus = 0) => {
+      if (!isTopLevel) return showDialog(hwnd, wnd, chooseFocus);
       if (isTopLevel) {
         wnd.visible = true;
         invalidate(wnd as WindowInfo, null, true);
@@ -1052,12 +1052,11 @@ export function registerDialog(emu: Emulator): void {
     return 1;
   });
 
-  user32.register('GetNextDlgTabItem', 3, () => 0); // no tab item found
+  user32.register('GetNextDlgTabItem', 3, () => nextTabStop(emu, emu.readArg(0), emu.readArg(1), !!emu.readArg(2)));
   user32.register('GetNextDlgGroupItem', 3, () => 0);
 
-  // CreateDialogIndirectParamW(hInstance, lpTemplate, hwndParent, lpDialogFunc, lParamInit) → HWND
-  // Return 0 (fail gracefully) - modeless dialog
-  user32.register('CreateDialogIndirectParamW', 5, () => 0);
+  // The text of a template is the same for both
+  user32.register('CreateDialogIndirectParamW', 5, emu.apiDefs.get('USER32.DLL:CreateDialogIndirectParamA')!.handler);
 
   const findChildByControlId = (hwndDlg: number, controlId: number): WindowInfo | null => {
     const wnd = emu.handles.get<WindowInfo>(hwndDlg);

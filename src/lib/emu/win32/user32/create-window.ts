@@ -15,7 +15,7 @@ import {
   WS_CHILD, WM_MOVE, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
   CW_USEDEFAULT,
 } from '../types';
-import { promoteShownWindow, refreshSecondaryWindow } from './top-level';
+import { promoteOwnedWindow, promoteShownWindow, refreshSecondaryWindow } from './top-level';
 import { prepareCreateStruct, sendCreateMessages } from './create-messages';
 
 /** Extent of windows that leave it to the system: three quarters of the screen */
@@ -251,6 +251,12 @@ export function registerCreateWindow(emu: Emulator): void {
     const wasVisible = wnd.visible, place = placeOf(wnd);
     const SW_HIDE = 0, SW_SHOWNORMAL = 1, SW_SHOWMINIMIZED = 2, SW_MAXIMIZE = 3;
     const SW_SHOWNOACTIVATE = 4, SW_SHOW = 5, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9;
+    // Nothing happens to a window that is already as it should be, except that it becomes active
+    if (!wasVisible && nCmdShow === SW_HIDE) return 0;
+    if (wasVisible && !wnd.minimized && (nCmdShow === SW_SHOW || nCmdShow === SW_SHOWNA)) {
+      if (nCmdShow === SW_SHOW && !(wnd.style & WS_CHILD)) activateWindow(emu, hwnd);
+      return 1;
+    }
     const client = emu.handles.get<WindowInfo>(wnd.parent);
     const command = nCmdShow === SW_MAXIMIZE ? SC_MAXIMIZE
       : nCmdShow === SW_MINIMIZE || nCmdShow === SW_SHOWMINIMIZED || nCmdShow === SW_SHOWMINNOACTIVE ? SC_MINIMIZE
@@ -288,6 +294,7 @@ export function registerCreateWindow(emu: Emulator): void {
           break;
         }
       }
+      if (!emu.mainWindow) promoteOwnedWindow(emu, hwnd);
     }
 
     // Update canvas size when main window is shown

@@ -7,22 +7,29 @@ const INVALID_SOCKET = 0xFFFFFFFF;
 const SOCKET_ERROR = -1;
 const FD_SETSIZE = 64;
 
+const WINSOCK_VERSION = 0x0202;
+const WSADATA_DESCRIPTION = 4, WSADATA_STATUS = 261, WSADATA_MAX_SOCKETS = 390;
+const WSAVERNOTSUPPORTED = 10092;
+
 export function registerWs2_32(emu: Emulator): void {
   const ws2_32 = emu.registerDll('WS2_32.DLL');
 
   ws2_32.register('WSAStartup', 2, () => {
-    const _version = emu.readArg(0);
-    const wsaDataPtr = emu.readArg(1);
-    if (wsaDataPtr) {
-      // Fill WSADATA structure minimally
-      emu.memory.writeU16(wsaDataPtr, 0x0202); // wVersion
-      emu.memory.writeU16(wsaDataPtr + 2, 0x0202); // wHighVersion
-      // Rest is zeroed (description, status, etc.)
-      for (let i = 4; i < WSADATA_SIZE; i++) {
-        emu.memory.writeU8(wsaDataPtr + i, 0);
-      }
+    const requested = emu.readArg(0) & 0xFFFF, data = emu.readArg(1);
+    const major = requested & 0xFF, minor = requested >> 8;
+    if (!major) return WSAVERNOTSUPPORTED;
+    // The highest version that both sides know
+    const version = major > 2 || (major === 2 && minor > 2) ? WINSOCK_VERSION : major === 1 && minor > 1 ? 0x0101 : requested;
+    for (let i = 0; i < WSADATA_SIZE; i++) emu.memory.writeU8(data + i, 0);
+    emu.memory.writeU16(data, version);
+    emu.memory.writeU16(data + 2, WINSOCK_VERSION);
+    emu.memory.writeCString(data + WSADATA_DESCRIPTION, 'WinSock 2.0');
+    emu.memory.writeCString(data + WSADATA_STATUS, 'Running');
+    if (major < 2) {
+      emu.memory.writeU16(data + WSADATA_MAX_SOCKETS, 0x7FFF);
+      emu.memory.writeU16(data + WSADATA_MAX_SOCKETS + 2, 65467); // largest datagram
     }
-    return 0; // success
+    return 0;
   });
 
   ws2_32.register('WSACleanup', 0, () => 0);

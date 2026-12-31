@@ -1,4 +1,6 @@
 // OpenGL 1.x fixed-function pipeline emulation via WebGL2
+import { mat4Identity, mat4Multiply, mat4Translate, mat4Scale, mat4Rotate, mat4Perspective, mat4Ortho, mat4Frustum, mat4LookAt, mat3NormalFromMat4, bernstein } from './gl-matrix';
+import { GLState } from './gl-state';
 
 // GL constants
 const GL_POINTS = 0x0000, GL_LINES = 0x0001, GL_LINE_STRIP = 0x0003;
@@ -54,133 +56,6 @@ const GL_MAX_TEXTURE_SIZE = 0x0D33, GL_MAX_LIGHTS = 0x0D31;
 
 const GL_TEXTURE_ENV = 0x2300, GL_TEXTURE_ENV_MODE = 0x2200;
 const GL_MODULATE = 0x2100, GL_DECAL = 0x2101, GL_REPLACE = 0x1E01;
-
-// Matrix helpers (column-major 4x4)
-function mat4Identity(): Float32Array {
-  const m = new Float32Array(16);
-  m[0] = m[5] = m[10] = m[15] = 1;
-  return m;
-}
-
-function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
-  const r = new Float32Array(16);
-  for (let i = 0; i < 4; i++) {
-    for (let j = 0; j < 4; j++) {
-      r[j * 4 + i] = a[i] * b[j * 4] + a[4 + i] * b[j * 4 + 1] + a[8 + i] * b[j * 4 + 2] + a[12 + i] * b[j * 4 + 3];
-    }
-  }
-  return r;
-}
-
-function mat4Translate(m: Float32Array, x: number, y: number, z: number): Float32Array {
-  const t = mat4Identity();
-  t[12] = x; t[13] = y; t[14] = z;
-  return mat4Multiply(m, t);
-}
-
-function mat4Scale(m: Float32Array, x: number, y: number, z: number): Float32Array {
-  const s = mat4Identity();
-  s[0] = x; s[5] = y; s[10] = z;
-  return mat4Multiply(m, s);
-}
-
-function mat4Rotate(m: Float32Array, angleDeg: number, ax: number, ay: number, az: number): Float32Array {
-  const len = Math.sqrt(ax * ax + ay * ay + az * az);
-  if (len < 1e-10) return m;
-  ax /= len; ay /= len; az /= len;
-  const rad = angleDeg * Math.PI / 180;
-  const c = Math.cos(rad), s = Math.sin(rad), t = 1 - c;
-  const r = mat4Identity();
-  r[0] = t * ax * ax + c;      r[4] = t * ax * ay - s * az;  r[8]  = t * ax * az + s * ay;
-  r[1] = t * ax * ay + s * az; r[5] = t * ay * ay + c;       r[9]  = t * ay * az - s * ax;
-  r[2] = t * ax * az - s * ay; r[6] = t * ay * az + s * ax;  r[10] = t * az * az + c;
-  return mat4Multiply(m, r);
-}
-
-function mat4Perspective(fovDeg: number, aspect: number, zNear: number, zFar: number): Float32Array {
-  const f = 1.0 / Math.tan(fovDeg * Math.PI / 360);
-  const nf = 1 / (zNear - zFar);
-  const m = new Float32Array(16);
-  m[0] = f / aspect;
-  m[5] = f;
-  m[10] = (zFar + zNear) * nf;
-  m[11] = -1;
-  m[14] = 2 * zFar * zNear * nf;
-  return m;
-}
-
-function mat4Ortho(left: number, right: number, bottom: number, top: number, zNear: number, zFar: number): Float32Array {
-  const m = new Float32Array(16);
-  const rl = 1 / (right - left), tb = 1 / (top - bottom), fn = 1 / (zFar - zNear);
-  m[0] = 2 * rl; m[5] = 2 * tb; m[10] = -2 * fn;
-  m[12] = -(right + left) * rl; m[13] = -(top + bottom) * tb; m[14] = -(zFar + zNear) * fn; m[15] = 1;
-  return m;
-}
-
-function mat4Frustum(left: number, right: number, bottom: number, top: number, zNear: number, zFar: number): Float32Array {
-  const m = new Float32Array(16);
-  const rl = 1 / (right - left), tb = 1 / (top - bottom), fn = 1 / (zFar - zNear);
-  m[0] = 2 * zNear * rl; m[5] = 2 * zNear * tb;
-  m[8] = (right + left) * rl; m[9] = (top + bottom) * tb; m[10] = -(zFar + zNear) * fn; m[11] = -1;
-  m[14] = -2 * zFar * zNear * fn;
-  return m;
-}
-
-function mat4LookAt(eyeX: number, eyeY: number, eyeZ: number,
-                    centerX: number, centerY: number, centerZ: number,
-                    upX: number, upY: number, upZ: number): Float32Array {
-  let fx = centerX - eyeX, fy = centerY - eyeY, fz = centerZ - eyeZ;
-  let fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
-  if (fl > 0) { fx /= fl; fy /= fl; fz /= fl; }
-  // s = f × up
-  let sx = fy * upZ - fz * upY, sy = fz * upX - fx * upZ, sz = fx * upY - fy * upX;
-  let sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
-  if (sl > 0) { sx /= sl; sy /= sl; sz /= sl; }
-  // u = s × f
-  const ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;
-  const m = mat4Identity();
-  m[0] = sx;  m[4] = sy;  m[8]  = sz;
-  m[1] = ux;  m[5] = uy;  m[9]  = uz;
-  m[2] = -fx; m[6] = -fy; m[10] = -fz;
-  m[12] = -(sx * eyeX + sy * eyeY + sz * eyeZ);
-  m[13] = -(ux * eyeX + uy * eyeY + uz * eyeZ);
-  m[14] = (fx * eyeX + fy * eyeY + fz * eyeZ);
-  m[15] = 1;
-  return m;
-}
-
-const _normalMat = new Float32Array(9);
-function mat3NormalFromMat4(m: Float32Array): Float32Array {
-  const a00 = m[0], a01 = m[1], a02 = m[2];
-  const a10 = m[4], a11 = m[5], a12 = m[6];
-  const a20 = m[8], a21 = m[9], a22 = m[10];
-  const det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
-  const id = det !== 0 ? 1 / det : 0;
-  const n = _normalMat;
-  n[0] = (a11 * a22 - a21 * a12) * id;
-  n[1] = (a20 * a12 - a10 * a22) * id;
-  n[2] = (a10 * a21 - a20 * a11) * id;
-  n[3] = (a21 * a02 - a01 * a22) * id;
-  n[4] = (a00 * a22 - a20 * a02) * id;
-  n[5] = (a20 * a01 - a00 * a21) * id;
-  n[6] = (a01 * a12 - a11 * a02) * id;
-  n[7] = (a10 * a02 - a00 * a12) * id;
-  n[8] = (a00 * a11 - a10 * a01) * id;
-  return n;
-}
-
-// Bernstein polynomial for Bezier evaluation
-function bernstein(i: number, n: number, t: number): number {
-  return binomial(n, i) * Math.pow(t, i) * Math.pow(1 - t, n - i);
-}
-
-function binomial(n: number, k: number): number {
-  if (k < 0 || k > n) return 0;
-  if (k === 0 || k === n) return 1;
-  let r = 1;
-  for (let i = 0; i < k; i++) r = r * (n - i) / (i + 1);
-  return r;
-}
 
 // Vertex shader source
 const VERT_SRC = `#version 300 es
@@ -298,16 +173,10 @@ void main() {
   fragColor = baseColor;
 }`;
 
-interface LightState {
-  position: Float32Array; // vec4 in eye space
-  ambient: Float32Array;  // vec4
-  diffuse: Float32Array;  // vec4
-}
-
-interface DisplayListEntry {
-  fn: () => void;
-}
-
+/**
+ * The picture of one window or bitmap, and the machinery that draws on it. Several rendering contexts can draw on it
+ * in turn: `state` is what belongs to the current one.
+ */
 export class GL1Context {
   canvas: OffscreenCanvas;
   gl: WebGL2RenderingContext;
@@ -341,10 +210,7 @@ export class GL1Context {
   private uTexture: WebGLUniformLocation;
   private uTexEnvMode: WebGLUniformLocation;
 
-  // Matrix stacks
-  private matrixMode = GL_MODELVIEW;
-  private modelviewStack: Float32Array[] = [mat4Identity()];
-  private projectionStack: Float32Array[] = [mat4Identity()];
+  private state: GLState;
 
   // Immediate mode — pre-allocated growing buffers
   private beginMode = -1;
@@ -354,9 +220,6 @@ export class GL1Context {
   private imTc = new Float32Array(1024 * 2);
   private imCount = 0;   // number of vertices
   private imCapacity = 1024;
-  private curNormal = [0, 0, 1];
-  private curColor = [1, 1, 1, 1];
-  private curTexCoord = [0, 0];
 
   // VBO/VAO
   private vao: WebGLVertexArrayObject;
@@ -365,53 +228,10 @@ export class GL1Context {
   private colBuf: WebGLBuffer;
   private tcBuf: WebGLBuffer;
 
-  // State
-  private lightingEnabled = false;
-  private light0Enabled = false;
-  private light1Enabled = false;
-  private textureEnabled = false;
-  private light0: LightState;
-  private light1: LightState;
-  private lightModelAmbient = new Float32Array([0.2, 0.2, 0.2, 1.0]);
-  private texEnvMode = GL_MODULATE;
-
-  // Material state — OpenGL 1.x defaults. Used when GL_COLOR_MATERIAL is off.
-  // When GL_COLOR_MATERIAL is on, per-vertex color drives matAmbient and
-  // matDiffuse instead (default mode is GL_AMBIENT_AND_DIFFUSE).
-  // GL_COLOR_MATERIAL defaults to GL_FALSE per the OpenGL 1.x spec — apps
-  // that want vertex colors to drive lighting must explicitly enable it.
-  // For convenience, glColor3f/4f also updates matAmbient + matDiffuse so
-  // legacy apps that skip the enable still get colored materials.
-  private matAmbient = new Float32Array([0.2, 0.2, 0.2, 1.0]);
-  private matDiffuse = new Float32Array([0.8, 0.8, 0.8, 1.0]);
-  private matEmission = new Float32Array([0, 0, 0, 1]);
-  private colorMaterialEnabled = false;
-
-  // Textures
-  private textures = new Map<number, WebGLTexture>();
-  private boundTexture = 0;
-
-  // Display lists
-  private displayLists = new Map<number, DisplayListEntry[]>();
-  private recordingList = -1;
-  listBase: number = 0;
-  private recordingMode = GL_COMPILE;
-  private currentRecording: DisplayListEntry[] = [];
-
   // Shade model
   private _shadeModel = GL_SMOOTH;
   private _lightModelTwoSide = false;
   private _shininess = 0;
-  private autoNormalEnabled = false;
-
-  // Vertex arrays (client-side)
-  private vertexArrayEnabled = false;
-  private normalArrayEnabled = false;
-  private vertexArraySize = 3;
-  private vertexArrayStride = 0;
-  private vertexArrayData: Float32Array | null = null;
-  private normalArrayStride = 0;
-  private normalArrayData: Float32Array | null = null;
 
   // Reusable EBO for quads/quad_strip
   private eboBuf: WebGLBuffer | null = null;
@@ -488,31 +308,64 @@ export class GL1Context {
     this.setupAttrib(this.aColor, this.colBuf, 4);
     this.setupAttrib(this.aTexCoord, this.tcBuf, 2);
 
-    // Default state
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clearDepth(1.0);
+    this.state = this.createState();
+    this.use(this.state);
+  }
 
-    // Light defaults
-    this.light0 = {
-      position: new Float32Array([0, 0, 1, 0]),
-      ambient: new Float32Array([0, 0, 0, 1]),
-      diffuse: new Float32Array([1, 1, 1, 1]),
-    };
-    this.light1 = {
-      position: new Float32Array([0, 0, 1, 0]),
-      ambient: new Float32Array([0, 0, 0, 1]),
-      diffuse: new Float32Array([1, 1, 1, 1]),
-    };
+  /** The state of a new rendering context */
+  createState(): GLState {
+    const gl = this.gl, { width, height } = this.canvas;
+    const state = new GLState();
+    state.viewport = [0, 0, width, height];
+    const defaults: [string, () => void][] = [
+      ['depthTest', () => gl.enable(gl.DEPTH_TEST)],
+      ['cullFace', () => gl.disable(gl.CULL_FACE)],
+      ['blend', () => gl.disable(gl.BLEND)],
+      ['scissorTest', () => gl.disable(gl.SCISSOR_TEST)],
+      ['viewport', () => gl.viewport(0, 0, width, height)],
+      ['scissor', () => gl.scissor(0, 0, width, height)],
+      ['culledFace', () => gl.cullFace(gl.BACK)],
+      ['frontFace', () => gl.frontFace(gl.CCW)],
+      ['colorMask', () => gl.colorMask(true, true, true, true)],
+      ['depthMask', () => gl.depthMask(true)],
+      ['depthFunc', () => gl.depthFunc(gl.LEQUAL)],
+      ['stencilMask', () => gl.stencilMask(0xFFFFFFFF)],
+      ['stencilFunc', () => gl.stencilFunc(gl.ALWAYS, 0, 0xFFFFFFFF)],
+      ['stencilOp', () => gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)],
+      ['polygonOffset', () => gl.polygonOffset(0, 0)],
+      ['blendFunc', () => gl.blendFunc(gl.ONE, gl.ZERO)],
+      ['clearColor', () => gl.clearColor(0, 0, 0, 1)],
+      ['clearDepth', () => gl.clearDepth(1)],
+      ['clearStencil', () => gl.clearStencil(0)],
+      ['unpackAlignment', () => gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)],
+      ['texture', () => gl.bindTexture(gl.TEXTURE_2D, state.objects.textures.get(0)!)],
+    ];
+    for (const [name, apply] of defaults) state.settings.set(name, apply);
 
     // Create default texture 0 (desktop OpenGL has a default texture; WebGL does not)
-    const defaultTex = gl.createTexture()!;
-    this.textures.set(0, defaultTex);
-    gl.bindTexture(gl.TEXTURE_2D, defaultTex);
+    const texture = gl.createTexture()!;
+    state.objects.textures.set(0, texture);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
-    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.state?.settings.get('texture')?.();
+    return state;
   }
+
+  /** Go on with the state of another rendering context */
+  use(state: GLState): void {
+    this.state = state;
+    for (const apply of state.settings.values()) apply();
+    this.uniformsDirty = true;
+  }
+
+  /** Change a setting that WebGL keeps, so that it comes back with the rendering context */
+  private set(name: string, apply: () => void): void {
+    this.state.settings.set(name, apply);
+    apply();
+  }
+
+  get listBase(): number { return this.state.listBase; }
+  set listBase(base: number) { this.state.listBase = base; }
 
   private compileShader(type: number, src: string): WebGLShader {
     const s = this.gl.createShader(type)!;
@@ -533,17 +386,17 @@ export class GL1Context {
   }
 
   private get currentMatrix(): Float32Array {
-    const stack = this.matrixMode === GL_PROJECTION ? this.projectionStack : this.modelviewStack;
+    const stack = this.state.matrixMode === GL_PROJECTION ? this.state.projectionStack : this.state.modelviewStack;
     return stack[stack.length - 1];
   }
 
   private set currentMatrix(m: Float32Array) {
-    const stack = this.matrixMode === GL_PROJECTION ? this.projectionStack : this.modelviewStack;
+    const stack = this.state.matrixMode === GL_PROJECTION ? this.state.projectionStack : this.state.modelviewStack;
     stack[stack.length - 1] = m;
   }
 
-  get modelview(): Float32Array { return this.modelviewStack[this.modelviewStack.length - 1]; }
-  get projection(): Float32Array { return this.projectionStack[this.projectionStack.length - 1]; }
+  get modelview(): Float32Array { return this.state.modelviewStack[this.state.modelviewStack.length - 1]; }
+  get projection(): Float32Array { return this.state.projectionStack[this.state.projectionStack.length - 1]; }
 
   private markDirty(): void { this.uniformsDirty = true; }
 
@@ -554,31 +407,31 @@ export class GL1Context {
     gl.uniformMatrix4fv(this.uModelView, false, this.modelview);
     gl.uniformMatrix4fv(this.uProjection, false, this.projection);
     gl.uniformMatrix3fv(this.uNormalMatrix, false, mat3NormalFromMat4(this.modelview));
-    gl.uniform1i(this.uLightingEnabled, this.lightingEnabled ? 1 : 0);
-    gl.uniform1i(this.uLight0Enabled, this.light0Enabled ? 1 : 0);
-    gl.uniform1i(this.uLight1Enabled, this.light1Enabled ? 1 : 0);
-    gl.uniform4fv(this.uLight0Position, this.light0.position);
-    gl.uniform4fv(this.uLight0Ambient, this.light0.ambient);
-    gl.uniform4fv(this.uLight0Diffuse, this.light0.diffuse);
-    gl.uniform4fv(this.uLight1Position, this.light1.position);
-    gl.uniform4fv(this.uLight1Ambient, this.light1.ambient);
-    gl.uniform4fv(this.uLight1Diffuse, this.light1.diffuse);
-    gl.uniform4fv(this.uLightModelAmbient, this.lightModelAmbient);
-    gl.uniform1i(this.uColorMaterial, this.colorMaterialEnabled ? 1 : 0);
-    gl.uniform4fv(this.uMatAmbient, this.matAmbient);
-    gl.uniform4fv(this.uMatDiffuse, this.matDiffuse);
-    gl.uniform4fv(this.uMatEmission, this.matEmission);
-    gl.uniform1i(this.uTextureEnabled, this.textureEnabled ? 1 : 0);
+    gl.uniform1i(this.uLightingEnabled, this.state.lightingEnabled ? 1 : 0);
+    gl.uniform1i(this.uLight0Enabled, this.state.light0Enabled ? 1 : 0);
+    gl.uniform1i(this.uLight1Enabled, this.state.light1Enabled ? 1 : 0);
+    gl.uniform4fv(this.uLight0Position, this.state.light0.position);
+    gl.uniform4fv(this.uLight0Ambient, this.state.light0.ambient);
+    gl.uniform4fv(this.uLight0Diffuse, this.state.light0.diffuse);
+    gl.uniform4fv(this.uLight1Position, this.state.light1.position);
+    gl.uniform4fv(this.uLight1Ambient, this.state.light1.ambient);
+    gl.uniform4fv(this.uLight1Diffuse, this.state.light1.diffuse);
+    gl.uniform4fv(this.uLightModelAmbient, this.state.lightModelAmbient);
+    gl.uniform1i(this.uColorMaterial, this.state.colorMaterialEnabled ? 1 : 0);
+    gl.uniform4fv(this.uMatAmbient, this.state.matAmbient);
+    gl.uniform4fv(this.uMatDiffuse, this.state.matDiffuse);
+    gl.uniform4fv(this.uMatEmission, this.state.matEmission);
+    gl.uniform1i(this.uTextureEnabled, this.state.textureEnabled ? 1 : 0);
     gl.uniform1i(this.uTexture, 0);
-    const envMode = this.texEnvMode === GL_DECAL ? 1 : this.texEnvMode === GL_REPLACE ? 2 : 0;
+    const envMode = this.state.texEnvMode === GL_DECAL ? 1 : this.state.texEnvMode === GL_REPLACE ? 2 : 0;
     gl.uniform1i(this.uTexEnvMode, envMode);
   }
 
   // Record or execute a command
   private cmd(fn: () => void): void {
-    if (this.recordingList >= 0) {
-      this.currentRecording.push({ fn });
-      if (this.recordingMode === GL_COMPILE_AND_EXECUTE) {
+    if (this.state.recordingList >= 0) {
+      this.state.currentRecording.push({ fn });
+      if (this.state.recordingMode === GL_COMPILE_AND_EXECUTE) {
         fn();
         this.uniformsDirty = true;
       }
@@ -590,20 +443,20 @@ export class GL1Context {
 
   // Public GL API methods
 
-  matrixModeSet(mode: number): void { this.cmd(() => { this.matrixMode = mode; }); }
+  matrixModeSet(mode: number): void { this.cmd(() => { this.state.matrixMode = mode; }); }
 
   loadIdentity(): void { this.cmd(() => { this.currentMatrix = mat4Identity(); }); }
 
   pushMatrix(): void {
     this.cmd(() => {
-      const stack = this.matrixMode === GL_PROJECTION ? this.projectionStack : this.modelviewStack;
+      const stack = this.state.matrixMode === GL_PROJECTION ? this.state.projectionStack : this.state.modelviewStack;
       stack.push(new Float32Array(stack[stack.length - 1]));
     });
   }
 
   popMatrix(): void {
     this.cmd(() => {
-      const stack = this.matrixMode === GL_PROJECTION ? this.projectionStack : this.modelviewStack;
+      const stack = this.state.matrixMode === GL_PROJECTION ? this.state.projectionStack : this.state.modelviewStack;
       if (stack.length > 1) stack.pop();
     });
   }
@@ -641,28 +494,31 @@ export class GL1Context {
   }
 
   viewport(x: number, y: number, w: number, h: number): void {
-    this.cmd(() => { this.gl.viewport(x, y, w, h); });
+    this.cmd(() => {
+      this.state.viewport = [x, y, w, h];
+      this.set('viewport', () => this.gl.viewport(x, y, w, h));
+    });
   }
 
   scissor(x: number, y: number, w: number, h: number): void {
-    this.cmd(() => { this.gl.scissor(x, y, w, h); });
+    this.cmd(() => this.set('scissor', () => this.gl.scissor(x, y, w, h)));
   }
 
   enable(cap: number): void {
     this.cmd(() => {
       const gl = this.gl;
       switch (cap) {
-        case GL_DEPTH_TEST: gl.enable(gl.DEPTH_TEST); break;
-        case GL_CULL_FACE: gl.enable(gl.CULL_FACE); break;
-        case GL_BLEND: gl.enable(gl.BLEND); break;
-        case GL_SCISSOR_TEST: gl.enable(gl.SCISSOR_TEST); break;
-        case GL_LIGHTING: this.lightingEnabled = true; break;
-        case GL_LIGHT0: this.light0Enabled = true; break;
-        case GL_LIGHT1: this.light1Enabled = true; break;
-        case GL_TEXTURE_2D: this.textureEnabled = true; break;
+        case GL_DEPTH_TEST: this.set('depthTest', () => gl.enable(gl.DEPTH_TEST)); break;
+        case GL_CULL_FACE: this.set('cullFace', () => gl.enable(gl.CULL_FACE)); break;
+        case GL_BLEND: this.set('blend', () => gl.enable(gl.BLEND)); break;
+        case GL_SCISSOR_TEST: this.set('scissorTest', () => gl.enable(gl.SCISSOR_TEST)); break;
+        case GL_LIGHTING: this.state.lightingEnabled = true; break;
+        case GL_LIGHT0: this.state.light0Enabled = true; break;
+        case GL_LIGHT1: this.state.light1Enabled = true; break;
+        case GL_TEXTURE_2D: this.state.textureEnabled = true; break;
         case GL_NORMALIZE: break; // handled in shader
-        case GL_COLOR_MATERIAL: this.colorMaterialEnabled = true; break;
-        case GL_AUTO_NORMAL: this.autoNormalEnabled = true; break;
+        case GL_COLOR_MATERIAL: this.state.colorMaterialEnabled = true; break;
+        case GL_AUTO_NORMAL: this.state.autoNormalEnabled = true; break;
         case GL_MAP2_VERTEX_3: case GL_MAP2_VERTEX_4: case GL_MAP2_NORMAL: break; // tracked via evalMaps
       }
     });
@@ -672,17 +528,17 @@ export class GL1Context {
     this.cmd(() => {
       const gl = this.gl;
       switch (cap) {
-        case GL_DEPTH_TEST: gl.disable(gl.DEPTH_TEST); break;
-        case GL_CULL_FACE: gl.disable(gl.CULL_FACE); break;
-        case GL_BLEND: gl.disable(gl.BLEND); break;
-        case GL_SCISSOR_TEST: gl.disable(gl.SCISSOR_TEST); break;
-        case GL_LIGHTING: this.lightingEnabled = false; break;
-        case GL_LIGHT0: this.light0Enabled = false; break;
-        case GL_LIGHT1: this.light1Enabled = false; break;
-        case GL_TEXTURE_2D: this.textureEnabled = false; break;
+        case GL_DEPTH_TEST: this.set('depthTest', () => gl.disable(gl.DEPTH_TEST)); break;
+        case GL_CULL_FACE: this.set('cullFace', () => gl.disable(gl.CULL_FACE)); break;
+        case GL_BLEND: this.set('blend', () => gl.disable(gl.BLEND)); break;
+        case GL_SCISSOR_TEST: this.set('scissorTest', () => gl.disable(gl.SCISSOR_TEST)); break;
+        case GL_LIGHTING: this.state.lightingEnabled = false; break;
+        case GL_LIGHT0: this.state.light0Enabled = false; break;
+        case GL_LIGHT1: this.state.light1Enabled = false; break;
+        case GL_TEXTURE_2D: this.state.textureEnabled = false; break;
         case GL_NORMALIZE: break;
-        case GL_COLOR_MATERIAL: this.colorMaterialEnabled = false; break;
-        case GL_AUTO_NORMAL: this.autoNormalEnabled = false; break;
+        case GL_COLOR_MATERIAL: this.state.colorMaterialEnabled = false; break;
+        case GL_AUTO_NORMAL: this.state.autoNormalEnabled = false; break;
         case GL_MAP2_VERTEX_3: case GL_MAP2_VERTEX_4: case GL_MAP2_NORMAL: break;
       }
     });
@@ -690,12 +546,13 @@ export class GL1Context {
 
   cullFace(mode: number): void {
     this.cmd(() => {
-      this.gl.cullFace(mode === GL_FRONT ? this.gl.FRONT : mode === GL_FRONT_AND_BACK ? this.gl.FRONT_AND_BACK : this.gl.BACK);
+      const face = mode === GL_FRONT ? this.gl.FRONT : mode === GL_FRONT_AND_BACK ? this.gl.FRONT_AND_BACK : this.gl.BACK;
+      this.set('culledFace', () => this.gl.cullFace(face));
     });
   }
 
   frontFace(mode: number): void {
-    this.cmd(() => { this.gl.frontFace(mode === GL_CW ? this.gl.CW : this.gl.CCW); });
+    this.cmd(() => this.set('frontFace', () => this.gl.frontFace(mode === GL_CW ? this.gl.CW : this.gl.CCW)));
   }
 
   shadeModel(mode: number): void {
@@ -703,36 +560,36 @@ export class GL1Context {
   }
 
   colorMask(r: boolean, g: boolean, b: boolean, a: boolean): void {
-    this.cmd(() => { this.gl.colorMask(r, g, b, a); });
+    this.cmd(() => this.set('colorMask', () => this.gl.colorMask(r, g, b, a)));
   }
 
   depthMask(flag: boolean): void {
-    this.cmd(() => { this.gl.depthMask(flag); });
+    this.cmd(() => this.set('depthMask', () => this.gl.depthMask(flag)));
   }
 
   stencilMask(mask: number): void {
-    this.cmd(() => { this.gl.stencilMask(mask); });
+    this.cmd(() => this.set('stencilMask', () => this.gl.stencilMask(mask)));
   }
 
   stencilFunc(func: number, ref: number, mask: number): void {
-    this.cmd(() => { this.gl.stencilFunc(func, ref, mask); });
+    this.cmd(() => this.set('stencilFunc', () => this.gl.stencilFunc(func, ref, mask)));
   }
 
   stencilOp(fail: number, zfail: number, zpass: number): void {
-    this.cmd(() => { this.gl.stencilOp(fail, zfail, zpass); });
+    this.cmd(() => this.set('stencilOp', () => this.gl.stencilOp(fail, zfail, zpass)));
   }
 
   clearStencil(s: number): void {
-    this.cmd(() => { this.gl.clearStencil(s); });
+    this.cmd(() => this.set('clearStencil', () => this.gl.clearStencil(s)));
   }
 
   polygonOffset(factor: number, units: number): void {
-    this.cmd(() => { this.gl.polygonOffset(factor, units); });
+    this.cmd(() => this.set('polygonOffset', () => this.gl.polygonOffset(factor, units)));
   }
 
   blendFunc(sfactor: number, dfactor: number): void {
     this.cmd(() => {
-      this.gl.blendFunc(this.mapBlendFactor(sfactor), this.mapBlendFactor(dfactor));
+      this.set('blendFunc', () => this.gl.blendFunc(this.mapBlendFactor(sfactor), this.mapBlendFactor(dfactor)));
     });
   }
 
@@ -757,11 +614,11 @@ export class GL1Context {
   }
 
   clearDepth(d: number): void {
-    this.cmd(() => { this.gl.clearDepth(d); });
+    this.cmd(() => this.set('clearDepth', () => this.gl.clearDepth(d)));
   }
 
   clearColor(r: number, g: number, b: number, a: number): void {
-    this.cmd(() => { this.gl.clearColor(r, g, b, a); });
+    this.cmd(() => this.set('clearColor', () => this.gl.clearColor(r, g, b, a)));
   }
 
   depthFunc(func: number): void {
@@ -771,7 +628,7 @@ export class GL1Context {
         0x0200: gl.NEVER, 0x0201: gl.LESS, 0x0202: gl.EQUAL, 0x0203: gl.LEQUAL,
         0x0204: gl.GREATER, 0x0205: gl.NOTEQUAL, 0x0206: gl.GEQUAL, 0x0207: gl.ALWAYS,
       };
-      gl.depthFunc(map[func] ?? gl.LESS);
+      this.set('depthFunc', () => gl.depthFunc(map[func] ?? gl.LESS));
     });
   }
 
@@ -812,14 +669,14 @@ export class GL1Context {
   pixelStorei(pname: number, param: number): void {
     this.cmd(() => {
       // Map GL1.x pname to WebGL — only UNPACK_ALIGNMENT relevant
-      if (pname === 0x0CF5) this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, param);
+      if (pname === 0x0CF5) this.set('unpackAlignment', () => this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, param));
     });
   }
 
   // Lighting
   lightfv(light: number, pname: number, params: Float32Array): void {
     this.cmd(() => {
-      const ls = light === GL_LIGHT0 ? this.light0 : this.light1;
+      const ls = light === GL_LIGHT0 ? this.state.light0 : this.state.light1;
       if (pname === GL_POSITION) {
         // Transform position by current modelview
         const p = params;
@@ -845,7 +702,7 @@ export class GL1Context {
   lightModelfv(pname: number, params: Float32Array): void {
     this.cmd(() => {
       if (pname === GL_LIGHT_MODEL_AMBIENT) {
-        this.lightModelAmbient = new Float32Array(params);
+        this.state.lightModelAmbient = new Float32Array(params);
       }
     });
   }
@@ -860,7 +717,7 @@ export class GL1Context {
 
   texEnvi(_target: number, pname: number, param: number): void {
     this.cmd(() => {
-      if (pname === GL_TEXTURE_ENV_MODE) this.texEnvMode = param;
+      if (pname === GL_TEXTURE_ENV_MODE) this.state.texEnvMode = param;
     });
   }
 
@@ -869,26 +726,24 @@ export class GL1Context {
     const ids: number[] = [];
     for (let i = 0; i < n; i++) {
       const tex = this.gl.createTexture()!;
-      const id = this.nextTexId++;
-      this.textures.set(id, tex);
+      const id = this.state.objects.nextTexId++;
+      this.state.objects.textures.set(id, tex);
       ids.push(id);
     }
     return ids;
   }
-  private nextTexId = 1;
 
   deleteTextures(ids: number[]): void {
     for (const id of ids) {
-      const tex = this.textures.get(id);
-      if (tex) { this.gl.deleteTexture(tex); this.textures.delete(id); }
+      const tex = this.state.objects.textures.get(id);
+      if (tex) { this.gl.deleteTexture(tex); this.state.objects.textures.delete(id); }
     }
   }
 
   bindTexture(_target: number, id: number): void {
     this.cmd(() => {
-      this.boundTexture = id;
-      const tex = this.textures.get(id);
-      this.gl.bindTexture(this.gl.TEXTURE_2D, tex || null);
+      const { textures } = this.state.objects;
+      this.set('texture', () => this.gl.bindTexture(this.gl.TEXTURE_2D, textures.get(id) ?? null));
     });
   }
 
@@ -1083,54 +938,54 @@ export class GL1Context {
     this.ensureImCapacity(i + 1);
     const p3 = i * 3, p4 = i * 4, p2 = i * 2;
     this.imPos[p3] = x; this.imPos[p3 + 1] = y; this.imPos[p3 + 2] = z;
-    this.imNorm[p3] = this.curNormal[0]; this.imNorm[p3 + 1] = this.curNormal[1]; this.imNorm[p3 + 2] = this.curNormal[2];
-    this.imCol[p4] = this.curColor[0]; this.imCol[p4 + 1] = this.curColor[1]; this.imCol[p4 + 2] = this.curColor[2]; this.imCol[p4 + 3] = this.curColor[3];
-    this.imTc[p2] = this.curTexCoord[0]; this.imTc[p2 + 1] = this.curTexCoord[1];
+    this.imNorm[p3] = this.state.curNormal[0]; this.imNorm[p3 + 1] = this.state.curNormal[1]; this.imNorm[p3 + 2] = this.state.curNormal[2];
+    this.imCol[p4] = this.state.curColor[0]; this.imCol[p4 + 1] = this.state.curColor[1]; this.imCol[p4 + 2] = this.state.curColor[2]; this.imCol[p4 + 3] = this.state.curColor[3];
+    this.imTc[p2] = this.state.curTexCoord[0]; this.imTc[p2 + 1] = this.state.curTexCoord[1];
     this.imCount = i + 1;
   }
 
   vertex2f(x: number, y: number): void { this.vertex3f(x, y, 0); }
 
   normal3f(x: number, y: number, z: number): void {
-    this.curNormal[0] = x; this.curNormal[1] = y; this.curNormal[2] = z;
+    this.state.curNormal[0] = x; this.state.curNormal[1] = y; this.state.curNormal[2] = z;
   }
 
   color3f(r: number, g: number, b: number): void {
-    this.curColor[0] = r; this.curColor[1] = g; this.curColor[2] = b; this.curColor[3] = 1;
+    this.state.curColor[0] = r; this.state.curColor[1] = g; this.state.curColor[2] = b; this.state.curColor[3] = 1;
     // Mirror into the material so legacy apps that use glColor without
     // explicitly enabling GL_COLOR_MATERIAL still get a colored material.
-    this.matAmbient = new Float32Array([r, g, b, 1]);
-    this.matDiffuse = new Float32Array([r, g, b, 1]);
+    this.state.matAmbient = new Float32Array([r, g, b, 1]);
+    this.state.matDiffuse = new Float32Array([r, g, b, 1]);
   }
 
   color4f(r: number, g: number, b: number, a: number): void {
-    this.curColor[0] = r; this.curColor[1] = g; this.curColor[2] = b; this.curColor[3] = a;
-    this.matAmbient = new Float32Array([r, g, b, a]);
-    this.matDiffuse = new Float32Array([r, g, b, a]);
+    this.state.curColor[0] = r; this.state.curColor[1] = g; this.state.curColor[2] = b; this.state.curColor[3] = a;
+    this.state.matAmbient = new Float32Array([r, g, b, a]);
+    this.state.matDiffuse = new Float32Array([r, g, b, a]);
   }
 
   texCoord2f(s: number, t: number): void {
-    this.curTexCoord[0] = s; this.curTexCoord[1] = t;
+    this.state.curTexCoord[0] = s; this.state.curTexCoord[1] = t;
   }
 
   // Display lists
   newList(list: number, mode: number): void {
-    this.recordingList = list;
-    this.recordingMode = mode;
-    this.currentRecording = [];
+    this.state.recordingList = list;
+    this.state.recordingMode = mode;
+    this.state.currentRecording = [];
   }
 
   endList(): void {
-    if (this.recordingList >= 0) {
-      this.displayLists.set(this.recordingList, this.currentRecording);
-      this.recordingList = -1;
-      this.currentRecording = [];
+    if (this.state.recordingList >= 0) {
+      this.state.objects.displayLists.set(this.state.recordingList, this.state.currentRecording);
+      this.state.recordingList = -1;
+      this.state.currentRecording = [];
     }
   }
 
   callList(list: number): void {
     this.cmd(() => {
-      const entries = this.displayLists.get(list);
+      const entries = this.state.objects.displayLists.get(list);
       if (entries) {
         for (const e of entries) e.fn();
       }
@@ -1138,11 +993,11 @@ export class GL1Context {
   }
 
   isList(list: number): boolean {
-    return this.displayLists.has(list);
+    return this.state.objects.displayLists.has(list);
   }
 
   deleteLists(list: number, range: number): void {
-    for (let i = 0; i < range; i++) this.displayLists.delete(list + i);
+    for (let i = 0; i < range; i++) this.state.objects.displayLists.delete(list + i);
   }
 
   // Material — drives the lighting equation when GL_COLOR_MATERIAL is off.
@@ -1152,11 +1007,11 @@ export class GL1Context {
     this.cmd(() => {
       const v = new Float32Array(params);
       switch (pname) {
-        case 0x1200: this.matAmbient = v; break;
-        case 0x1201: this.matDiffuse = v; break;
+        case 0x1200: this.state.matAmbient = v; break;
+        case 0x1201: this.state.matDiffuse = v; break;
         case 0x1202: /* specular — not implemented */ break;
-        case 0x1600: this.matEmission = v; break;
-        case 0x1602: this.matAmbient = v; this.matDiffuse = new Float32Array(params); break;
+        case 0x1600: this.state.matEmission = v; break;
+        case 0x1602: this.state.matAmbient = v; this.state.matDiffuse = new Float32Array(params); break;
       }
     });
   }
@@ -1169,34 +1024,31 @@ export class GL1Context {
     });
   }
 
-  // Evaluators — sspipes uses glMap2f to define Bezier/NURBS patches, then glEvalMesh2 to tessellate
-  private evalMaps = new Map<number, { u1: number; u2: number; ustride: number; uorder: number; v1: number; v2: number; vstride: number; vorder: number; points: Float32Array }>();
-  private evalGridUn = 1; private evalGridU1 = 0; private evalGridU2 = 1;
-  private evalGridVn = 1; private evalGridV1 = 0; private evalGridV2 = 1;
+  // Evaluators
 
   map2f(target: number, u1: number, u2: number, ustride: number, uorder: number,
         v1: number, v2: number, vstride: number, vorder: number, points: Float32Array): void {
     this.cmd(() => {
-      this.evalMaps.set(target, { u1, u2, ustride, uorder, v1, v2, vstride, vorder, points: new Float32Array(points) });
+      this.state.evalMaps.set(target, { u1, u2, ustride, uorder, v1, v2, vstride, vorder, points: new Float32Array(points) });
     });
   }
 
   mapGrid2f(un: number, u1: number, u2: number, vn: number, v1: number, v2: number): void {
     this.cmd(() => {
-      this.evalGridUn = un; this.evalGridU1 = u1; this.evalGridU2 = u2;
-      this.evalGridVn = vn; this.evalGridV1 = v1; this.evalGridV2 = v2;
+      this.state.evalGridUn = un; this.state.evalGridU1 = u1; this.state.evalGridU2 = u2;
+      this.state.evalGridVn = vn; this.state.evalGridV1 = v1; this.state.evalGridV2 = v2;
     });
   }
 
   evalMesh2(mode: number, i1: number, i2: number, j1: number, j2: number): void {
     this.cmd(() => {
-      const vertMap = this.evalMaps.get(GL_MAP2_VERTEX_3) || this.evalMaps.get(GL_MAP2_VERTEX_4);
-      const normMap = this.evalMaps.get(GL_MAP2_NORMAL);
+      const vertMap = this.state.evalMaps.get(GL_MAP2_VERTEX_3) || this.state.evalMaps.get(GL_MAP2_VERTEX_4);
+      const normMap = this.state.evalMaps.get(GL_MAP2_NORMAL);
       if (!vertMap) return;
 
-      const vSize = this.evalMaps.has(GL_MAP2_VERTEX_4) ? 4 : 3;
-      const du = (this.evalGridU2 - this.evalGridU1) / this.evalGridUn;
-      const dv = (this.evalGridV2 - this.evalGridV1) / this.evalGridVn;
+      const vSize = this.state.evalMaps.has(GL_MAP2_VERTEX_4) ? 4 : 3;
+      const du = (this.state.evalGridU2 - this.state.evalGridU1) / this.state.evalGridUn;
+      const dv = (this.state.evalGridV2 - this.state.evalGridV1) / this.state.evalGridVn;
 
       const evalPoint = (map: typeof vertMap, u: number, v: number, size: number): number[] => {
         const { u1: mu1, u2: mu2, uorder, v1: mv1, v2: mv2, vorder, points, ustride, vstride } = map;
@@ -1232,15 +1084,15 @@ export class GL1Context {
         return [nx, ny, nz];
       };
 
-      const useAutoNormal = this.autoNormalEnabled && !normMap;
+      const useAutoNormal = this.state.autoNormalEnabled && !normMap;
 
       for (let j = j1; j < j2; j++) {
-        const v0 = this.evalGridV1 + j * dv;
-        const v1 = this.evalGridV1 + (j + 1) * dv;
+        const v0 = this.state.evalGridV1 + j * dv;
+        const v1 = this.state.evalGridV1 + (j + 1) * dv;
         if (mode === 0x1B02) { // GL_FILL
           this.begin(GL_TRIANGLE_STRIP);
           for (let i = i1; i <= i2; i++) {
-            const u = this.evalGridU1 + i * du;
+            const u = this.state.evalGridU1 + i * du;
             // Vertex at (u, v0)
             if (normMap) {
               const n = evalPoint(normMap, u, v0, 3);
@@ -1266,7 +1118,7 @@ export class GL1Context {
         } else {
           this.begin(GL_LINE_STRIP);
           for (let i = i1; i <= i2; i++) {
-            const u = this.evalGridU1 + i * du;
+            const u = this.state.evalGridU1 + i * du;
             const p = evalPoint(vertMap, u, v0, vSize);
             this.vertex3f(p[0], p[1], p[2]);
           }
@@ -1296,11 +1148,8 @@ export class GL1Context {
     }
   }
 
-  // Return a 4-entry viewport array [x,y,w,h], or null if pname is not GL_VIEWPORT.
-  getViewport(): [number, number, number, number] {
-    const p = this.gl.getParameter(this.gl.VIEWPORT);
-    return [p[0], p[1], p[2], p[3]];
-  }
+  /** Left, bottom, width and height */
+  getViewport(): [number, number, number, number] { return [...this.state.viewport]; }
 
   // Return the current projection or modelview matrix as a 16-entry Float32Array (column-major).
   getMatrix(pname: number): Float32Array | null {
@@ -1311,49 +1160,43 @@ export class GL1Context {
   }
 
   getTexEnviv(pname: number): number {
-    if (pname === GL_TEXTURE_ENV_MODE) return this.texEnvMode;
+    if (pname === GL_TEXTURE_ENV_MODE) return this.state.texEnvMode;
     return 0;
-  }
-
-  resize(w: number, h: number): void {
-    this.canvas.width = w;
-    this.canvas.height = h;
-    this.gl.viewport(0, 0, w, h);
   }
 
   // Vertex array API
   enableClientState(cap: number): void {
-    if (cap === GL_VERTEX_ARRAY) this.vertexArrayEnabled = true;
-    else if (cap === GL_NORMAL_ARRAY) this.normalArrayEnabled = true;
+    if (cap === GL_VERTEX_ARRAY) this.state.vertexArrayEnabled = true;
+    else if (cap === GL_NORMAL_ARRAY) this.state.normalArrayEnabled = true;
   }
 
   disableClientState(cap: number): void {
-    if (cap === GL_VERTEX_ARRAY) this.vertexArrayEnabled = false;
-    else if (cap === GL_NORMAL_ARRAY) this.normalArrayEnabled = false;
+    if (cap === GL_VERTEX_ARRAY) this.state.vertexArrayEnabled = false;
+    else if (cap === GL_NORMAL_ARRAY) this.state.normalArrayEnabled = false;
   }
 
   vertexPointer(size: number, _type: number, stride: number, data: Float32Array): void {
-    this.vertexArraySize = size;
-    this.vertexArrayStride = stride;
-    this.vertexArrayData = new Float32Array(data);
+    this.state.vertexArraySize = size;
+    this.state.vertexArrayStride = stride;
+    this.state.vertexArrayData = new Float32Array(data);
   }
 
   normalPointer(_type: number, stride: number, data: Float32Array): void {
-    this.normalArrayStride = stride;
-    this.normalArrayData = new Float32Array(data);
+    this.state.normalArrayStride = stride;
+    this.state.normalArrayData = new Float32Array(data);
   }
 
   drawElements(mode: number, count: number, indices: Uint16Array | Uint32Array): void {
     // Snapshot arrays now since emulator memory may change
-    const vaEnabled = this.vertexArrayEnabled;
-    const naEnabled = this.normalArrayEnabled;
-    const vData = this.vertexArrayData;
-    const nData = this.normalArrayData;
-    const vSize = this.vertexArraySize;
-    const vStride = this.vertexArrayStride ? this.vertexArrayStride / 4 : vSize;
-    const nStride = this.normalArrayStride ? this.normalArrayStride / 4 : 3;
-    const cc = [...this.curColor];
-    const cn = [...this.curNormal];
+    const vaEnabled = this.state.vertexArrayEnabled;
+    const naEnabled = this.state.normalArrayEnabled;
+    const vData = this.state.vertexArrayData;
+    const nData = this.state.normalArrayData;
+    const vSize = this.state.vertexArraySize;
+    const vStride = this.state.vertexArrayStride ? this.state.vertexArrayStride / 4 : vSize;
+    const nStride = this.state.normalArrayStride ? this.state.normalArrayStride / 4 : 3;
+    const cc = [...this.state.curColor];
+    const cn = [...this.state.curNormal];
     const idxCopy = new Uint32Array(indices);
 
     this.cmd(() => {

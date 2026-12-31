@@ -25,7 +25,8 @@ export function registerWaits(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
   const waits: Wait[] = [];
   const kernel = () => emu._v86Runtime as KernelRuntime | null;
-  const threadId = () => emu.currentThread?.id ?? 1;
+  /** Different in every program, as they share objects */
+  const threadId = () => emu.pid * 0x10000 + (emu.currentThread?.id ?? 1);
   const get = (handle: number) => emu.handles.get<Waitable>(handle);
 
   const isReady = (object: Waitable | null, thread: number): boolean => {
@@ -65,18 +66,35 @@ export function registerWaits(emu: Emulator): void {
       wait.done(result);
     }
   };
-  emu._waitObjectsChanged = update;
+  emu._waitObjectsChanged = () => { emu.session.exchange(emu); update(); };
+  /** The same for the threads of all programs */
+  const changed = (object: Waitable): void => {
+    if (object.name) { emu.session.exchange(emu); emu.session.objectsChanged(); }
+    update();
+  };
 
-  const waitFor = (handles: number[], all: boolean, timeout: number): number | undefined => {
+  /** `hasInput`: whether a message is there, which also ends the wait, with the number of handles as the result */
+  const waitFor = (handles: number[], all: boolean, timeout: number, hasInput?: () => boolean): number | undefined => {
     const request = { objects: handles.map(get), all, thread: threadId() };
+    if (request.objects.some(object => object?.name)) emu.session.exchange(emu);
     let result = poll(request);
+    if (result === WAIT_TIMEOUT && hasInput?.()) return handles.length;
     if (result !== WAIT_TIMEOUT || timeout === 0) return result;
-    const wake = emu.parkThen(() => result, emu._currentThunkStackBytes);
+    const wake = emu.parkThen(() => {
+      if (hasInput) emu._onMessageAvailable = null;
+      return result;
+    }, emu._currentThunkStackBytes);
     // Inside a callback that nothing else can run beside, the wait would never end
     if (!wake) return timeout === INFINITE ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const wait: Wait = { ...request, done: value => { clearTimeout(timer); result = value; wake(); } };
     waits.push(wait);
+    if (hasInput) {
+      emu._onMessageAvailable = () => {
+        waits.splice(waits.indexOf(wait), 1);
+        wait.done(handles.length);
+      };
+    }
     if (timeout !== INFINITE) {
       timer = setTimeout(() => {
         waits.splice(waits.indexOf(wait), 1);
@@ -85,6 +103,8 @@ export function registerWaits(emu: Emulator): void {
     }
     return undefined;
   };
+
+  emu._waitForInput = waitFor;
 
   const waitForSingleObject = () => {
     const handle = emu.readArg(0);
@@ -116,13 +136,7 @@ export function registerWaits(emu: Emulator): void {
 
   // --- Names: an object has one for as long as a handle to it is open ---
 
-  const findNamed = (name: string): { type: string; object: Waitable } | null => {
-    for (const type of NAMED_TYPES) {
-      const found = emu.handles.findByType<Waitable>(type).find(([, object]) => object.name === name);
-      if (found) return { type, object: found[1] };
-    }
-    return null;
-  };
+  const findNamed = (name: string) => emu.session.findNamed<Waitable>(emu, NAMED_TYPES, name);
   const readName = (index: number, wide: boolean): string => {
     const address = emu.readArg(index);
     if (!address) return '';
@@ -151,7 +165,7 @@ export function registerWaits(emu: Emulator): void {
   const setEvent = (handle: number, signaled: boolean): number => {
     const event = get(handle);
     if (event?.signaled !== undefined) event.signaled = signaled;
-    if (signaled) update();
+    if (signaled && event) changed(event);
     return 1;
   };
   emu._signalEvent = handle => { setEvent(handle, true); };
@@ -163,6 +177,7 @@ export function registerWaits(emu: Emulator): void {
   kernel32.register('ResetEvent', 1, () => setEvent(emu.readArg(0), false));
   kernel32.register('PulseEvent', 1, () => {
     setEvent(emu.readArg(0), true);
+    for (const other of emu.session.others(emu)) other._waitObjectsChanged?.();
     return setEvent(emu.readArg(0), false);
   });
 
@@ -180,7 +195,7 @@ export function registerWaits(emu: Emulator): void {
     const mutex = get(emu.readArg(0));
     if (mutex?.owner === undefined) return 1;
     if (mutex.owner !== threadId()) return 0;
-    if (--mutex.recursion! === 0) { mutex.owner = 0; update(); }
+    if (--mutex.recursion! === 0) { mutex.owner = 0; changed(mutex); }
     return 1;
   });
 
@@ -198,7 +213,7 @@ export function registerWaits(emu: Emulator): void {
     if (released <= 0 || semaphore.count + released > semaphore.maximum!) return 0;
     if (previous) emu.memory.writeU32(previous, semaphore.count);
     semaphore.count += released;
-    update();
+    changed(semaphore);
     return 1;
   });
 }

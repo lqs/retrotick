@@ -1,8 +1,8 @@
 import { activateMdiChildAt } from '../lib/emu/win32/user32/mdi-client';
 import type { Emulator } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
-import { WM_MOUSEMOVE, WS_DISABLED } from '../lib/emu/win32/types';
-import { clientInset } from '../lib/emu/win32/user32/_helpers';
+import { WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_DISABLED } from '../lib/emu/win32/types';
+import { clientInset, clientOrigin, takesScreen } from '../lib/emu/win32/user32/_helpers';
 import { secondaryWindows, topLevelOf } from '../lib/emu/win32/user32/top-level';
 
 const MK_LBUTTON = 0x0001, MK_RBUTTON = 0x0002, MK_SHIFT = 0x0004, MK_CONTROL = 0x0008, MK_MBUTTON = 0x0010;
@@ -10,7 +10,7 @@ const MK_LBUTTON = 0x0001, MK_RBUTTON = 0x0002, MK_SHIFT = 0x0004, MK_CONTROL = 
 const VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_MBUTTON = 0x04;
 const MOUSE_BUTTON_KEYS = [[MK_LBUTTON, VK_LBUTTON], [MK_RBUTTON, VK_RBUTTON], [MK_MBUTTON, VK_MBUTTON]];
 
-function mouseKeys(e: PointerEvent): number {
+function mouseKeys(e: MouseEvent): number {
   let flags = 0;
   if (e.buttons & 1) flags |= MK_LBUTTON;
   if (e.buttons & 2) flags |= MK_RBUTTON;
@@ -39,6 +39,13 @@ function offsetInRoot(emu: Emulator, hwnd: number, root: number): { x: number; y
   return { x, y };
 }
 
+/** The pixel of a canvas under the pointer; the canvas may be shown larger than it is */
+function pixelAt(canvas: HTMLCanvasElement, e: MouseEvent): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect(), pixel = (position: number, size: number, pixels: number): number =>
+    size === pixels ? Math.round(position) : Math.floor(position * pixels / size);
+  return { x: pixel(e.clientX - rect.left, rect.width, canvas.width), y: pixel(e.clientY - rect.top, rect.height, canvas.height) };
+}
+
 /**
  * Post a mouse message for a pointer event on the surface of emu.mainWindow.
  * For a popup, emu is a view of the emulator whose mainWindow is that popup.
@@ -49,9 +56,7 @@ export function postPointerMessage(emu: Emulator, canvas: HTMLCanvasElement, e: 
   if (!root || emu.messageBoxes.length > 0 || emu.dialogState || isDisabled(emu, root)) return;
   if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
 
-  const rect = canvas.getBoundingClientRect();
-  const x = Math.round((e.clientX - rect.left) * canvas.width / rect.width);
-  const y = Math.round((e.clientY - rect.top) * canvas.height / rect.height);
+  const { x, y } = pixelAt(canvas, e);
   const wParam = mouseKeys(e);
   emu.pointer = { hwnd: root, x, y };
   emu.rawInput.moveTo(x, y);
@@ -76,13 +81,37 @@ export function postPointerMessage(emu: Emulator, canvas: HTMLCanvasElement, e: 
   }
 }
 
+const WHEEL_DELTA = 120, PIXELS_PER_NOTCH = 100, LINES_PER_NOTCH = 3;
+let turned = 0;
+
+/** The wheel turns over a window: that window gets WM_MOUSEWHEEL. Lists and text fields of the page scroll by themselves */
+export function postWheelMessage(emu: Emulator, surface: HTMLElement, canvas: HTMLCanvasElement, e: WheelEvent): void {
+  const root = emu.mainWindow;
+  if (emu.isNE || !root || emu.messageBoxes.length > 0 || emu.dialogState || isDisabled(emu, root) || e.ctrlKey) return;
+  for (let at = e.target as HTMLElement | null; at && at !== surface; at = at.parentElement) {
+    if (at.matches('input, select') || (at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY))) return;
+  }
+  const notches = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY / PIXELS_PER_NOTCH
+    : e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY / LINES_PER_NOTCH : e.deltaY;
+  if (notches * turned < 0) turned = 0;
+  turned += notches;
+  const whole = Math.trunc(turned);
+  if (!whole) return;
+  turned -= whole;
+  const { x, y } = pixelAt(canvas, e);
+  const origin = clientOrigin(emu, emu.handles.get<WindowInfo>(root));
+  const wParam = ((-whole * WHEEL_DELTA & 0xFFFF) << 16 | mouseKeys(e)) >>> 0;
+  emu.postMessage(emu.windowFromPoint(x, y).hwnd, WM_MOUSEWHEEL, wParam, makeLParam(origin.x + x, origin.y + y));
+}
+
 /**
  * A program that has the whole screen sees the pointer stop at the edge, which is how games scroll.
- * Its screen is a window here, so the pointer stays at the edge while it is outside.
+ * Its screen may be a window here, or have black borders, so the pointer stays at the edge while it is outside.
  */
 export function holdPointerAtEdge(emu: Emulator, canvas: HTMLCanvasElement, e: PointerEvent): void {
   const root = emu.mainWindow;
-  if (!emu.handles.get<WindowInfo>(root)?.fullscreen) return;
+  const wnd = emu.handles.get<WindowInfo>(root);
+  if (!wnd || !takesScreen(emu, wnd)) return;
   const rect = canvas.getBoundingClientRect();
   const clamp = (position: number, size: number, pixels: number) =>
     Math.max(0, Math.min(pixels - 1, Math.floor(position * pixels / size)));
@@ -122,6 +151,7 @@ export function keyboardTarget(emu: Emulator): number {
 
 function activeWindow(emu: Emulator): number {
   const popups = secondaryWindows(emu);
+  if (!emu.isNE && popups.some(({ hwnd, style }) => hwnd === emu.activeWindow && !(style & WS_DISABLED))) return emu.activeWindow;
   // Modal: the main window is disabled and the topmost enabled popup is active
   if (!isDisabled(emu, emu.mainWindow)) return emu.mainWindow;
   for (let i = popups.length - 1; i >= 0; i--) {

@@ -4,13 +4,12 @@ import { decodeMBCS } from '../../memory';
 import type { RegistryValue } from '../../../registry-store';
 import { ComClass } from '../com-class';
 import { readGuid, unknownMethods } from '../ole/com-helpers';
-import { REG_SZ } from '../types';
+import { HKEY_CLASSES_ROOT, REG_SZ } from '../types';
 import { allocBstr } from './bstr';
 import { STANDARD_LIBRARIES, E_NOTIMPL, S_OK, TYPE_E_CANTLOADLIBRARY, TYPE_E_ELEMENTNOTFOUND, TYPE_E_LIBNOTREGISTERED } from './constants';
 import { createTypeInfos } from './type-info';
 import { readTypeLibrary, type TypeLibraryInfo } from './type-library-file';
 
-const HKEY_CLASSES_ROOT = 0x80000000;
 const IID_ITYPELIB = '00020402-0000-0000-c000-000000000046';
 const SIZEOF_TLIBATTR = 32, MEMBERID_NIL = -1, PRIMARY_LANGUAGE = 0x3FF;
 

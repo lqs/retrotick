@@ -84,6 +84,7 @@ export function registerSysinfo(emu: Emulator): void {
     emu.memory.writeU32(ptr + 4, Math.floor(epoch / 0x100000000) & 0xFFFFFFFF);
     return 0;
   });
+  kernel32.register('GetSystemTimePreciseAsFileTime', 1, emu.apiDefs.get('KERNEL32.DLL:GetSystemTimeAsFileTime')!.handler);
 
   kernel32.register('GetLocalTime', 1, () => {
     const ptr = emu.readArg(0);

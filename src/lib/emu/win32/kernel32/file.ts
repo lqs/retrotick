@@ -38,20 +38,22 @@ export function registerFile(emu: Emulator): void {
 
   const fs = emu.fs;
 
+  const writeFileTime = (address: number): void => {
+    emu.memory.writeU32(address, Number(FIXED_FILETIME & 0xFFFFFFFFn));
+    emu.memory.writeU32(address + 4, Number(FIXED_FILETIME >> 32n));
+  };
+
   /** Set the last error and return the API's failure value */
   const fail = (error: number, result: number): number => {
     emu.lastError = error;
     return result;
   };
 
-  function doCreateFile(isWide: boolean): number {
+  function doCreateFile(isWide: boolean, dispositionArg = 4): number {
     const lpFileName = emu.readArg(0);
     const dwDesiredAccess = emu.readArg(1);
     const _dwShareMode = emu.readArg(2);
-    const _lpSecurityAttributes = emu.readArg(3);
-    const dwCreationDisposition = emu.readArg(4);
-    const _dwFlagsAndAttributes = emu.readArg(5);
-    const _hTemplateFile = emu.readArg(6);
+    const dwCreationDisposition = emu.readArg(dispositionArg);
 
     if (!lpFileName) return INVALID_HANDLE_VALUE;
     const rawPath = isWide ? emu.memory.readUTF16String(lpFileName) : emu.memory.readCString(lpFileName);
@@ -141,7 +143,7 @@ export function registerFile(emu: Emulator): void {
         } satisfies OpenFile);
       }
       if (storedPath(upper).startsWith('D:\\')) {
-        const storeName = resolved.substring(3).replace(/\\/g, '/');
+        const storeName = fs.storeNameOf(resolved);
         fs.virtualFiles.push({ name: storeName, size: 0 });
         return emu.handles.alloc('file', {
           path: upper, access: dwDesiredAccess, pos: 0,
@@ -161,7 +163,7 @@ export function registerFile(emu: Emulator): void {
     if (dwCreationDisposition === CREATE_ALWAYS || dwCreationDisposition === CREATE_NEW) {
       if (dwCreationDisposition === CREATE_NEW && existing) return fail(ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE);
       if (storedPath(upper).startsWith('D:\\')) {
-        const storeName = resolved.substring(3).replace(/\\/g, '/');
+        const storeName = fs.storeNameOf(resolved);
         if (!existing) {
           fs.virtualFiles.push({ name: storeName, size: 0 });
         }
@@ -193,6 +195,7 @@ export function registerFile(emu: Emulator): void {
 
   kernel32.register('CreateFileA', 7, () => doCreateFile(false));
   kernel32.register('CreateFileW', 7, () => doCreateFile(true));
+  kernel32.register('CreateFile2', 5, () => doCreateFile(true, 3)); // (name, access, share mode, disposition, more)
 
   // Open an existing file, returning a handle. Handles all four sources (external,
   // additional, virtual sync-cached, virtual async-fetched). For the async path, pauses
@@ -599,6 +602,25 @@ export function registerFile(emu: Emulator): void {
     emu.memory.writeU32(lpInfo + 32, 0);                // nFileSizeHigh
     emu.memory.writeU32(lpInfo + 36, size);              // nFileSizeLow
     emu.memory.writeU32(lpInfo + 40, 1);                 // nNumberOfLinks
+    return 1;
+  });
+
+  // GetFileInformationByHandleEx(file, class, buffer, size)
+  kernel32.register('GetFileInformationByHandleEx', 4, () => {
+    const FILE_BASIC_INFO = 0, FILE_STANDARD_INFO = 1, SIZES = [40, 24], ATTRIBUTES_AT = 32, FILE_ATTRIBUTE_NORMAL = 0x80;
+    const handle = emu.readArg(0), kind = emu.readArg(1), buffer = emu.readArg(2);
+    if (emu.handles.getType(handle) !== 'file') return fail(ERROR_INVALID_HANDLE, 0);
+    if (!(kind in SIZES) || emu.readArg(3) < SIZES[kind]) return fail(ERROR_INVALID_PARAMETER, 0);
+    const file = emu.handles.get<OpenFile>(handle)!, size = file.data ? file.data.length : file.size;
+    emu.memory.fill(buffer, SIZES[kind], 0);
+    if (kind === FILE_BASIC_INFO) {
+      for (let at = 0; at < ATTRIBUTES_AT; at += 8) writeFileTime(buffer + at);
+      emu.memory.writeU32(buffer + ATTRIBUTES_AT, FILE_ATTRIBUTE_NORMAL);
+    } else if (kind === FILE_STANDARD_INFO) {
+      emu.memory.writeU32(buffer, size); // allocation size
+      emu.memory.writeU32(buffer + 8, size); // end of file
+      emu.memory.writeU32(buffer + 16, 1); // number of links
+    }
     return 1;
   });
 
@@ -1069,7 +1091,9 @@ export function registerFile(emu: Emulator): void {
   const getFileAttributes = (wide: boolean) => (): number => {
     const lpFileName = emu.readArg(0);
     if (!lpFileName) return INVALID_HANDLE_VALUE;
-    const path = emu.resolvePath(wide ? emu.memory.readUTF16String(lpFileName) : emu.memory.readCString(lpFileName));
+    const name = wide ? emu.memory.readUTF16String(lpFileName) : emu.memory.readCString(lpFileName);
+    if (!name) return fail(ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE); // not the current folder
+    const path = emu.resolvePath(name);
     let result = fs.getFileAttributes(path, emu.additionalFiles);
     if (result === INVALID_HANDLE_VALUE) result = attrsForJsStubDll(path) ?? result;
     emu.lastError = result === INVALID_HANDLE_VALUE ? ERROR_FILE_NOT_FOUND : 0;
@@ -1105,7 +1129,11 @@ export function registerFile(emu: Emulator): void {
   kernel32.register('SetFileAttributesA', 2, () => 1);
   kernel32.register('SetFileAttributesW', 2, () => 1);
   kernel32.register('SetFileTime', 4, () => 1);
-  kernel32.register('GetFileTime', 4, () => 1);
+  kernel32.register('GetFileTime', 4, () => { // (file, creation, last access, last write)
+    if (emu.handles.getType(emu.readArg(0)) !== 'file') return fail(ERROR_INVALID_HANDLE, 0);
+    for (const index of [1, 2, 3]) if (emu.readArg(index)) writeFileTime(emu.readArg(index));
+    return 1;
+  });
 
   // CopyFile: async
   function doCopyFile(isWide: boolean): number | undefined {

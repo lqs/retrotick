@@ -241,7 +241,7 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextCh
             );
           })}
         </div>,
-        document.body
+        document.fullscreenElement ?? document.body
       )}
     </div>
   );

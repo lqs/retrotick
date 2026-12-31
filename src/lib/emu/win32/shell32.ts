@@ -1,4 +1,5 @@
 import type { Emulator } from '../emulator';
+import { registerKnownFolders } from './known-folders';
 import { registerShellNamespace, specialFolderPath } from './shell-namespace';
 
 function shellAbout(emu: Emulator, isWide: boolean): number | undefined {
@@ -54,6 +55,7 @@ export function registerShell32(emu: Emulator): void {
   shell32.register('SHGetSpecialFolderPathA', 4, specialFolder(false));
   shell32.register('SHGetSpecialFolderPathW', 4, specialFolder(true));
   registerShellNamespace(emu);
+  registerKnownFolders(emu);
   shell32.register('SHChangeNotify', 4, () => 0); // nothing here caches what the shell shows
   shell32.register('ShellExecuteA', 6, () => 33); // > 32 = success
   shell32.register('Shell_NotifyIconW', 2, () => 1);

@@ -7,21 +7,22 @@ import { parsePE, parseCOM, extractMenus, extractIcons } from '../lib/pe';
 import { Emulator } from '../lib/emu/emulator';
 import type { DialogInfo, ControlOverlay, PopupWindow, ProcessRegistry, CommonDialogRequest } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
-import { WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_INITMENU, WM_INITMENUPOPUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
+import { MB_ICONWARNING, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_INITMENU, WM_INITMENUPOPUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
 import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
 import { noteTextSelections, useProgramMenus } from './program-menus';
 import { MenuLayer } from './MenuLayer';
 import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth } from './win2k/Window';
-import { getClientSize, getNonClientMetrics } from '../lib/emu/win32/user32/_helpers';
+import { getClientSize, getNonClientMetrics, takesScreen } from '../lib/emu/win32/user32/_helpers';
 import { AboutDialog } from './win2k/AboutDialog';
 import { ConsoleView } from './ConsoleView';
 import { keyChar, keyLParam, reportKey } from './scan-codes';
 import { renderControlOverlay, effectiveClass } from './ControlOverlay';
 import { EmulatorDialog } from './EmulatorDialog';
 import { PopupFrame } from './PopupFrame';
-import { editLeavingKey, holdPointerAtEdge, keyboardTarget, postPointerMessage } from './surface-input';
+import { editLeavingKey, holdPointerAtEdge, keyboardTarget, postPointerMessage, postWheelMessage } from './surface-input';
 import { EXE_ICON_16 } from './DesktopIcon';
+import { useFullScreen } from './full-screen';
 import { FindDialog, FindReplaceDialog } from './FindDialog';
 import { FileDialog } from './win2k/FileDialog';
 import { listFileMetadata, getFile, addFile, deleteFile, dispatchDesktopFilesChanged, type DesktopFilesChangedDetail } from '../lib/file-store';
@@ -54,16 +55,14 @@ interface EmulatorViewProps {
   onMinimize?: () => void;
   onRegisterCloseHandler?: (handler: () => void) => void;
   processRegistry?: ProcessRegistry;
+  /** Bring the window to the front, even when it is minimized */
+  onActivate?: () => void;
   zIndex?: number;
   focused?: boolean;
   minimized?: boolean;
+  /** Told when the program has nothing on the screen, and when it has again */
+  onUnseenChange?: (unseen: boolean) => void;
 }
-
-// Unique ids for UI-originated message boxes (missing-DLL warnings, etc.).
-// Must not collide with guest box ids (positive, from _nextMessageBoxId) nor
-// the fixed synthetic ids (-1 exit, -99 missing-DLL batch). Decrements so two
-// boxes opened in the same millisecond never share a React key.
-let nextSyntheticMessageBoxId = -1000;
 
 function makeLParam(x: number, y: number): number {
   return ((y & 0xFFFF) << 16) | (x & 0xFFFF);
@@ -399,7 +398,7 @@ function renderMdiChildOverlay(
 /** The message about libraries that were missing when the program started */
 const MISSING_DLLS_BOX = -99;
 
-export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, commandLine, onStop, onFocus, onReady, onRunExe, onOpenHelp, onSetupEmulator, audioContext: sharedAudioContext, onTitleChange, onIconChange, onMinimize, onRegisterCloseHandler, processRegistry, zIndex = 100, focused = true, minimized: minimizedProp }: EmulatorViewProps) {
+export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, additionalFiles, exeName, commandLine, onStop, onFocus, onReady, onRunExe, onOpenHelp, onSetupEmulator, audioContext: sharedAudioContext, onTitleChange, onIconChange, onMinimize, onRegisterCloseHandler, processRegistry, zIndex = 100, focused = true, minimized: minimizedProp }: EmulatorViewProps) {
   const exeBaseName = exeName.split(/[/\\]/).pop() || exeName;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const emuRef = useRef<Emulator | null>(null);
@@ -448,9 +447,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const handleScreenLayoutChange = useCallback(() => {
     setConsoleLayoutBump(b => b + 1);
   }, []);
-  const fsWrapperRef = useRef<HTMLDivElement>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [fsScale, setFsScale] = useState(1);
+  const [ownsScreen, setOwnsScreen] = useState(false);
   const [crashInfo, setCrashInfo] = useState<{ eip: string; description: string } | null>(null);
   const missingDllsBoxRef = useRef(false);
   const [messageBoxes, setMessageBoxes] = useState<{ id: number; caption: string; text: string; type: number; isExit?: boolean }[]>([]);
@@ -460,34 +457,12 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   const [modalFlashTrigger, setModalFlashTrigger] = useState(0);
   const flashModal = useCallback(() => setModalFlashTrigger(c => c + 1), []);
 
-  const handleFullscreenToggle = useCallback(() => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen?.();
-    } else {
-      fsWrapperRef.current?.requestFullscreen?.().catch(() => { /* user gesture missing or blocked */ });
-    }
-  }, []);
-
-  useEffect(() => {
-    const onChange = () => {
-      const active = document.fullscreenElement === fsWrapperRef.current;
-      setIsFullscreen(active);
-    };
-    document.addEventListener('fullscreenchange', onChange);
-    return () => document.removeEventListener('fullscreenchange', onChange);
-  }, []);
-
-  useEffect(() => {
-    if (!isFullscreen) { setFsScale(1); return; }
-    const recompute = () => {
-      const baseW = 640 * consoleZoom;
-      const baseH = 480 * consoleZoom;
-      setFsScale(Math.min(window.innerWidth / baseW, window.innerHeight / baseH));
-    };
-    recompute();
-    window.addEventListener('resize', recompute);
-    return () => window.removeEventListener('resize', recompute);
-  }, [isFullscreen, consoleZoom]);
+  const fullScreen = useFullScreen({
+    root: desktopRef, picture: canvasRef, focused, takesScreen: ownsScreen && !minimizedProp,
+    dialogOpen: messageBoxes.length > 0 || !!dialogInfo || !!commonDialog,
+    onBeyond: (dx, dy) => emuRef.current?.rawInput.moveFurther(dx, dy),
+    width: isConsole ? 640 * consoleZoom : canvasSize.w, height: isConsole ? 480 * consoleZoom : canvasSize.h,
+  });
 
   // When restored from taskbar, send SC_RESTORE to the emulator
   const prevMinimized = useRef(minimizedProp);
@@ -515,6 +490,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
     setWindowPos({ x: 40, y: 10 });
     setMinimized(false);
     setMaximized(false);
+    setOwnsScreen(false);
     setWindowReady(false);
     setHasMainWindow(false);
     setCrashInfo(null);
@@ -688,12 +664,15 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       emu.onWindowChange = (wnd: WindowInfo) => {
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
         setHasMainWindow(true);
+        shown ||= wnd.visible;
         if (emu.mainWindow && wnd.hwnd !== emu.mainWindow) return; // other windows have frames of their own
         setMainWindowHidden(!!emu.mainWindow && !wnd.visible);
         setWindowTitle(wnd.title);
         onTitleChange?.(wnd.title);
         // A program that has the whole screen still gets a frame on our desktop
-        setWindowStyle(wnd.fullscreen ? wnd.style | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : wnd.style);
+        const whole = takesScreen(emu, wnd);
+        setOwnsScreen(whole);
+        setWindowStyle(whole ? wnd.style | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : wnd.style);
         setMinimized(!!wnd.minimized);
         setMaximized(!!wnd.maximized);
         // Resolve the main window's menu bar from its actual menu source, not from
@@ -728,6 +707,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
       emu.onCloseDialog = () => setDialogInfo(null);
       emu.onControlsChanged = (controls: ControlOverlay[]) => setControlOverlays(controls);
       emu.onPopupsChanged = setPopups;
+      emu.onMovePointer = fullScreen.movePointer;
       programMenus.attach(emu);
       if (emu.isNE) emu.onMenuChanged = () => setMenus(prev => [...prev]);
       emu.onShowCommonDialog = (req) => {
@@ -742,17 +722,22 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
       };
       emu.onCrash = (eip: string, description: string) => { setCrashInfo({ eip, description }); onReady?.(); };
-      let initialLoadDone = false;
-      emu.onMissingDll = (dllName: string) => {
-        if (!initialLoadDone) return; // will be listed in the post-run batch
-        const s = t();
+      // Whether the program has got as far as showing something
+      let shown = false;
+      const missingDllsBox = (names: string[], isExit = false) => {
+        const s = t(), dlls = names.map(name => name.toUpperCase()).join(', ');
+        missingDllsBoxRef.current = true;
+        setWindowReady(true);
+        onReady?.();
         setMessageBoxes(prev => [...prev, {
-          id: nextSyntheticMessageBoxId--,
+          id: MISSING_DLLS_BOX,
           caption: exeBaseName,
-          text: `${s.missingDlls.replace('{0}', dllName)}\n\n${s.missingDllsHint}`,
-          type: 0x30, /* MB_ICONWARNING */
+          text: `${s.missingDlls.replace('{0}', dlls)}\n\n${s.missingDllsHint}`,
+          type: MB_ICONWARNING,
+          isExit,
         }]);
       };
+      emu.onActivate = () => onActivate?.();
       emu.onReboot = () => { location.reload(); };
       emu.onExit = () => {
         emu.destroyAudio();
@@ -771,7 +756,9 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           setMessageBoxes(prev => prev.map(box => box.id === MISSING_DLLS_BOX ? { ...box, isExit: true } : box));
           return;
         }
-        onStop();
+        // One that ends at once may have looked for a library in vain
+        if (!shown && emu.librariesNotFound.size) missingDllsBox([...emu.librariesNotFound], true);
+        else onStop();
       };
       if (onOpenHelp) {
         emu.onOpenHelp = (fileBytes: ArrayBuffer, fileName: string) => {
@@ -904,20 +891,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         }
 
         emu.run();
-        initialLoadDone = true;
-        if (emu.missingDlls.length > 0) {
-          const s = t();
-          const dlls = emu.missingDlls.map(name => name.toUpperCase()).join(', ');
-          missingDllsBoxRef.current = true;
-          setWindowReady(true);
-          onReady?.();
-          setMessageBoxes(prev => [...prev, {
-            id: MISSING_DLLS_BOX,
-            caption: exeBaseName,
-            text: `${s.missingDlls.replace('{0}', dlls)}\n\n${s.missingDllsHint}`,
-            type: 0x30, /* MB_ICONWARNING */
-          }]);
-        }
+        if (emu.missingDlls.length > 0) missingDllsBox(emu.missingDlls);
       });
     } catch (err: unknown) {
       console.error('Emulator error:', err);
@@ -1489,6 +1463,10 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   // Programs like winver.exe / ssmaze.scr /c have no main window — only the message box / dialog shows.
   // The frame stays in the page, hidden: a window created later draws on its canvas.
   const noWindow = (!hasMainWindow || mainWindowHidden) && !isConsole && windowReady;
+  const unseen = noWindow && !hasModalDialog && !popups.length && !crashInfo, wasUnseen = useRef(false);
+  useEffect(() => {
+    if (unseen !== wasUnseen.current) onUnseenChange?.(wasUnseen.current = unseen);
+  }, [unseen]);
   const dialogParent = noWindow ? undefined : desktopRef;
 
   // Console window is always 640×480 — text modes scale their natural 720×400
@@ -1497,12 +1475,13 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
   void consoleLayoutBump; // dependency: re-evaluate when the layout changes
 
   return (
-    <div ref={desktopRef} style={{ position: 'absolute', left: `${windowPos.x}px`, top: `${windowPos.y}px`, zIndex, visibility: windowReady ? 'visible' : 'hidden', display: minimizedProp ? 'none' : undefined, touchAction: 'none' }} onPointerDown={onFocus}>
+    <div ref={desktopRef} style={{ position: 'absolute', left: `${windowPos.x}px`, top: `${windowPos.y}px`, zIndex, visibility: windowReady ? 'visible' : 'hidden', display: minimizedProp ? 'none' : undefined, touchAction: 'none', ...fullScreen.rootStyle }} onPointerDown={onFocus}>
       {programMenus.popupElement()}
+      <div style={fullScreen.stageStyle}>
       <div style={{ display: noWindow ? 'none' : 'contents' }}>
       <Window
         title={windowTitle}
-        style={windowStyle}
+        style={fullScreen.active ? 0 : windowStyle}
         clientW={isConsole ? 640 * consoleZoom : canvasSize.w}
         clientH={isConsole ? consoleClientH : canvasSize.h}
         iconUrl={iconUrl}
@@ -1513,7 +1492,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         blocked={hasModalDialog}
         onBlockedClick={flashModal}
         borderless={shapedWindow}
-        menus={
+        menus={fullScreen.active ? null :
           <MenuLayer emu={emuRef.current} width={canvasSize.w}>
             <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} onOpenSubmenu={programMenus.bar ? programMenus.openSubmenu : undefined}
               buttons={programMenus.maximizedChild ? <MdiButtons onCommand={command => emuRef.current?.postMessage(programMenus.maximizedChild, WM_SYSCOMMAND, command, 0)} /> : undefined} />
@@ -1536,8 +1515,8 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
         zoomActive={consoleZoom > 1}
         onSmoothToggle={isConsole ? () => setConsoleSmooth(s => !s) : undefined}
         smoothActive={consoleSmooth}
-        onFullscreenToggle={isConsole ? handleFullscreenToggle : undefined}
-        fullscreenActive={isFullscreen}
+        onFullscreenToggle={isConsole || ownsScreen ? fullScreen.toggle : undefined}
+        fullscreenActive={fullScreen.active}
         onSystemMove={handleSystemMove}
         onSystemSize={handleSystemSize}
         lang={detectedLang}
@@ -1552,24 +1531,14 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
             else if (e.button === 2) handlePointerEvent(e, e.detail >= 2 ? WM_RBUTTONDBLCLK : WM_RBUTTONDOWN);
           }}
           onContextMenu={(e) => e.preventDefault()}
+          onWheel={(e) => { if (emuRef.current && canvasRef.current && !isConsole) postWheelMessage(emuRef.current, e.currentTarget, canvasRef.current, e); }}
         >
           {isConsole && emuRef.current ? (
-            <div
-              ref={fsWrapperRef}
-              style={isFullscreen ? {
-                width: '100vw', height: '100vh',
-                background: '#000',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-              } : undefined}
-            >
-              <div style={isFullscreen ? { transform: `scale(${fsScale})`, transformOrigin: 'center' } : undefined}>
-                <ConsoleView emu={emuRef.current} focused={focused} zoom={consoleZoom} smooth={consoleSmooth} onScreenLayoutChange={handleScreenLayoutChange} />
-              </div>
-            </div>
+            <ConsoleView emu={emuRef.current} focused={focused} zoom={consoleZoom} smooth={consoleSmooth} onScreenLayoutChange={handleScreenLayoutChange} />
           ) : (
             <canvas
               ref={canvasRef}
-              style={{ imageRendering: 'pixelated', cursor: 'var(--win2k-cursor)', display: 'block', position: 'relative', zIndex: 0, backgroundColor: 'white' }}
+              style={{ imageRendering: fullScreen.pictureRendering, cursor: 'var(--win2k-cursor)', display: 'block', position: 'relative', zIndex: 0, backgroundColor: 'white' }}
               onPointerDown={(e) => {
                 e.preventDefault();
                 mouseIsDown.current = true;
@@ -1602,6 +1571,7 @@ export function EmulatorView({ arrayBuffer, peInfo, additionalFiles, exeName, co
           lang={detectedLang}
         />
       ))}
+      </div>
       {dialogInfo && (
         <EmulatorDialog
           info={dialogInfo}

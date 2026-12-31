@@ -167,9 +167,9 @@ const SC_FIRST = 0xF000;
         if (!isKey || vKey !== accel.key) continue;
 
         // Check modifier state
-        const shiftDown = emu.keyStates.has(0x10);
-        const ctrlDown = emu.keyStates.has(0x11);
-        const altDown = emu.keyStates.has(0x12);
+        const shiftDown = emu.isKeyDown(0x10);
+        const ctrlDown = emu.isKeyDown(0x11);
+        const altDown = emu.isKeyDown(0x12);
 
         if (!!(accel.fVirt & FSHIFT) !== shiftDown) continue;
         if (!!(accel.fVirt & FCONTROL) !== ctrlDown) continue;

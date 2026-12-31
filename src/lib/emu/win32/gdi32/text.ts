@@ -191,6 +191,28 @@ export function registerText(emu: Emulator): void {
     return 1;
   });
 
+  // GetCharacterPlacementW(dc, text, count, extent, GCP_RESULTS, flags): characters from left to right, without glyph numbers of a font
+  gdi32.register('GetCharacterPlacementW', 6, () => {
+    const GCP_MAXEXTENT = 0x00100000, OUT_STRING = 4, ORDER = 8, DX = 12, CARET = 16, GLYPHS = 24, COUNT = 28, FIT = 32;
+    const [hdc, text, length, extent, results, flags] = [0, 1, 2, 3, 4, 5].map(i => emu.readArg(i)), { memory } = emu;
+    const count = results ? Math.min(length, memory.readU32(results + COUNT)) : length;
+    const ends = emu.allocHeap(count * 4 + 12), fitAt = ends + count * 4, sizeAt = fitAt + 4;
+    emu.callApi('GDI32.DLL:GetTextExtentExPointW', hdc, text, count, flags & GCP_MAXEXTENT ? extent : 0, fitAt, ends, sizeAt);
+    const [fit, width, height] = [0, 4, 8].map(at => memory.readU32(fitAt + at));
+    const fields = results ? [OUT_STRING, ORDER, DX, CARET, GLYPHS].map(at => memory.readU32(results + at)) : [];
+    for (let i = 0; results && i < count; i++) {
+      const [out, order, dx, caret, glyphs] = fields, start = i ? memory.readU32(ends + i * 4 - 4) : 0, char = memory.readU16(text + i * 2);
+      if (out) memory.writeU16(out + i * 2, char);
+      if (order) memory.writeU32(order + i * 4, i);
+      if (dx) memory.writeU32(dx + i * 4, memory.readU32(ends + i * 4) - start);
+      if (caret) memory.writeU32(caret + i * 4, start);
+      if (glyphs) memory.writeU16(glyphs + i * 2, char);
+    }
+    if (results) { memory.writeU32(results + COUNT, count); memory.writeU32(results + FIT, fit); }
+    emu.callApi('KERNEL32.DLL:HeapFree', 0, 0, ends);
+    return ((height & 0xFFFF) << 16 | (width & 0xFFFF)) >>> 0;
+  });
+
   gdi32.register('GetTextExtentExPointW', 7, () => {
     const hdc = emu.readArg(0);
     const strPtr = emu.readArg(1);

@@ -1,5 +1,6 @@
 import { encodeMBCS } from '../memory';
 import type { Emulator } from '../emulator';
+import { pickFile } from './file-picker';
 import type { WindowInfo } from './user32/types';
 
 export function registerComdlg32(emu: Emulator): void {
@@ -60,32 +61,12 @@ export function registerComdlg32(emu: Emulator): void {
     if (!emu.onShowCommonDialog) return 0;
 
     const complete = emu.suspendCall(true);
-    emu.onShowCommonDialog({
-      type: 'file-open',
-      filter: filter || undefined,
-      onResult: (result) => {
-        let retVal = 0;
-        if (result) {
-          // Store file data so CreateFile can find it later
-          if (result.data) {
-            const upperPath = result.path.toUpperCase();
-            if (upperPath.startsWith('Z:\\')) {
-              const data = new Uint8Array(result.data);
-              emu.fs.externalFiles.set(upperPath, {
-                data, name: result.path.substring(3),
-              });
-            } else if (upperPath.startsWith('D:\\')) {
-              // Cache key is the store name (relative path), not the full D:\ path
-              const storeName = result.path.substring(3).replace(/\\/g, '/');
-              emu.fs.virtualFileCache?.set(storeName.toUpperCase(), result.data);
-            }
-          }
-          writePathToBuffer(result.path, filePtr, nMaxFile, isWide);
-          setOfnOffsets(lpOfn, result.path);
-          retVal = 1;
-        }
-        complete(() => retVal);
-      },
+    pickFile(emu, { save: false, filter: filter || undefined }, path => {
+      if (path) {
+        writePathToBuffer(path, filePtr, nMaxFile, isWide);
+        setOfnOffsets(lpOfn, path);
+      }
+      complete(() => (path ? 1 : 0));
     });
     return undefined;
   }
@@ -110,27 +91,12 @@ export function registerComdlg32(emu: Emulator): void {
     if (!emu.onShowCommonDialog) return 0;
 
     const complete = emu.suspendCall(true);
-    emu.onShowCommonDialog({
-      type: 'file-save',
-      filter: filter || undefined,
-      defaultName: defaultName || undefined,
-      onResult: (result) => {
-        let retVal = 0;
-        if (result) {
-          // For save on D:\, the file will be written via WriteFile/CloseHandle
-          // For Z:\ paths, pre-create an empty entry so CreateFile can find it
-          if (result.path.toUpperCase().startsWith('Z:\\')) {
-            const name = result.path.substring(3);
-            if (!emu.fs.externalFiles.has(result.path.toUpperCase())) {
-              emu.fs.externalFiles.set(result.path.toUpperCase(), { data: new Uint8Array(0), name });
-            }
-          }
-          writePathToBuffer(result.path, filePtr, nMaxFile, isWide);
-          setOfnOffsets(lpOfn, result.path);
-          retVal = 1;
-        }
-        complete(() => retVal);
-      },
+    pickFile(emu, { save: true, filter: filter || undefined, defaultName: defaultName || undefined }, path => {
+      if (path) {
+        writePathToBuffer(path, filePtr, nMaxFile, isWide);
+        setOfnOffsets(lpOfn, path);
+      }
+      complete(() => (path ? 1 : 0));
     });
     return undefined;
   }
@@ -208,6 +174,8 @@ export function registerComdlg32(emu: Emulator): void {
     return findDlgHwnd;
   });
 
+  // There is no dialog for replacing
+  comdlg32.register('ReplaceTextA', 1, () => 0);
   comdlg32.register('FindTextA', 1, () => {
     // Notepad uses FindTextW, but register A variant as stub
     return 0;

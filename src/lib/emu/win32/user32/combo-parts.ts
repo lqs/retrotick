@@ -11,6 +11,21 @@ const BORDER = 3, BUTTON = 18;
 
 export const isComboBox = (wnd: WindowInfo): boolean => (wnd.classInfo.baseClassName ?? wnd.classInfo.className).toUpperCase() === 'COMBOBOX';
 
+/** GetComboBoxInfo(combo box, COMBOBOXINFO) */
+export function registerComboBoxInfo(emu: Emulator): void {
+  const STATE_SYSTEM_INVISIBLE = 0x8000, CBS_SIMPLE = 1, INFO_SIZE = 52;
+  emu.registerDll('USER32.DLL').register('GetComboBoxInfo', 2, () => {
+    const hwnd = emu.readArg(0), info = emu.readArg(1), combo = emu.handles.get<WindowInfo>(hwnd);
+    if (!combo || !isComboBox(combo) || emu.memory.readU32(info) !== INFO_SIZE) return 0;
+    const simple = (combo.style & CBS_TYPE) === CBS_SIMPLE, right = combo.width - BORDER, bottom = shownHeight(combo) - BORDER;
+    const split = simple ? right : right - BUTTON + 1;
+    const button = simple ? [0, 0, 0, 0] : [split, BORDER, right, bottom];
+    [BORDER, BORDER, split, bottom, ...button, simple ? STATE_SYSTEM_INVISIBLE : 0, hwnd, combo.comboEdit ?? 0, combo.comboList ?? 0]
+      .forEach((value, i) => emu.memory.writeU32(info + 4 + i * 4, value));
+    return 1;
+  });
+}
+
 /**
  * The windows inside a combo box: its text field, unless only the list may be chosen from,
  * and the drop-down list. Programs look for them to subclass them. The combo box draws and

@@ -2,6 +2,7 @@ import type { Emulator } from '../emulator';
 import { isLeadByte } from '../memory';
 import { FILE_ATTRIBUTE_DIRECTORY, INVALID_FILE_ATTRIBUTES } from './types';
 
+const MAX_PATH = 260;
 const BACKSLASH = 0x5C, SLASH = 0x2F, COLON = 0x3A, DOT = 0x2E, SPACE = 0x20;
 
 /** Path functions of SHLWAPI, for ANSI and wide strings alike */
@@ -60,6 +61,26 @@ export function registerShlwapiPath(emu: Emulator): void {
         if ((isSeparator(ch) || ch === COLON) && next && !isSeparator(next)) name = at + size;
       });
       return name;
+    });
+
+    // Returns the end of the path
+    shlwapi.register(`PathAddBackslash${suffix}`, 1, () => {
+      const path = emu.readArg(0);
+      if (!path) return 0;
+      let last = 0;
+      const end = scan(path, ch => { last = ch; });
+      if (!last || last === BACKSLASH) return end;
+      if ((end - path) / size + 1 >= MAX_PATH) return 0;
+      if (wide) mem.writeU16(end, BACKSLASH); else mem.writeU8(end, BACKSLASH);
+      terminate(end + size);
+      return end + size;
+    });
+
+    // (file, patterns between semicolons)
+    shlwapi.register(`PathMatchSpec${suffix}`, 2, () => {
+      const [file, patterns] = [0, 1].map(i => wide ? mem.readUTF16String(emu.readArg(i)) : mem.readCString(emu.readArg(i)));
+      const matches = (pattern: string) => new RegExp(`^${pattern.trimStart().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^]*').replace(/\?/g, '[^]')}$`, 'i').test(file);
+      return patterns.split(';').some(pattern => pattern.trim() === '*.*' || matches(pattern)) ? 1 : 0;
     });
 
     shlwapi.register(`PathIsUNC${suffix}`, 1, () => {

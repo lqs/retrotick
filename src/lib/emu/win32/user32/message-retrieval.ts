@@ -3,7 +3,7 @@ import type { WindowInfo } from './types';
 import { drawOwnerButton, isOwnerDrawButton } from '../../emu-render';
 import { emuCompleteThunk } from '../../emu-exec';
 import { takePaint } from '../../update-area';
-import { PM_REMOVE, WM_PAINT, WM_QUIT } from '../types';
+import { MWMO_WAITALL, PM_REMOVE, WM_PAINT, WM_QUIT } from '../types';
 import { runMessageHooks } from './hooks';
 import { writeMsgStruct } from './_helpers';
 
@@ -225,79 +225,15 @@ export function registerMessageRetrieval(emu: Emulator): void {
     return undefined;
   });
 
-  // MsgWaitForMultipleObjects: yield with timeout to let JS timers fire
-  const WAIT_TIMEOUT = 0x00000102;
-  user32.register('MsgWaitForMultipleObjects', 5, () => {
-    const nCount = emu.readArg(0);
-    // args 1-2: pHandles, fWaitAll (ignored for single-threaded)
-    const dwMilliseconds = emu.readArg(3);
-    // arg 4: dwWakeMask
-
-    // If messages already queued, return immediately
-    if (emu.messageQueue.length > 0 || emu.sentWaiting) {
-      return nCount; // WAIT_OBJECT_0 + nCount = input available
-    }
-
-    // Check if any window needs repainting (synthesizable WM_PAINT)
-    for (const [, wnd] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-      if (wnd && wnd.needsPaint && emu.isOwnWindow(wnd) && (wnd.wndProc || (wnd.needsErase && wnd.classInfo.hbrBackground))) {
-        return nCount;
-      }
-    }
-
-    if (dwMilliseconds === 0) {
-      return WAIT_TIMEOUT;
-    }
-
-    // Wait for message or timeout
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.waitingForMessage = true;
-    const timerId = setTimeout(emu.captureThreadResume(() => {
-      emu._onMessageAvailable = null;
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, WAIT_TIMEOUT, stackBytes);
-      if (emu.running && !emu.halted) {
-        requestAnimationFrame(emu.tick);
-      }
-    }), dwMilliseconds);
-    emu._onMessageAvailable = () => {
-      clearTimeout(timerId);
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, nCount, stackBytes);
-      if (emu.running && !emu.halted) {
-        requestAnimationFrame(emu.tick);
-      }
-    };
-    return undefined;
-  });
-
-  // MsgWaitForMultipleObjectsEx(nCount, pHandles, dwMilliseconds, dwWakeMask, dwFlags) → DWORD
-  user32.register('MsgWaitForMultipleObjectsEx', 5, () => {
-    const nCount = emu.readArg(0);
-    const dwMilliseconds = emu.readArg(2);
-
-    if (emu.messageQueue.length > 0 || emu.sentWaiting) return nCount;
-    for (const [, wnd] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-      if (wnd && wnd.needsPaint && emu.isOwnWindow(wnd) && (wnd.wndProc || (wnd.needsErase && wnd.classInfo.hbrBackground))) {
-        return nCount;
-      }
-    }
-    if (dwMilliseconds === 0) return WAIT_TIMEOUT;
-
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.waitingForMessage = true;
-    const timerId = setTimeout(emu.captureThreadResume(() => {
-      emu._onMessageAvailable = null;
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, WAIT_TIMEOUT, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
-    }), dwMilliseconds);
-    emu._onMessageAvailable = () => {
-      clearTimeout(timerId);
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, nCount, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
-    };
-    return undefined;
-  });
+  const hasInput = () => emu.messageQueue.length > 0 || emu.sentWaiting ||
+    ([...emu.handles.findByType('window')] as [number, WindowInfo][]).some(([, wnd]) =>
+      wnd?.needsPaint && emu.isOwnWindow(wnd) && (wnd.wndProc || (wnd.needsErase && wnd.classInfo.hbrBackground)));
+  const waitForInput = (all: boolean, timeout: number): number | undefined => {
+    const count = emu.readArg(0), handles = emu.readArg(1);
+    return emu._waitForInput!(Array.from({ length: count }, (_, i) => emu.memory.readU32(handles + i * 4)), all, timeout, hasInput);
+  };
+  // (count, handles, waitAll, milliseconds, wakeMask)
+  user32.register('MsgWaitForMultipleObjects', 5, () => waitForInput(!!emu.readArg(2), emu.readArg(3) >>> 0));
+  // (count, handles, milliseconds, wakeMask, flags)
+  user32.register('MsgWaitForMultipleObjectsEx', 5, () => waitForInput(!!(emu.readArg(4) & MWMO_WAITALL), emu.readArg(2) >>> 0));
 }

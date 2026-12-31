@@ -69,8 +69,18 @@ export async function addFile(name: string, data: ArrayBuffer): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([META_STORE, DATA_STORE], 'readwrite');
-    tx.objectStore(META_STORE).put({ name, size: data.byteLength, addedAt: Date.now() } satisfies FileMetadata);
+    const metas = tx.objectStore(META_STORE), addedAt = Date.now();
+    metas.put({ name, size: data.byteLength, addedAt } satisfies FileMetadata);
     tx.objectStore(DATA_STORE).put({ name, data });
+    // The folders above it, for programs know some that were never made, like C:\Program Files
+    for (let end = name.indexOf('/'); end >= 0 && end < name.length - 1; end = name.indexOf('/', end + 1)) {
+      const folder = name.slice(0, end + 1), known = metas.getKey(folder);
+      known.onsuccess = () => {
+        if (known.result !== undefined) return;
+        metas.put({ name: folder, size: 0, addedAt } satisfies FileMetadata);
+        tx.objectStore(DATA_STORE).put({ name: folder, data: new ArrayBuffer(0) });
+      };
+    }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

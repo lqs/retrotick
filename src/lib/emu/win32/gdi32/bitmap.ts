@@ -1,6 +1,5 @@
 import { brushFill, brushPixels, combineRop3 } from './brush-fill';
 import type { Emulator } from '../../emulator';
-import { resetSurface } from '../../window-surface';
 import { toCanvasPoint } from './dc-state';
 import type { BitmapInfo } from './types';
 import {
@@ -9,13 +8,11 @@ import {
   SIZEOF_BITMAP,
 } from '../types';
 import type { DCInfo } from './types';
-import type { WindowInfo } from '../user32/types';
 import { colorToCSS, disableSmoothing } from './_helpers';
 import { decodeDib } from '../../../pe/decode-dib';
 import { decodeDibRow, encodeDibRow, readMasks, strideOf, packedDib } from './dib-pixels';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
 import { resolvePaletteColors } from './palette';
-import { emuCompleteThunk } from '../../emu-exec';
 import { drawWithRop2, rectBounds, rop3ToRop2, R2_COPYPEN, R2_NOT } from '../../gdi-rop2';
 import { stretchBlt } from '../../stretch';
 
@@ -477,100 +474,6 @@ export function registerBitmap(emu: Emulator): void {
     return 1;
   });
 
-  // OpenGL pixel format / swap support
-  gdi32.register('ChoosePixelFormat', 2, () => 1); // return pixel format index 1
-  // Fill the PIXELFORMATDESCRIPTOR (40 bytes) with a standard 32-bit, double-
-  // buffered, OpenGL-capable RGBA format. Apps (e.g. OpenGL screensavers) call
-  // this to verify the format supports OpenGL via dwFlags; an unfilled struct
-  // lacks PFD_SUPPORT_OPENGL so they conclude "no OpenGL" and bail out.
-  gdi32.register('DescribePixelFormat', 4, () => {
-    const nBytes = emu.readArg(2);
-    const ppfd = emu.readArg(3);
-    if (ppfd && nBytes >= 40) {
-      for (let i = 0; i < 40; i += 4) emu.memory.writeU32(ppfd + i, 0);
-      const PFD_DOUBLEBUFFER = 0x1, PFD_DRAW_TO_WINDOW = 0x4, PFD_SUPPORT_OPENGL = 0x20;
-      emu.memory.writeU16(ppfd + 0, 40);                                          // nSize
-      emu.memory.writeU16(ppfd + 2, 1);                                           // nVersion
-      emu.memory.writeU32(ppfd + 4, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER);
-      emu.memory.writeU8(ppfd + 8, 0);                                            // iPixelType = PFD_TYPE_RGBA
-      emu.memory.writeU8(ppfd + 9, 32);                                           // cColorBits
-      emu.memory.writeU8(ppfd + 10, 8); emu.memory.writeU8(ppfd + 11, 16);        // red bits/shift
-      emu.memory.writeU8(ppfd + 12, 8); emu.memory.writeU8(ppfd + 13, 8);         // green bits/shift
-      emu.memory.writeU8(ppfd + 14, 8); emu.memory.writeU8(ppfd + 15, 0);         // blue bits/shift
-      emu.memory.writeU8(ppfd + 16, 8); emu.memory.writeU8(ppfd + 17, 24);        // alpha bits/shift
-      emu.memory.writeU8(ppfd + 23, 24);                                          // cDepthBits
-      emu.memory.writeU8(ppfd + 24, 8);                                           // cStencilBits
-      emu.memory.writeU8(ppfd + 26, 0);                                           // iLayerType = PFD_MAIN_PLANE
-    }
-    return 1; // one pixel format available
-  });
-  gdi32.register('SetPixelFormat', 3, () => 1); // TRUE
-  gdi32.register('SwapBuffers', 1, () => {
-    const hdc = emu.readArg(0);
-    const blitSwap = () => {
-      const glc = emu.glContext;
-      if (glc && emu.canvasCtx && emu.canvas) {
-        // Determine destination rectangle from the DC's window
-        const dc = hdc ? emu.handles.get<DCInfo>(hdc) : null;
-        const hwnd = dc?.hwnd || emu.mainWindow;
-        const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
-        const isChild = wnd && hwnd !== emu.mainWindow && (wnd.style & 0x40000000);
-
-        glc.gl.flush();
-        // Read viewport to blit only the rendered region
-        const vp = glc.gl.getParameter(glc.gl.VIEWPORT) as Int32Array;
-        const sx = vp[0], sy = vp[1], sw = vp[2], sh = vp[3];
-        // GL viewport Y is bottom-up, canvas Y is top-down
-        const srcY = glc.canvas.height - sy - sh;
-
-        resetSurface(emu.canvasCtx);
-        if (isChild) {
-          // Draw at child window's position within the parent canvas
-          let ox = 0, oy = 0;
-          let cur: WindowInfo | null = wnd;
-          while (cur && cur.hwnd !== emu.mainWindow) {
-            ox += cur.x || 0;
-            oy += cur.y || 0;
-            cur = cur.parent ? emu.handles.get<WindowInfo>(cur.parent) : null;
-          }
-          emu.canvasCtx.drawImage(glc.canvas, sx, srcY, sw, sh, ox, oy, wnd.width, wnd.height);
-        } else {
-          emu.canvasCtx.drawImage(glc.canvas, sx, srcY, sw, sh, 0, 0, emu.canvas.width, emu.canvas.height);
-        }
-      }
-    };
-
-    // v86 backend has its own scheduler driving frame pacing; the rAF-defer
-    // dance here would mis-resume an unrelated parked thunk (its deferred
-    // emuCompleteThunk targets whatever is parked at fire time). Just blit
-    // synchronously and return.
-    if (emu._v86Runtime) {
-      blitSwap();
-      return 1;
-    }
-
-    // If glFinish already yielded in this frame, don't block again at SwapBuffers.
-    if (emu.glSyncYieldedThisFrame) {
-      blitSwap();
-      emu.glSyncYieldedThisFrame = false;
-      emu.glSyncAwaitingSwap = false;
-      return 1;
-    }
-
-    const stackBytes = emu._currentThunkStackBytes;
-    emu.glSyncYieldedThisFrame = true;
-    emu.glSyncAwaitingSwap = false;
-    emu.waitingForMessage = true;
-    requestAnimationFrame(() => {
-      blitSwap();
-      emu.glSyncYieldedThisFrame = false;
-      emu.glSyncAwaitingSwap = false;
-      emu.waitingForMessage = false;
-      emuCompleteThunk(emu, 1, stackBytes);
-      if (emu.running && !emu.halted) requestAnimationFrame(emu.tick);
-    });
-    return undefined;
-  });
   gdi32.register('GdiFlush', 0, () => 1); // TRUE
   gdi32.register('GdiSetBatchLimit', 1, () => 20); // return previous limit
   gdi32.register('GetSystemPaletteUse', 1, () => 1); // SYSPAL_STATIC

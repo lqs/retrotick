@@ -49,6 +49,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks
 - `system-files.ts` — files that come with the emulated PC (`public/dos/`). DPMI is not emulated: DJGPP programs start the real `C:\CWSDPMI.EXE`, which runs inside v86
 - `start-program.ts` — starting another program (CreateProcess, WinExec, LoadModule), with the libraries of its folder
+- `session.ts` — what the programs of one desktop share: windows, messages, named objects and named memory
 - `file-manager.ts` — Virtual filesystem backed by IndexedDB. The desktop is D:; folders of C: are kept there too, except C:\WINDOWS and C:\TEMP, which are in memory and shared with started programs
 - `short-names.ts` — the 8.3 names that DOS and Win16 programs see for long file names
 - `ini-files.ts` (with `src/lib/ini-text.ts`) — INI files for Win16 and Win32
@@ -60,15 +61,16 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `format.ts` — Formatting utilities
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
-- `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, module, number-format, process, profile, resource, search-path, string, sync, sysinfo, temp-file, tls, virtual-memory, waits
-- `user32/` — accelerators, char-types, clipboard, create-window, cursor, dialog, find-window, focus, hooks, icon, input, list-view, mdi, menu, message, misc, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, timer, toolbar, window-long, wndproc
+- `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
+- `user32/` — accelerators, char-types, clipboard, create-window, cursor, display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, timer, toolbar, window-long, wndproc
 - `gdi32/` — clip, region-shape, bitmap, brush, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
-- `comdlg32.ts` — common dialogs
+- `comdlg32.ts` — common dialogs; `file-dialog.ts` — IFileOpenDialog and IFileSaveDialog; `file-picker.ts` — what both use; `shell-item.ts` — IShellItem
+- `window-subclass.ts` — SetWindowSubclass; `known-folders.ts` — SHGetKnownFolderPath
 - `shell32.ts`, `winspool.ts`, `winmm.ts` (`winmm-mmio.ts`, `winmm-mixer.ts`), `dplayx.ts`, `msvfw32.ts`, `ws2_32.ts` — misc DLLs
 - `msvcrt.ts` — C runtime (cdecl)
-- `opengl32.ts`, `gl-context.ts`, `glu32.ts` — OpenGL 1.x → WebGL2
+- `opengl32.ts`, `gl-context.ts`, `glu32.ts` — OpenGL 1.x → WebGL2: `gl-context.ts` holds the picture of one window, `gl-state.ts` what belongs to one rendering context, `gl-present.ts` brings the picture to the window
 - `ddraw/` — DirectDraw 1–7: surfaces, blits, palettes, flips (`display.ts` shows the picture and times the frames)
 - `d3d/` — Direct3D up to version 6 (IDirect3D3), drawn in software
 - `d3d9/` — Direct3D 9 on WebGL2: `device.ts` and `methods-*.ts` are the interface, `renderer.ts` draws, `shader-*.ts` translate shader bytecode to GLSL, `fixed-function.ts` writes shaders for programs without their own. Pictures are stored first line first, as Direct3D has them
@@ -81,6 +83,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `oleaut32.ts`, `automation/` — BSTR, VARIANT, safe arrays, type libraries
 - `crt/` — parts of the C runtime: files, time
 - `property-sheet.ts`, `image-list.ts`, `shell-namespace.ts`, `hhctrl.ts`, `lz32.ts`, `sid.ts` — as their names say
+- `setupapi.ts` — INF files (`src/lib/inf-text.ts` reads them, `inf-install.ts` copies files and changes the registry)
 - `unsupported.ts` — functions that only report that they are not there
 - `psapi.ts`, `rpcrt4.ts`, `wininet.ts`, `avifil32.ts`, `shlwapi.ts`, `iphlpapi.ts`, `msacm32.ts`, `version.ts` — misc
 - `handles.ts` — Unified handle table
@@ -95,7 +98,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `shell.ts`, `commdlg.ts`, `commctrl.ts`, `mmsystem.ts`, `keyboard.ts`, `ddeml.ts`, `win87em.ts`
 - `lzexpand.ts`, `sound.ts`, `ver.ts`, `sconfig.ts` (Workgroup Security)
 
-**UI Components** (`src/components/`): Display components per resource type. `win2k/` contains 24 widgets mimicking Windows 2000 UI (Window, Button, Edit, ListBox, ListView, TreeView, ComboBox, TabControl, MenuBar, Taskbar, MessageBox, etc.). `EmulatorView.tsx` renders emulated programs via Canvas + HTML controls. `App.tsx` manages the desktop, taskbar, and multi-window state.
+**UI Components** (`src/components/`): Display components per resource type. `win2k/` contains 24 widgets mimicking Windows 2000 UI (Window, Button, Edit, ListBox, ListView, TreeView, ComboBox, TabControl, MenuBar, Taskbar, MessageBox, etc.). `EmulatorView.tsx` renders emulated programs via Canvas + HTML controls. `full-screen.ts` shows a program that takes the screen on the whole screen, with the mouse locked (`locked-pointer.ts`). `App.tsx` manages the desktop, taskbar, and multi-window state.
 
 **Files from the user**: `src/lib/dropped-files.ts` stores what is dropped on the desktop or a folder; an `.iso` becomes a folder (`disc-image.ts`).
 

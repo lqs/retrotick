@@ -222,7 +222,8 @@ export function createProcessOnKernel(
     // The DLLs already allocate and fill guest memory, so it has to be this process's
     const proc = rt.createProcess();
     proc.emu = emu;
-    emu.pid = proc.pid;
+    emu.pid ||= proc.pid;
+    emu.session.add(emu);
     rt.current = proc;
     registerAllDlls(emu);
 
@@ -523,12 +524,8 @@ export function createProcessOnKernel(
         // CallWindowProc or a direct `call [savedProc]`. Mint real `int 0x2E` thunks routing to the built-in message
         // handler and repoint the sentinels — GetClassInfo et al. read these fields
         // dynamically, so every consumer gets a genuinely callable address.
-        if (emu._handleBuiltinMessage) {
-            const mkBwp = (wide: boolean) => emu._kernelMakeComThunk!(`BUILTIN_WNDPROC_${wide ? 'W' : 'A'}`, 16, () => {
-                const hwnd = emu.readArg(0), message = emu.readArg(1), wParam = emu.readArg(2), lParam = emu.readArg(3);
-                const answer = emu._handleBuiltinMessage!(hwnd, message, wParam, lParam, wide);
-                return answer === null ? 0 : answer; // undefined: goes on in the program
-            });
+        if (emu._builtinWndProc) {
+            const mkBwp = (wide: boolean) => emu._kernelMakeComThunk!(`BUILTIN_WNDPROC_${wide ? 'W' : 'A'}`, 16, emu._builtinWndProc!(wide));
             emu._builtinWndProcA = mkBwp(false);
             emu._builtinWndProcW = mkBwp(true);
         }
@@ -551,7 +548,7 @@ export function createProcessOnKernel(
     preloadStrings(emu);
 
     const stackSize = (loaded.stackTop - loaded.stackBottom) >>> 0;
-    const tebVA = initKernelTEB(emu, loaded.stackTop, stackSize, loaded.imageBase, proc.pid, proc.tid);
+    const tebVA = initKernelTEB(emu, loaded.stackTop, stackSize, loaded.imageBase, emu.pid, proc.tid);
     emu.cpu.fsBase = tebVA;
 
     // Static TLS (__declspec(thread)): allocate the per-thread data block from the

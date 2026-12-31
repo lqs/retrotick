@@ -1,6 +1,7 @@
 import { SEM_NOOPENFILEERRORBOX } from '../types';
 import type { Emulator, LoadedLibrary } from '../../emulator';
 import { builtinModule, builtinModuleName } from './builtin-modules';
+import { aliasedDll, isApiSet } from '../import-maps';
 import { encodeMBCS } from '../../memory';
 import type { FileInfo } from '../../file-manager';
 import { scanImportDLLs } from '../../v86/pe-loader';
@@ -14,7 +15,7 @@ const ERROR_MOD_NOT_FOUND = 126;
 
 function hasRegisteredApis(emu: Emulator, dllName: string): boolean {
   if (builtinDlls.has(dllName.toLowerCase())) return true;
-  const prefix = dllName.toUpperCase() + ':';
+  const prefix = aliasedDll(dllName.toUpperCase()) + ':';
   for (const key of emu.apiDefs.keys()) {
     if (key.startsWith(prefix)) return true;
   }
@@ -83,11 +84,11 @@ function loadDll(emu: Emulator, rawName: string): number | undefined {
 
   // System DLLs implemented by the emulator have no image of their own
   if (hasRegisteredApis(emu, basename)) return builtinModule(emu, basename);
-  if (!emu.missingDlls.includes(basename)) {
-    emu.missingDlls.push(basename);
+  // API sets that are not there are a sign of an older Windows, which programs are ready for
+  if (!isApiSet(basename)) {
     console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
     // A program that looks in a certain folder tries whether there is a part of its own that may be missing
-    if (!folder && !(emu.errorMode & SEM_NOOPENFILEERRORBOX)) emu.onMissingDll?.(basename);
+    if (!folder && !(emu.errorMode & SEM_NOOPENFILEERRORBOX)) emu.librariesNotFound.add(basename);
   }
   return 0;
 }

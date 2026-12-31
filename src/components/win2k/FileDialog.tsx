@@ -326,7 +326,7 @@ export function FileDialog({
 
     // If the user typed a full path, use it directly
     if (/^[A-Za-z]:\\/.test(name)) {
-      confirmOpen(name.toUpperCase());
+      confirmOpen(name);
       return;
     }
 
@@ -337,7 +337,7 @@ export function FileDialog({
       return;
     }
 
-    confirmOpen(currentDir + name.toUpperCase());
+    confirmOpen(currentDir + (sel?.name ?? name));
   }, [fileName, currentDir, entries, navigateTo, confirmOpen]);
 
   // Import from PC

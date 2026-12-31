@@ -15,6 +15,7 @@ import {
   WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_COMPAREITEM, WM_VKEYTOITEM, WM_CHARTOITEM,
   WM_QUERYDRAGICON, WM_INITDIALOG, WM_COMMAND,
   WA_INACTIVE, HTCLIENT, SYS_COLORS, COLOR_BTNFACE, IDCANCEL,
+  WM_GETFONT, WM_MOUSEWHEEL,
 } from '../types';
 
 /** Window data of the dialog class */
@@ -29,22 +30,11 @@ const DIRECT_RESULT_MESSAGES = new Set([
 export function registerWndProc(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
-  // Module-level atom counter and dedup map for RegisterWindowMessage
-  let nextMsgAtom = 0;
-  const registeredMessages = new Map<string, number>();
-
-  function registerMessage(name: string): number {
-    let atom = registeredMessages.get(name);
-    if (atom === undefined) {
-      atom = 0xC000 + (nextMsgAtom++ & 0x3FFF);
-      registeredMessages.set(name, atom);
-    }
-    return atom;
-  }
+  const registerMessage = (name: string): number => emu.session.messageNumber(name);
 
   // Expose for use by other modules (e.g. comdlg32 FindTextW)
   emu.registerWindowMessage = registerMessage;
-  emu.windowMessageName = atom => [...registeredMessages].find(([, value]) => value === atom)?.[0];
+  emu.windowMessageName = atom => emu.session.messageName(atom);
 
   const defWindowProc = (wide: boolean, hwnd = emu.readArg(0), message = emu.readArg(1), wParam = emu.readArg(2), lParam = emu.readArg(3)): number | undefined => {
 
@@ -126,6 +116,10 @@ export function registerWndProc(emu: Emulator): void {
         return emu.tailCallWndProc(parent.wndProc, parent.hwnd, message, wParam, lParam,
           handled => (handled ? 1 : setClassCursor(emu, wParam, lParam)));
       }
+      case WM_MOUSEWHEEL: {
+        const parent = cursorParent(emu, hwnd);
+        return parent ? emu.tailCallWndProc(parent.wndProc, parent.hwnd, message, wParam, lParam) : 0;
+      }
       case WM_SETTEXT:
       case WM_GETTEXT:
       case WM_GETTEXTLENGTH:
@@ -189,6 +183,8 @@ export function registerWndProc(emu: Emulator): void {
       emu.postMessage(hwnd, WM_COMMAND, IDCANCEL, wnd?.children?.get(IDCANCEL) ?? 0);
       return 0;
     }
+
+    if (message === WM_GETFONT) return wnd?.hFont ?? 0;
 
     // For dialogs, WM_ERASEBKGND uses COLOR_BTNFACE (via WM_CTLCOLORDLG default)
     if (message === WM_ERASEBKGND && wnd) {

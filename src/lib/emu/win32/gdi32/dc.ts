@@ -89,8 +89,6 @@ export function registerDC(emu: Emulator): void {
     return 1;
   });
 
-  gdi32.register('SelectClipPath', 2, () => 1);
-
   gdi32.register('SetColorAdjustment', 2, () => 1);
 
   gdi32.register('Escape', 5, () => 0);    // not supported

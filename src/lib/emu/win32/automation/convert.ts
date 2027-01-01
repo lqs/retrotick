@@ -2,6 +2,7 @@ import type { Emulator } from '../../emulator';
 import { localePreset } from '../kernel32/locale-info';
 import type { LocalePreset } from '../../../regional-settings';
 import { allocBstr, readBstr } from './bstr';
+import { decimalFromNumber, decimalText, parseDecimal, readDecimal, writeDecimal } from './decimal';
 import { DISP_E_OVERFLOW, DISP_E_TYPEMISMATCH, S_OK, VT } from './constants';
 
 /** OLE dates count days from 1899-12-30 */
@@ -121,6 +122,12 @@ function parseDate(text: string, preset: LocalePreset): number {
   return Math.floor(msToOleDate(ms)) + clock;
 }
 
+/** A number as people write it at a locale, in the way JavaScript reads it */
+export function plainNumber(text: string, preset: LocalePreset): string {
+  return text.trim().split(preset.thousandsSep).join('').replace(preset.currencySym ?? '$', '').replace(preset.decimalSep, '.')
+    .replace(/^\((.*)\)$/, '-$1').replace(/d(?=[+-]?\d+$)/i, 'e');
+}
+
 /** The value a text stands for; NaN when it does not stand for one */
 export function textToNumber(emu: Emulator, text: string, type: number, locale: number): number {
   const preset = localePreset(emu, locale), trimmed = text.trim();
@@ -134,8 +141,8 @@ export function textToNumber(emu: Emulator, text: string, type: number, locale: 
   }
   const hex = /^&h([0-9a-f]+)$/i.exec(trimmed);
   if (hex) return parseInt(hex[1], 16);
-  const plain = trimmed.split(preset.thousandsSep).join('').replace(preset.currencySym ?? '$', '').replace(preset.decimalSep, '.').replace(/^\((.*)\)$/, '-$1');
-  return plain ? Number(plain.replace(/d(?=[+-]?\d+$)/i, 'e')) : NaN;
+  const plain = plainNumber(trimmed, preset);
+  return plain ? Number(plain) : NaN;
 }
 
 /** Store a value as another type; returns an HRESULT */
@@ -143,6 +150,10 @@ export function writeConverted(emu: Emulator, from: number, value: number | stri
   if (to === VT.BSTR) {
     emu.memory.writeU32(at, allocBstr(emu, typeof value === 'string' ? value : numberToText(emu, from, value, locale)));
     return S_OK;
+  }
+  if (to === VT.DECIMAL) {
+    const exact = typeof value === 'string' ? parseDecimal(plainNumber(value, localePreset(emu, locale))) : decimalFromNumber(value, from === VT.R4);
+    return exact ? writeDecimal(emu, at, exact) : DISP_E_TYPEMISMATCH;
   }
   if (!isNumeric(to)) return DISP_E_TYPEMISMATCH;
   const number = typeof value === 'string' ? textToNumber(emu, value, to, locale) : value;
@@ -156,15 +167,32 @@ const TYPES: Record<string, { type: number; words: number }> = {
   Cy: { type: VT.CY, words: 2 }, Date: { type: VT.DATE, words: 2 }, Bool: { type: VT.BOOL, words: 1 },
 };
 
-/** VarI4FromR8 and all the others: (value, [locale, flags,] result) */
-export function registerConversions(emu: Emulator): void {
-  const oleaut32 = emu.registerDll('OLEAUT32.DLL');
+/** Reads a value given as arguments, which may take two of them */
+function valueReader(emu: Emulator): (type: number, words: number) => number {
   let scratch = 0;
-  const valueArgument = (type: number, words: number): number => {
+  return (type, words) => {
     scratch ||= emu.allocHeap(8);
     for (let i = 0; i < words; i++) emu.memory.writeU32(scratch + i * 4, emu.readArg(i));
     return readNumber(emu, type, scratch);
   };
+}
+
+/** VarDecFromR8 and VarR8FromDec, and the others with a DECIMAL, which is passed by its address */
+export function registerDecimalConversions(emu: Emulator): void {
+  const oleaut32 = emu.registerDll('OLEAUT32.DLL'), valueArgument = valueReader(emu);
+  for (const [name, { type, words }] of Object.entries(TYPES)) {
+    oleaut32.register(`VarDecFrom${name}`, words + 1, () => writeConverted(emu, type, valueArgument(type, words), VT.DECIMAL, emu.readArg(words), 0));
+    oleaut32.register(`Var${name}FromDec`, 2, () => writeConverted(emu, VT.DECIMAL, readScalar(emu, VT.DECIMAL, emu.readArg(0))!, type, emu.readArg(1), 0));
+  }
+  oleaut32.register('VarDecFromStr', 4, () => // (text, locale, flags, result)
+    (emu.readArg(0) ? writeConverted(emu, VT.BSTR, emu.memory.readUTF16String(emu.readArg(0)), VT.DECIMAL, emu.readArg(3), emu.readArg(1)) : DISP_E_TYPEMISMATCH));
+  oleaut32.register('VarDecFromDisp', 3, () => DISP_E_TYPEMISMATCH);
+}
+
+/** VarI4FromR8 and all the others: (value, [locale, flags,] result) */
+export function registerConversions(emu: Emulator): void {
+  const oleaut32 = emu.registerDll('OLEAUT32.DLL');
+  const valueArgument = valueReader(emu);
   for (const [to, target] of Object.entries(TYPES)) {
     for (const [from, { type, words }] of Object.entries(TYPES)) {
       if (from === to) continue;
@@ -185,5 +213,6 @@ export function registerConversions(emu: Emulator): void {
 export function readScalar(emu: Emulator, type: number, at: number): number | string | null {
   if (type === VT.EMPTY) return 0;
   if (type === VT.BSTR) return readBstr(emu, emu.memory.readU32(at));
+  if (type === VT.DECIMAL) return Number(decimalText(readDecimal(emu, at)));
   return isNumeric(type) ? readNumber(emu, type, at) : type === VT.ERROR ? emu.memory.readI32(at) : null;
 }

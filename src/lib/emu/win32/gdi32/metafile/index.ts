@@ -2,6 +2,7 @@ import type { Emulator } from '../../../emulator';
 import {
   DISK_METAFILE, freeBlock, HEADER_SIZE, HEADER_WORDS, OBJECTS_AT, PLACEABLE_HEADER_SIZE, PLACEABLE_KEY, SIZE_AT, type Metafile,
 } from './format';
+import { registerEnhancedMetafile } from './emf';
 import { keepObjects, playMetafile, playRecord, recordsOf } from './play';
 import { recordCalls } from './record-calls';
 import { Recorder } from './recorder';
@@ -122,9 +123,5 @@ export function registerMetafile(emu: Emulator): void {
     return next(0);
   });
 
-  // Enhanced metafiles are not emulated
-  for (const [name, args] of [['SetEnhMetaFileBits', 2], ['SetWinMetaFileBits', 4], ['GetEnhMetaFileBits', 3], ['GetEnhMetaFileHeader', 3],
-    ['GetEnhMetaFilePaletteEntries', 3], ['GetWinMetaFileBits', 5], ['PlayEnhMetaFile', 3], ['CopyEnhMetaFileA', 2], ['CopyEnhMetaFileW', 2],
-    ['GetEnhMetaFileDescriptionW', 3]] as const) gdi32.register(name, args, () => 0);
-  gdi32.register('DeleteEnhMetaFile', 1, () => 1);
+  registerEnhancedMetafile(emu);
 }

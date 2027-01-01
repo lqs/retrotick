@@ -132,6 +132,7 @@ export const PBS_SMOOTH = 1;
 // Styles of the animation control
 export const ACS_CENTER = 1, ACS_TRANSPARENT = 2, ACS_AUTOPLAY = 4;
 
+export const WS_EX_TRANSPARENT = 0x00000020;
 export const WS_EX_CLIENTEDGE = 0x00000200;
 export const WS_EX_STATICEDGE = 0x00020000;
 
@@ -387,7 +388,7 @@ export const OBJ_DC = 3;
 export const OBJ_PAL = 5;
 export const OBJ_FONT = 6;
 export const OBJ_BITMAP = 7;
-export const OBJ_REGION = 8;
+export const OBJ_REGION = 8, OBJ_METAFILE = 9, OBJ_ENHMETAFILE = 13;
 export const OBJ_MEMDC = 10;
 
 // Mapping modes
@@ -441,6 +442,7 @@ export const ERROR_NOT_ENOUGH_MEMORY = 8;
 export const ERROR_NO_MORE_FILES = 18;
 export const ERROR_FILE_EXISTS = 80;
 export const ERROR_INVALID_PARAMETER = 87;
+export const ERROR_CAN_NOT_COMPLETE = 1003;
 export const ERROR_CALL_NOT_IMPLEMENTED = 120;
 export const ERROR_INSUFFICIENT_BUFFER = 122;
 export const ERROR_NEGATIVE_SEEK = 131;

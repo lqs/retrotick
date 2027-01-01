@@ -282,8 +282,8 @@ export function renderControlOverlay(
     // GroupBox
     if (bsType === 7) {
       return (
-        <div key={ctrl.childHwnd} style={posStyle}>
-          <GroupBox label={formatMnemonic(ctrl.title)} fontCSS={ctrlFont(ctrl)}>{null}</GroupBox>
+        <div key={ctrl.childHwnd} style={{ ...posStyle, zIndex: 99, background: ctrl.bgColor, color: ctrl.textColor }}>
+          <GroupBox label={formatMnemonic(ctrl.title)} fontCSS={ctrlFont(ctrl)} bgColor={ctrl.bgColor}>{null}</GroupBox>
           <CompanionCanvas ctrl={ctrl} emuRef={emuRef} />
         </div>
       );
@@ -292,7 +292,7 @@ export function renderControlOverlay(
     // Checkbox (2=checkbox, 3=auto checkbox)
     if (bsType === 2 || bsType === 3) {
       return (
-        <div key={ctrl.childHwnd} style={{ ...posStyle, cursor: 'var(--win2k-cursor)', pointerEvents: isDisabled ? 'none' : 'auto' }} onClick={postCommand}>
+        <div key={ctrl.childHwnd} style={{ ...posStyle, background: ctrl.bgColor, color: ctrl.textColor, cursor: 'var(--win2k-cursor)', pointerEvents: isDisabled ? 'none' : 'auto' }} onClick={postCommand}>
           <Checkbox fontCSS={ctrlFont(ctrl)} checked={ctrl.checked === 1} disabled={isDisabled}>{formatMnemonic(ctrl.title)}</Checkbox>
           <CompanionCanvas ctrl={ctrl} emuRef={emuRef} />
         </div>
@@ -302,7 +302,7 @@ export function renderControlOverlay(
     // Radio (4=radiobutton, 9=auto radiobutton)
     if (bsType === 4 || bsType === 9) {
       return (
-        <div key={ctrl.childHwnd} style={{ ...posStyle, cursor: 'var(--win2k-cursor)', pointerEvents: isDisabled ? 'none' : 'auto' }} onClick={postCommand}>
+        <div key={ctrl.childHwnd} style={{ ...posStyle, background: ctrl.bgColor, color: ctrl.textColor, cursor: 'var(--win2k-cursor)', pointerEvents: isDisabled ? 'none' : 'auto' }} onClick={postCommand}>
           <Radio fontCSS={ctrlFont(ctrl)} checked={ctrl.checked === 1} disabled={isDisabled}>{formatMnemonic(ctrl.title)}</Radio>
           <CompanionCanvas ctrl={ctrl} emuRef={emuRef} />
         </div>
@@ -365,7 +365,7 @@ export function renderControlOverlay(
       }
     }
     return (
-      <div key={ctrl.childHwnd} style={posStyle}>
+      <div key={ctrl.childHwnd} style={{ ...posStyle, color: ctrl.textColor }}>
         <Static style={ctrl.style} text={ctrl.title} fontCSS={ctrlFont(ctrl)} bgColor={ctrl.bgColor} imageContent={imageContent} />
       </div>
     );
@@ -421,7 +421,7 @@ export function renderControlOverlay(
     };
     return (
       <div key={ctrl.childHwnd} style={posStyle}>
-        <Edit fontCSS={ctrlFont(ctrl)} text={ctrl.title} multiline={multiline} password={password} readonly={readonly} sunken={sunken} thinBorder={thinBorder} onTextChange={onTextChange} onRef={onEditRef} />
+        <Edit fontCSS={ctrlFont(ctrl)} fontColor={ctrl.textColor} bgColor={ctrl.bgColor} text={ctrl.title} multiline={multiline} password={password} readonly={readonly} sunken={sunken} thinBorder={thinBorder} onTextChange={onTextChange} onRef={onEditRef} />
       </div>
     );
   }
@@ -521,7 +521,7 @@ export function renderControlOverlay(
 
     return (
       <div key={ctrl.childHwnd} style={{
-        ...posStyle, background: '#FFF', boxSizing: 'border-box',
+        ...posStyle, background: ctrl.bgColor ?? '#FFF', color: ctrl.textColor, boxSizing: 'border-box',
         border: '1px solid', borderColor: '#808080 #FFF #FFF #808080',
         boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8',
         overflow: 'hidden', font: ctrlFont(ctrl) || '11px/1 "Tahoma", "MS Sans Serif", sans-serif',
@@ -663,6 +663,8 @@ export function renderControlOverlay(
           onTextChange={(ctrl.style & CBS_DROPDOWNLIST) === CBS_DROPDOWNLIST ? undefined : onEditChange}
           onInputRef={onInputRef}
           clear={ctrl.selfPainted}
+          fontColor={ctrl.textColor}
+          bgColor={ctrl.bgColor}
         />
       </div>
     );
@@ -826,7 +828,7 @@ export function renderControlOverlay(
     };
     return (
       <div key={ctrl.childHwnd} style={{
-        ...posStyle, background: '#FFF', boxSizing: 'border-box',
+        ...posStyle, background: ctrl.bgColor ?? '#FFF', color: ctrl.textColor, boxSizing: 'border-box',
         border: '1px solid', borderColor: '#808080 #FFF #FFF #808080',
         boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8',
         overflow: 'hidden', font: '11px/1 "Tahoma", "MS Sans Serif", sans-serif',
@@ -971,7 +973,7 @@ export function renderControlOverlay(
     };
     return (
       <div key={ctrl.childHwnd} style={{
-        ...posStyle, background: '#FFF', boxSizing: 'border-box',
+        ...posStyle, background: ctrl.bgColor ?? '#FFF', color: ctrl.textColor, boxSizing: 'border-box',
         border: '1px solid', borderColor: '#808080 #FFF #FFF #808080',
         boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8',
         overflow: 'hidden', font: '11px/1 "Tahoma", "MS Sans Serif", sans-serif',

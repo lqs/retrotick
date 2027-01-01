@@ -7,6 +7,7 @@ import { registerSetDIBits } from './set-dibits';
 import { registerSelect } from './select';
 import { registerGetObject } from './get-object';
 import { registerTextMetrics } from './text-metrics';
+import { registerMaskBlt } from './mask-blt';
 import { registerBitmapBits } from './bitmap-bits';
 import { registerBitmap } from './bitmap';
 import { registerDraw } from './draw';
@@ -21,6 +22,7 @@ import { registerRegion } from './region';
 import { registerPixelFormat } from './pixel-format';
 import { registerPalette } from './palette';
 import { registerScaling } from './scaling';
+import { registerPath } from './path';
 import { registerMetafile } from './metafile/index';
 
 export type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './types';
@@ -34,6 +36,7 @@ export function registerGdi32(emu: Emulator): void {
   registerSelect(emu);
   registerBitmap(emu);
   registerBitmapBits(emu);
+  registerMaskBlt(emu);
   registerGetObject(emu);
   registerTextMetrics(emu);
   registerDraw(emu);
@@ -48,5 +51,6 @@ export function registerGdi32(emu: Emulator): void {
   registerPixelFormat(emu);
   registerPalette(emu);
   registerScaling(emu);
+  registerPath(emu);
   registerMetafile(emu);
 }

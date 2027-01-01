@@ -52,10 +52,4 @@ export function registerInputState(emu: Emulator): void {
   };
   user32.register('GetClipboardFormatNameA', 3, formatName(false));
   user32.register('GetClipboardFormatNameW', 3, formatName(true));
-  user32.register('PackDDElParam', 3, () => { // (message, low, high)
-    const block = emu.allocHeap(8);
-    memory.writeU32(block, emu.readArg(1));
-    memory.writeU32(block + 4, emu.readArg(2));
-    return block;
-  });
 }

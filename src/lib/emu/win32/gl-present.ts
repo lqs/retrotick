@@ -1,6 +1,7 @@
 /** Bringing what OpenGL has drawn to the window or bitmap */
 import type { Emulator } from '../emulator';
 import { drawLater, resetSurface } from '../window-surface';
+import type { GL1Context } from './gl-context';
 import type { DCInfo } from './gdi32/types';
 import type { WindowInfo } from './user32/types';
 import { WS_CHILD } from './types';
@@ -33,8 +34,7 @@ export function getPixelFormat(emu: Emulator, hdc: number): number {
  * Bring the picture of the current rendering context to the window or bitmap of a DC. `whole`: it is finished, and has
  * to be copied before the program starts the next one. Without a back buffer it is copied once per frame, as it is then.
  */
-export function presentGL(emu: Emulator, hdc: number, whole: boolean): void {
-  const glc = emu.glContext;
+export function presentGL(emu: Emulator, hdc: number, whole: boolean, glc: GL1Context | null = emu.glContext): void {
   if (!glc || !emu.canvasCtx || !emu.canvas) return;
   const [x, bottom, width, height] = glc.getViewport();
   // The viewport counts from the bottom, a canvas from the top
@@ -71,4 +71,39 @@ export function presentGL(emu: Emulator, hdc: number, whole: boolean): void {
     resetSurface(canvasCtx);
     draw();
   } else drawLater(canvasCtx, glc, draw);
+}
+
+/** Longest wait for a frame of the browser, which has none for a page that is hidden */
+const FRAME_TIMEOUT_MS = 250, SWAP_STACK_BYTES = 4;
+/** Programs that have brought a picture to a window since the last frame, and what goes on with the next one */
+const swapped = new WeakMap<Emulator, { resume: (() => void) | null }>();
+
+function noteSwap(emu: Emulator): void {
+  const frame: { resume: (() => void) | null } = { resume: null };
+  swapped.set(emu, frame);
+  const end = (): void => {
+    if (swapped.get(emu) !== frame) return;
+    swapped.delete(emu);
+    cancelAnimationFrame(request);
+    clearTimeout(timer);
+    frame.resume?.();
+  };
+  const request = requestAnimationFrame(end), timer = setTimeout(end, FRAME_TIMEOUT_MS);
+}
+
+/** SwapBuffers with a swap interval of one: every frame shows one picture, and a program that is ahead waits */
+export function swapBuffers(emu: Emulator, hdc: number): number | undefined {
+  const glc = emu.glContext, toWindow = !!emu.getDC(hdc)?.hwnd;
+  const show = (): number => {
+    presentGL(emu, hdc, true, glc);
+    if (glc && toWindow && typeof requestAnimationFrame === 'function') noteSwap(emu);
+    return 1;
+  };
+  const frame = toWindow ? swapped.get(emu) : undefined;
+  if (!frame || frame.resume) return show();
+  const resume = emu.parkThen(show, SWAP_STACK_BYTES);
+  if (!resume) return show();
+  emu.frameYielded = true;
+  frame.resume = resume;
+  return undefined;
 }

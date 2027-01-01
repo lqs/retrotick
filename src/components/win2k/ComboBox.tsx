@@ -34,16 +34,17 @@ interface ComboBoxProps {
   text?: string;
   fontCSS?: string;
   fontColor?: string | null;
+  bgColor?: string | null;
 }
 
-export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextChange, onInputRef, clear, font, disabled, text, fontCSS, fontColor, renderItem, renderSelected }: ComboBoxProps) {
+export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextChange, onInputRef, clear, font, disabled, text, fontCSS, fontColor, bgColor, renderItem, renderSelected }: ComboBoxProps) {
   // Display-only mode: no items, just show text
   if (!items || (items.length === 0 && !onTextChange)) {
     const displayFont = font || fontCSS || '11px/1 "Tahoma", "MS Sans Serif", sans-serif';
     return (
       <div style={{ display: 'flex', width: '100%', height: '100%' }}>
         <div style={{
-          flex: 1, background: '#FFF', boxSizing: 'border-box',
+          flex: 1, background: bgColor ?? '#FFF', boxSizing: 'border-box',
           border: '1px solid', borderColor: '#808080 #FFF #FFF #808080',
           boxShadow: 'inset 1px 1px 0 #404040',
           padding: '1px 2px', font: displayFont,
@@ -147,7 +148,7 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextCh
           border: '1px solid',
           borderColor: '#808080 #FFF #FFF #808080',
           boxShadow: 'inset 1px 1px 0 #404040',
-          background: clear ? undefined : disabled ? '#C0C0C0' : '#FFF',
+          background: clear ? undefined : bgColor ?? (disabled ? '#C0C0C0' : '#FFF'),
           cursor: 'default', userSelect: 'none',
         }}
         onClick={toggleOpen}
@@ -210,7 +211,7 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextCh
             maxHeight: Math.max(40, window.innerHeight - dropdownRect.top - 4),
             overflowY: 'auto',
             border: '1px solid #000',
-            background: '#FFF',
+            background: bgColor ?? '#FFF',
             zIndex: 10000,
             boxSizing: 'border-box',
           }}
@@ -231,8 +232,8 @@ export function ComboBox({ items, selectedIndex = -1, onSelect, onOpen, onTextCh
                 onPointerLeave={() => setHoverIdx(-1)}
                 style={{
                   padding: '1px 3px', font: fontStyle,
-                  background: highlight ? '#000080' : '#FFF',
-                  color: highlight ? '#FFF' : '#000',
+                  background: highlight ? '#000080' : undefined,
+                  color: highlight ? '#FFF' : fontColor ?? '#000',
                   cursor: 'default', userSelect: 'none',
                 }}
               >

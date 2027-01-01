@@ -56,42 +56,49 @@ function isInMemory(emu: Emulator, basename: string): boolean {
   return [...emu.additionalFiles.keys()].some(name => name.replace(/.*[/\\]/, '').toLowerCase() === basename);
 }
 
-/** Make the DllMain calls of a library just loaded; the last one returns from LoadLibrary with its base */
-function startLibrary(emu: Emulator, library: LoadedLibrary | null, next = 0): number | undefined {
+type Loaded = (base: number) => number | undefined;
+
+/** Make the DllMain calls of a library just loaded; after the last one `then` gets its base */
+function startLibrary(emu: Emulator, library: LoadedLibrary | null, then: Loaded, next = 0): number | undefined {
   const start = library?.starts[next];
-  if (!start) return library?.base ?? 0;
+  if (!start) return then(library?.base ?? 0);
   return emu.tailCall(start.entryVA, [start.hModule, DLL_PROCESS_ATTACH, 0], () => {
     emu.startedLibraries.push(start);
-    return startLibrary(emu, library, next + 1);
+    return startLibrary(emu, library, then, next + 1);
   });
 }
 
-/** Load a DLL and run its DllMain; undefined when its code has to run, or its file has to be fetched, first */
-function loadDll(emu: Emulator, rawName: string): number | undefined {
+/**
+ * Load a DLL and run its DllMain, as the last step of a handler, whose answer is that of `then`: it gets the base,
+ * or 0. Undefined when code has to run, or the file has to be fetched, first
+ */
+export function loadLibrary(emu: Emulator, rawName: string, then: Loaded): number | undefined {
   let basename = rawName.replace(/^.*[\\/]/, '').toLowerCase();
   if (!basename.includes('.')) basename += '.dll';
   const loaded = emu._kernelLoadLibrary!(rawName);
-  if (loaded) return startLibrary(emu, loaded);
+  if (loaded) return startLibrary(emu, loaded, then);
 
   const folder = rawName.includes('\\') || rawName.includes('/') ? emu.fs.resolvePath(rawName).replace(/[^\\]*$/, '') : '';
   if (findDllFile(emu, basename, folder)) {
     let data: ArrayBuffer | null = null;
-    const resume = emu.parkThen(() => startLibrary(emu, data && emu._kernelLoadLibrary!(rawName, data)), emu._currentThunkStackBytes);
-    if (!resume) return 0;
+    const resume = emu.parkThen(() => startLibrary(emu, data && emu._kernelLoadLibrary!(rawName, data), then), emu._currentThunkStackBytes);
+    if (!resume) return then(0);
     fetchDll(emu, basename, folder).then(bytes => { data = bytes; resume(); });
     return undefined;
   }
 
   // System DLLs implemented by the emulator have no image of their own
-  if (hasRegisteredApis(emu, basename)) return builtinModule(emu, basename);
+  if (hasRegisteredApis(emu, basename)) return then(builtinModule(emu, basename));
   // API sets that are not there are a sign of an older Windows, which programs are ready for
   if (!isApiSet(basename)) {
     console.warn(`[LoadLibrary] Missing DLL: ${basename}`);
     // A program that looks in a certain folder tries whether there is a part of its own that may be missing
     if (!folder && !(emu.errorMode & SEM_NOOPENFILEERRORBOX)) emu.librariesNotFound.add(basename);
   }
-  return 0;
+  return then(0);
 }
+
+const loadDll = (emu: Emulator, name: string): number | undefined => loadLibrary(emu, name, base => base);
 
 function findExport(emu: Emulator, hModule: number, funcName: string, ordinal: number): number {
   for (const [, m] of emu.loadedDllExports) {
@@ -105,6 +112,9 @@ function findExport(emu: Emulator, hModule: number, funcName: string, ordinal: n
   }
   return 0;
 }
+
+/** A function that the image of a DLL exports; 0 when there is none */
+export const exportedFunction = (emu: Emulator, module: number, name: string): number => findExport(emu, module, name, -1);
 
 export function registerModule(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');

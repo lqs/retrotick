@@ -33,6 +33,7 @@ import { registerSystemParameters } from './system-parameters';
 import { registerScrollWindow } from './scroll-window';
 import { registerCharTypes } from './char-types';
 import { registerAccelerators } from './accelerators';
+import { registerDdeml } from './ddeml';
 import { registerInputState } from './input-state';
 import { registerSystemMetrics } from './system-metrics';
 import { registerClipboard } from './clipboard';
@@ -76,5 +77,6 @@ export function registerUser32(emu: Emulator): void {
   registerCharTypes(emu);
   registerAccelerators(emu);
   registerInputState(emu);
+  registerDdeml(emu);
   registerForeignWindows(emu); // last
 }

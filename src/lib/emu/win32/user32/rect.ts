@@ -167,6 +167,23 @@ export function registerRect(emu: Emulator): void {
 
   // UnionRect(lprcDst, lprcSrc1, lprcSrc2) → BOOL
   // Compute union of two rectangles and write to destination
+  user32.register('SubtractRect', 3, () => { // (result, rectangle, what is taken away)
+    const [target, from, other] = [0, 1, 2].map(i => emu.readArg(i));
+    if (!target || !from || !other) return 0;
+    const box = (at: number) => [0, 4, 8, 12].map(offset => emu.memory.readI32(at + offset)), rest = box(from), [left, top, right, bottom] = box(other);
+    const wide = left <= rest[0] && right >= rest[2], high = top <= rest[1] && bottom >= rest[3];
+    // Only a part along a whole side can be taken away: the rest has to be a rectangle
+    if (rest[0] >= rest[2] || rest[1] >= rest[3]) rest.fill(0);
+    else if (left < rest[2] && right > rest[0] && top < rest[3] && bottom > rest[1]) {
+      if (wide && high) rest.fill(0);
+      else if (high && left <= rest[0]) rest[0] = right;
+      else if (high && right >= rest[2]) rest[2] = left;
+      else if (wide && top <= rest[1]) rest[1] = bottom;
+      else if (wide && bottom >= rest[3]) rest[3] = top;
+    }
+    rest.forEach((value, i) => emu.memory.writeU32(target + i * 4, value >>> 0));
+    return rest[0] < rest[2] && rest[1] < rest[3] ? 1 : 0;
+  });
   user32.register('UnionRect', 3, () => {
     const dstPtr = emu.readArg(0);
     const src1Ptr = emu.readArg(1);

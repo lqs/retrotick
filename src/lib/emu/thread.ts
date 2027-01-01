@@ -10,7 +10,7 @@ export interface WndProcFrame {
 }
 
 /** A message that waits for the thread of its window; the sender goes on after `reply` */
-export interface SentMessage { wndProc: number; args: [number, number, number, number]; reply: (ret: number) => void }
+export interface SentMessage { wndProc: number; args: number[]; reply: (ret: number) => void }
 
 /** Message and wait state of one guest thread; its registers belong to the CPU backend */
 let lastSuspension = 0;

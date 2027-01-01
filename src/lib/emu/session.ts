@@ -1,5 +1,6 @@
 import type { Emulator } from './emulator';
 import type { Thread } from './thread';
+import { DdeExchange } from './win32/user32/ddeml/exchange';
 import type { WindowInfo } from './win32/user32/types';
 
 /** Window handles are different in every program: each takes its own part of this range, except the first one */
@@ -24,6 +25,8 @@ export class Session {
   /** Messages sent to a program that has not answered yet */
   private unanswered = new Map<Emulator, Set<() => void>>();
 
+  readonly dde = new DdeExchange();
+
   /** A program for 32-bit Windows starts */
   add(emu: Emulator): void {
     if (this.programs.has(emu)) return;
@@ -36,6 +39,7 @@ export class Session {
 
   /** The program has ended */
   remove(emu: Emulator): void {
+    this.dde.remove(emu);
     if (!this.programs.delete(emu)) return;
     for (const [name, { views }] of this.sections) {
       views.delete(emu);
@@ -78,6 +82,11 @@ export class Session {
 
   /** Let another program call the procedure of one of its windows; `answered` gets null when it ended before */
   send(from: Emulator, to: Emulator, wnd: WindowInfo, args: [number, number, number, number], answered: (result: number | null) => void): () => void {
+    return this.call(from, to, to.threads.find(({ id }) => id === wnd.ownerThreadId), wnd.wndProc || to._builtinWndProcW, args, answered);
+  }
+
+  /** Let a thread of another program, the first one by default, call any of its functions, as `send` does */
+  call(from: Emulator, to: Emulator, receiver: Thread | undefined, wndProc: number, args: number[], answered: (result: number | null) => void): () => void {
     this.exchange(from);
     let open = true;
     const waiting = this.unanswered.get(to) ?? new Set();
@@ -93,8 +102,8 @@ export class Session {
     waiting.add(giveUp);
     this.later(to, () => {
       if (!open) return;
-      const thread: Thread | undefined = to.threads.find(({ id }) => id === wnd.ownerThreadId) ?? to.threads[0];
-      if (thread) to.receiveSent(thread, { wndProc: wnd.wndProc || to._builtinWndProcW, args, reply: answer }); else giveUp();
+      const thread: Thread | undefined = receiver ?? to.threads[0];
+      if (thread) to.receiveSent(thread, { wndProc, args, reply: answer }); else giveUp();
     });
     return giveUp;
   }

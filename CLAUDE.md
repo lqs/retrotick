@@ -64,9 +64,9 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `format.ts` — Formatting utilities
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
-- `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
-- `user32/` — accelerators, char-types, clipboard, create-window, cursor, display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, text-output, timer, toolbar, window-long, wndproc
-- `gdi32/` — clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, metafile, palette, pen-line, region, scaling (mapping modes: wrap a handler that draws in `scaled`), select, text, text-out
+- `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, query-memory (VirtualQuery), date-picture, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
+- `user32/` — accelerators, char-types, clipboard, control-colors (WM_CTLCOLOR*), create-window, cursor, ddeml (DDE between programs; `exchange.ts` is shared through the session), display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, text-output, timer, toolbar, window-long, wndproc
+- `gdi32/` — clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, mask-blt, metafile (WMF; `emf-*.ts` enhanced metafiles), palette, path (`path-shape.ts` outlines), pen-line, region, scaling (mapping modes: wrap a handler that draws in `scaled`), select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs; `file-dialog.ts` — IFileOpenDialog and IFileSaveDialog; `file-picker.ts` — what both use; `shell-item.ts` — IShellItem
@@ -82,8 +82,8 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `amstream/` — films (AVI) played through the multimedia streaming interfaces
 - `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed, in workers (`sound-store.ts`). Real instruments (`real-tones.ts`) are added up from partials and noise (`additive.ts`) by the levels in `public/midi/instruments.json` (`measured.ts` explains them); the others come from formulas (`tones.ts`, `waves.ts`)
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
-- `ole32.ts`, `ole/` — COM/OLE: compound files, storages, streams, monikers
-- `oleaut32.ts`, `automation/` — BSTR, VARIANT, safe arrays, type libraries
+- `ole32.ts`, `ole/` — COM/OLE: compound files, storages, streams, monikers, class objects (`class-objects.ts`, those of programs, of libraries in the registry, and our own)
+- `oleaut32.ts`, `automation/` — BSTR, VARIANT, DECIMAL, number and date formats, safe arrays, type libraries, error info, the standard font and picture objects. The Visual Basic runtime stops looking for functions here at the first one that is missing
 - `crt/` — parts of the C runtime: files, time
 - `property-sheet.ts`, `image-list.ts`, `shell-namespace.ts`, `hhctrl.ts`, `lz32.ts`, `sid.ts` — as their names say
 - `setupapi.ts` — INF files (`src/lib/inf-text.ts` reads them, `inf-install.ts` copies files and changes the registry)

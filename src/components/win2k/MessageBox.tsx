@@ -18,6 +18,9 @@ export const MB_ICONQUESTION = 0x20;
 export const MB_ICONWARNING = 0x30;
 export const MB_ICONINFORMATION = 0x40;
 
+/** Which button is the default one */
+const MB_DEFMASK = 0xF00, MB_DEFBUTTON2 = 0x100;
+
 export const IDOK = 1;
 export const IDCANCEL = 2;
 export const IDABORT = 3;
@@ -93,7 +96,10 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
   parentRef?: { current: HTMLDivElement | null };
 }) {
   const buttons = type != null ? getMsgBoxButtons(type) : [{ label: t().ok, id: IDOK }];
-  const defaultId = buttons[0].id;
+  const defaultAt = Math.floor(((type ?? 0) & MB_DEFMASK) / MB_DEFBUTTON2);
+  const [chosen, setChosen] = useState(defaultAt < buttons.length ? defaultAt : 0);
+  /** What Escape and the close button stand for; some questions have to be answered */
+  const closeId = buttons.length === 1 ? buttons[0].id : buttons.find(({ id }) => id === IDCANCEL)?.id;
   const [initialPos, setInitialPos] = useState<{ x: number; y: number } | undefined>(undefined);
   const [visible, setVisible] = useState(false);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -111,6 +117,23 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
     if (initialPos) setVisible(true);
   }, [initialPos]);
 
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKey.current = e => {
+    if (!focused || e.ctrlKey || e.altKey || e.metaKey) return;
+    const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey) ? -1
+      : e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'Tab' ? 1 : 0;
+    e.preventDefault();
+    e.stopImmediatePropagation(); // the window behind does not hear of it
+    if (step) setChosen((chosen + step + buttons.length) % buttons.length);
+    else if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) onDismiss(buttons[chosen].id);
+    else if (!e.repeat && e.key === 'Escape' && closeId !== undefined) onDismiss(closeId);
+  };
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => onKey.current(e);
+    window.addEventListener('keydown', listener, true);
+    return () => window.removeEventListener('keydown', listener, true);
+  }, []);
+
   return (
     <div ref={measureRef} style={{ visibility: visible ? 'visible' : 'hidden', position: 'absolute', font: FONT, minWidth: '280px' }}>
       <Window
@@ -120,7 +143,7 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
         draggable
         initialPos={initialPos}
         flashTrigger={flashTrigger}
-        onClose={() => onDismiss(IDCANCEL)}
+        onClose={() => { if (closeId !== undefined) onDismiss(closeId); }}
       >
         {/* Body */}
         <div style={{ padding: '12px 12px 8px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
@@ -129,9 +152,9 @@ export function MessageBox({ caption, text, type, icon, onDismiss, focused = tru
         </div>
         {/* Buttons */}
         <div style={{ display: 'flex', justifyContent: 'center', gap: '6px', padding: '4px 12px 8px' }}>
-          {buttons.map((btn) => (
+          {buttons.map((btn, i) => (
             <div key={btn.id} style={{ width: '75px', height: '23px', cursor: 'var(--win2k-cursor)' }} onClick={() => onDismiss(btn.id)}>
-              <Button fontCSS={FONT} isDefault={btn.id === defaultId}>{btn.label}</Button>
+              <Button fontCSS={FONT} isDefault={i === chosen}>{btn.label}</Button>
             </div>
           ))}
         </div>

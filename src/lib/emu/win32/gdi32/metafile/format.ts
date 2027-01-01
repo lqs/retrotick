@@ -82,3 +82,11 @@ export function withScratch<T>(emu: Emulator, size: number, use: (addr: number) 
   area.used += wanted;
   try { return use(addr); } finally { area.used -= wanted; }
 }
+
+/** Size of the header and colours of a DIB that is at hand as bytes */
+export function dibHeaderSizeOf(dib: Uint8Array): number {
+  const view = new DataView(dib.buffer, dib.byteOffset, dib.length), header = view.getUint32(0, true);
+  if (header === BITMAPCOREHEADER_SIZE) return header + (view.getUint16(10, true) <= 8 ? (1 << view.getUint16(10, true)) * 3 : 0);
+  const depth = view.getUint16(14, true), masks = header === SIZEOF_BITMAPINFOHEADER && view.getUint32(16, true) === BI_BITFIELDS ? 12 : 0;
+  return header + masks + (view.getUint32(32, true) || (depth <= 8 ? 1 << depth : 0)) * 4;
+}

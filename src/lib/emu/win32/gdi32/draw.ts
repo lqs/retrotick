@@ -5,6 +5,8 @@ import type { PaletteInfo, BitmapInfo, DCInfo } from './types';
 import {
   ALTERNATE, WINDING, PS_INSIDEFRAME, PS_NULL, OPAQUE } from '../types';
 import { isPaletteIndex, getPaletteIdx, resolveColor, ensurePalIndexBuf } from './_helpers';
+import { AD_CLOCKWISE } from './path';
+import { ellipseAngle } from './path-shape';
 import { penLine, penLineWithIndex, selectedPen } from './pen-line';
 import { toCanvasPoint } from './dc-state';
 import { drawWithRop2, R2_COPYPEN } from '../../gdi-rop2';
@@ -286,8 +288,6 @@ export function registerDraw(emu: Emulator): void {
     return before;
   });
 
-  const AD_COUNTERCLOCKWISE = 1;
-
   gdi32.register('SetPolyFillMode', 2, () => {
     const dc = emu.getDC(emu.readArg(0)), mode = emu.readArg(1);
     if (!dc || (mode !== ALTERNATE && mode !== WINDING)) return 0;
@@ -296,7 +296,6 @@ export function registerDraw(emu: Emulator): void {
     return old;
   });
   gdi32.register('GetPolyFillMode', 1, () => emu.getDC(emu.readArg(0))?.polyFillMode ?? ALTERNATE);
-  gdi32.register('SetArcDirection', 2, () => AD_COUNTERCLOCKWISE);
 
   gdi32.register('GetStretchBltMode', 1, () => emu.getDC(emu.readArg(0))?.stretchBltMode ?? BLACKONWHITE);
   gdi32.register('GetTextColor', 1, () => {
@@ -515,11 +514,6 @@ export function registerDraw(emu: Emulator): void {
     return 1;
   });
 
-  // Helper to compute arc angle from reference point
-  function arcAngle(cx: number, cy: number, x: number, y: number): number {
-    return Math.atan2(y - cy, x - cx);
-  }
-
   // Arc(hdc, left, top, right, bottom, xStart, yStart, xEnd, yEnd)
   registerShape('Arc', 9, () => {
     const hdc = emu.readArg(0);
@@ -531,10 +525,10 @@ export function registerDraw(emu: Emulator): void {
     if (!dc) return 0;
     const cx = (left + right) / 2, cy = (top + bottom) / 2;
     const rx = (right - left) / 2, ry = (bottom - top) / 2;
-    const startAngle = arcAngle(cx, cy, xStart, yStart);
-    const endAngle = arcAngle(cx, cy, xEnd, yEnd);
+    const startAngle = ellipseAngle(cx, cy, rx, ry, xStart, yStart);
+    const endAngle = ellipseAngle(cx, cy, rx, ry, xEnd, yEnd);
     dc.ctx.beginPath();
-    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, true);
+    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, dc.arcDirection !== AD_CLOCKWISE);
     const pen = selectedPen(emu, dc);
     if (pen && pen.style !== PS_NULL) {
       dc.ctx.strokeStyle = drawingColor(dc, pen.color);
@@ -556,8 +550,8 @@ export function registerDraw(emu: Emulator): void {
     if (!dc) return 0;
     const cx = (left + right) / 2, cy = (top + bottom) / 2;
     const rx = (right - left) / 2, ry = (bottom - top) / 2;
-    const startAngle = arcAngle(cx, cy, xStart, yStart);
-    const endAngle = arcAngle(cx, cy, xEnd, yEnd);
+    const startAngle = ellipseAngle(cx, cy, rx, ry, xStart, yStart);
+    const endAngle = ellipseAngle(cx, cy, rx, ry, xEnd, yEnd);
     // Draw line from current position to arc start
     const arcStartX = cx + rx * Math.cos(startAngle);
     const arcStartY = cy + ry * Math.sin(startAngle);
@@ -565,7 +559,7 @@ export function registerDraw(emu: Emulator): void {
     dc.ctx.fillStyle = drawingColor(dc, pen?.color ?? 0);
     if (pen && pen.style !== PS_NULL) penLine(dc.ctx, dc.penPosX, dc.penPosY, Math.round(arcStartX), Math.round(arcStartY), pen.width);
     dc.ctx.beginPath();
-    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, true);
+    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, dc.arcDirection !== AD_CLOCKWISE);
     if (pen && pen.style !== PS_NULL) {
       dc.ctx.strokeStyle = drawingColor(dc, pen.color);
       dc.ctx.lineWidth = Math.max(1, pen.width);
@@ -589,11 +583,11 @@ export function registerDraw(emu: Emulator): void {
     if (!dc) return 0;
     const cx = (left + right) / 2, cy = (top + bottom) / 2;
     const rx = (right - left) / 2, ry = (bottom - top) / 2;
-    const startAngle = arcAngle(cx, cy, xStart, yStart);
-    const endAngle = arcAngle(cx, cy, xEnd, yEnd);
+    const startAngle = ellipseAngle(cx, cy, rx, ry, xStart, yStart);
+    const endAngle = ellipseAngle(cx, cy, rx, ry, xEnd, yEnd);
     dc.ctx.beginPath();
     dc.ctx.moveTo(cx, cy);
-    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, true);
+    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, dc.arcDirection !== AD_CLOCKWISE);
     dc.ctx.closePath();
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {
@@ -621,10 +615,10 @@ export function registerDraw(emu: Emulator): void {
     if (!dc) return 0;
     const cx = (left + right) / 2, cy = (top + bottom) / 2;
     const rx = (right - left) / 2, ry = (bottom - top) / 2;
-    const startAngle = arcAngle(cx, cy, xStart, yStart);
-    const endAngle = arcAngle(cx, cy, xEnd, yEnd);
+    const startAngle = ellipseAngle(cx, cy, rx, ry, xStart, yStart);
+    const endAngle = ellipseAngle(cx, cy, rx, ry, xEnd, yEnd);
     dc.ctx.beginPath();
-    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, true);
+    dc.ctx.ellipse(cx, cy, Math.abs(rx), Math.abs(ry), 0, startAngle, endAngle, dc.arcDirection !== AD_CLOCKWISE);
     dc.ctx.closePath();
     const brush = emu.getBrush(dc.selectedBrush);
     if (brush && !brush.isNull) {

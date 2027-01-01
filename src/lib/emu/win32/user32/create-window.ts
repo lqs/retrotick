@@ -1,25 +1,42 @@
 import { SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE } from '../types';
 import { activateChild, changeState, isMdiClient, sendTo } from './mdi-client';
 import { invalidate, invalidateTree, placeOf, takePaint, uncover } from '../../update-area';
-import { windowFromPoint } from './window-from-point';
+import { childFromPoint, windowFromPoint } from './window-from-point';
 import { activateWindow, releaseActivation } from './activation';
 import { type Emulator, getNextCascadePos } from '../../emulator';
 import { restack, SWP_NOZORDER } from './stacking';
 import { destroyWindow } from './destroy-window';
-import type { WindowInfo } from './types';
+import type { WindowInfo, WndClassInfo } from './types';
 import { getClientSize, getNonClientMetrics, clampToMinTrackSize } from './_helpers';
 import { loadMenu } from './menu-data';
 import {
   WM_SHOWWINDOW,
   WM_SIZE, WM_PAINT, WM_DESTROY,
   WS_CHILD, WM_MOVE, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
-  CW_USEDEFAULT,
+  CW_USEDEFAULT, WS_POPUP,
 } from '../types';
 import { promoteOwnedWindow, promoteShownWindow, refreshSecondaryWindow } from './top-level';
 import { prepareCreateStruct, sendCreateMessages } from './create-messages';
 
 /** Extent of windows that leave it to the system: three quarters of the screen */
 const defaultSize = (screen: number) => Math.floor((screen * 3) / 4);
+
+interface Place { x: number; y: number; width: number; height: number }
+
+/** CW_USEDEFAULT: the system chooses for overlapped windows; for the others it stands for zero */
+function defaultPlace(emu: Emulator, cls: WndClassInfo, style: number, { x, y, width, height }: Place): Place {
+  const isDefault = (value: number) => (value | 0) === (CW_USEDEFAULT | 0);
+  if (style & (WS_CHILD | WS_POPUP)) {
+    const orZero = (value: number) => (isDefault(value) ? 0 : value);
+    return { x: orZero(x), y: orZero(y), width: orZero(width), height: orZero(height) };
+  }
+  const cascade = isDefault(x), chosen = (size: number) => isDefault(size) || (cascade && size === 0);
+  const place = cascade && cls.wndProc ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: cascade ? 0 : x, y: 0 };
+  return {
+    x: place.x, y: isDefault(y) ? place.y : y,
+    width: chosen(width) ? defaultSize(emu.screenWidth) : width, height: chosen(height) ? defaultSize(emu.screenHeight) : height,
+  };
+}
 
 export function registerCreateWindow(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -65,20 +82,7 @@ export function registerCreateWindow(emu: Emulator): void {
       return 0;
     }
 
-    // Handle CW_USEDEFAULT — when x is CW_USEDEFAULT for an overlapped window,
-    // Windows uses defaults for all of x, y, width, height
-    if (x === (CW_USEDEFAULT | 0) && !(style & 0x40000000)) {
-      const pos = cls.wndProc ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: 0, y: 0 };
-      x = pos.x;
-      y = y === (CW_USEDEFAULT | 0) ? pos.y : y;
-      if ((width | 0) === (CW_USEDEFAULT | 0) || width === 0) width = defaultSize(emu.screenWidth);
-      if ((height | 0) === (CW_USEDEFAULT | 0) || height === 0) height = defaultSize(emu.screenHeight);
-    } else {
-      if ((width | 0) === (CW_USEDEFAULT | 0)) width = defaultSize(emu.screenWidth);
-      if ((height | 0) === (CW_USEDEFAULT | 0)) height = defaultSize(emu.screenHeight);
-      if (y === (CW_USEDEFAULT | 0)) y = 0;
-    }
-
+    ({ x, y, width, height } = defaultPlace(emu, cls, style, { x, y, width, height }));
 
     const wnd: WindowInfo = {
       hwnd: 0,
@@ -106,7 +110,6 @@ export function registerCreateWindow(emu: Emulator): void {
     console.log(`[WND] CreateWindowExA class="${className}" title="${title}" hwnd=0x${hwnd.toString(16)} pos=${x},${y} size=${width}x${height} parent=0x${hParent.toString(16)} style=0x${style.toString(16)}`);
 
     // Register as child of parent window
-    const WS_POPUP = 0x80000000;
     if (hParent && (style & WS_CHILD)) {
       const parentWnd = emu.handles.get<WindowInfo>(hParent);
       if (parentWnd) {
@@ -166,19 +169,7 @@ export function registerCreateWindow(emu: Emulator): void {
       return 0;
     }
 
-    // Handle CW_USEDEFAULT — when x is CW_USEDEFAULT for an overlapped window,
-    // Windows uses defaults for all of x, y, width, height
-    if (x === (CW_USEDEFAULT | 0) && !(style & WS_CHILD)) {
-      const pos = cls.wndProc ? getNextCascadePos(emu.screenWidth, emu.screenHeight) : { x: 0, y: 0 };
-      x = pos.x;
-      y = y === (CW_USEDEFAULT | 0) ? pos.y : y;
-      if ((width | 0) === (CW_USEDEFAULT | 0) || width === 0) width = defaultSize(emu.screenWidth);
-      if ((height | 0) === (CW_USEDEFAULT | 0) || height === 0) height = defaultSize(emu.screenHeight);
-    } else {
-      if ((width | 0) === (CW_USEDEFAULT | 0)) width = defaultSize(emu.screenWidth);
-      if ((height | 0) === (CW_USEDEFAULT | 0)) height = defaultSize(emu.screenHeight);
-      if (y === (CW_USEDEFAULT | 0)) y = 0;
-    }
+    ({ x, y, width, height } = defaultPlace(emu, cls, style, { x, y, width, height }));
     // Clamp absurd sizes (e.g. from corrupted registry data)
     const maxDim = Math.max(emu.screenWidth, emu.screenHeight, 1024) * 2;
     if (width > maxDim) width = 320;
@@ -224,11 +215,9 @@ export function registerCreateWindow(emu: Emulator): void {
     if ((!hParent || hParent === 0) && width > 0 && height > 0 && emu.mainWindow === 0) {
       emu.promoteToMainWindow(hwnd, wnd);
     }
-    const WS_POPUP_CW = 0x80000000;
-    const WS_CHILD_CW = 0x40000000;
-    if (emu.mainWindow !== 0 && !(style & WS_CHILD_CW) && !(style & WS_POPUP_CW) && width > 0 && height > 0) {
+    if (emu.mainWindow !== 0 && !(style & WS_CHILD) && !(style & WS_POPUP) && width > 0 && height > 0) {
       const curMain = emu.handles.get<WindowInfo>(emu.mainWindow);
-      if (curMain && (curMain.style & WS_POPUP_CW) && (!curMain.visible || curMain.width === 0 || curMain.height === 0)) {
+      if (curMain && (curMain.style & WS_POPUP) && (!curMain.visible || curMain.width === 0 || curMain.height === 0)) {
         console.log(`[WND] Replacing popup mainWindow 0x${emu.mainWindow.toString(16)} with overlapped 0x${hwnd.toString(16)}`);
         emu.promoteToMainWindow(hwnd, wnd);
       }
@@ -277,17 +266,16 @@ export function registerCreateWindow(emu: Emulator): void {
       wnd.minimized = false; wnd.maximized = false;
     }
 
-    const WS_POPUP_SW = 0x80000000;
     promoteShownWindow(emu, hwnd, wnd);
 
     // When the mainWindow (popup/splash) is hidden, find the next overlapped window to promote
-    if (!wnd.visible && hwnd === emu.mainWindow && (wnd.style & WS_POPUP_SW)) {
+    if (!wnd.visible && hwnd === emu.mainWindow && (wnd.style & WS_POPUP)) {
       console.log(`[WND] mainWindow 0x${hwnd.toString(16)} hidden, looking for next overlapped window`);
       emu.mainWindow = 0;
       // Find the best overlapped visible window to promote
       for (const [h, candidate] of emu.handles.findByType('window') as [number, WindowInfo][]) {
         if (candidate && candidate.visible && candidate.width > 0 && candidate.height > 0
-            && !(candidate.style & WS_CHILD) && !(candidate.style & WS_POPUP_SW)
+            && !(candidate.style & WS_CHILD) && !(candidate.style & WS_POPUP)
             && candidate.wndProc) {
           console.log(`[WND] Promoting overlapped 0x${h.toString(16)} class="${candidate.classInfo?.className}" as new mainWindow`);
           emu.promoteToMainWindow(h, candidate);
@@ -578,22 +566,9 @@ export function registerCreateWindow(emu: Emulator): void {
     return 1;
   });
   user32.register('WindowFromPoint', 2, () => windowFromPoint(emu, emu.readArg(0) | 0, emu.readArg(1) | 0));
-  user32.register('ChildWindowFromPoint', 3, () => {
-    const hwnd = emu.readArg(0);
-    const x = emu.readArg(1);
-    const y = emu.readArg(2);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd?.children) {
-      for (const [, childHwnd] of wnd.children) {
-        const child = emu.handles.get<WindowInfo>(childHwnd);
-        if (!child || (child.style & 0x10000000) === 0) continue; // WS_VISIBLE
-        if (x >= child.x && x < child.x + child.width && y >= child.y && y < child.y + child.height) {
-          return childHwnd;
-        }
-      }
-    }
-    return hwnd; // no child at point, return parent
-  });
+  const childAt = (skip: () => number) => () => childFromPoint(emu, emu.readArg(0), emu.readArg(1) | 0, emu.readArg(2) | 0, skip());
+  user32.register('ChildWindowFromPoint', 3, childAt(() => 0));
+  user32.register('ChildWindowFromPointEx', 4, childAt(() => emu.readArg(3)));
   user32.register('GetWindowThreadProcessId', 2, () => {
     const hwnd = emu.readArg(0);
     const pidPtr = emu.readArg(1);

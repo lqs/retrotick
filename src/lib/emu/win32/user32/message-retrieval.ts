@@ -4,6 +4,7 @@ import { drawOwnerButton, isOwnerDrawButton } from '../../emu-render';
 import { emuCompleteThunk } from '../../emu-exec';
 import { takePaint } from '../../update-area';
 import { MWMO_WAITALL, PM_REMOVE, WM_PAINT, WM_QUIT } from '../types';
+import { paintPlainControl } from './control-colors';
 import { runMessageHooks } from './hooks';
 import { writeMsgStruct } from './_helpers';
 
@@ -62,6 +63,7 @@ export function registerMessageRetrieval(emu: Emulator): void {
         }
       } else {
         wnd.needsPaint = false;
+        if (wnd.visible) paintPlainControl(emu, wnd);
       }
     }
     return null;
@@ -203,7 +205,8 @@ export function registerMessageRetrieval(emu: Emulator): void {
     if (emu.messageQueue.length > 0 || emu.sentWaiting) return 1;
     // If any window needs repainting, return immediately so PeekMessage can synthesize WM_PAINT
     const mustPaint = () => [...emu.handles.findByType('window') as [number, WindowInfo][]].some(([, wnd]) => wnd?.needsPaint && wnd.wndProc && emu.isOwnWindow(wnd));
-    if (mustPaint()) return 1;
+    // (but not more of them than it gives in one go: the others come after a pause)
+    if (emu._paintSynthBudget > 0 && mustPaint()) return 1;
     // Queue is empty — wait for a message or next frame
     const stackBytes = emu._currentThunkStackBytes;
     emu.waitingForMessage = true;

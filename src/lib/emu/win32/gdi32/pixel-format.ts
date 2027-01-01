@@ -1,5 +1,5 @@
 import type { Emulator } from '../../emulator';
-import { getPixelFormat, presentGL, setPixelFormat, PIXEL_FORMAT_DOUBLE_BUFFERED, PIXEL_FORMAT_SINGLE_BUFFERED } from '../gl-present';
+import { getPixelFormat, setPixelFormat, swapBuffers, PIXEL_FORMAT_DOUBLE_BUFFERED, PIXEL_FORMAT_SINGLE_BUFFERED } from '../gl-present';
 
 const SIZEOF_PIXELFORMATDESCRIPTOR = 40;
 const PFD_DOUBLEBUFFER = 0x1, PFD_DRAW_TO_WINDOW = 0x4, PFD_DRAW_TO_BITMAP = 0x8, PFD_SUPPORT_OPENGL = 0x20;
@@ -37,5 +37,5 @@ export function registerPixelFormat(emu: Emulator): void {
 
   gdi32.register('SetPixelFormat', 3, () => setPixelFormat(emu, emu.readArg(0), emu.readArg(1)) ? 1 : 0);
   gdi32.register('GetPixelFormat', 1, () => getPixelFormat(emu, emu.readArg(0)));
-  gdi32.register('SwapBuffers', 1, () => { presentGL(emu, emu.readArg(0), true); return 1; });
+  gdi32.register('SwapBuffers', 1, () => swapBuffers(emu, emu.readArg(0)));
 }

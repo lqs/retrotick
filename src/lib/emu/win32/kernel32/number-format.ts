@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import type { LocalePreset } from '../../../regional-settings';
 import { localePreset } from './locale-info';
 
 const ERROR_INSUFFICIENT_BUFFER = 122, ERROR_INVALID_PARAMETER = 87;
@@ -7,7 +8,7 @@ const NUMDIGITS = 0, LEADINGZERO = 4, GROUPING = 8, DECIMALSEP = 12, THOUSANDSEP
 /** NegativeOrder: (1.1) -1.1 - 1.1 1.1- 1.1 - */
 const NEGATIVE_FORMS = [['(', ')'], ['-', ''], ['- ', ''], ['', '-'], ['', ' -']];
 
-interface NumberFormat { digits: number; leadingZero: boolean; groups: number[]; repeat: boolean; decimalSep: string; thousandsSep: string; negativeOrder: number }
+export interface NumberFormat { digits: number; leadingZero: boolean; groups: number[]; repeat: boolean; decimalSep: string; thousandsSep: string; negativeOrder: number }
 
 /** Add one to a string of digits */
 function increment(digits: string): string {
@@ -43,17 +44,17 @@ export function formatNumber(value: string, format: NumberFormat): string | null
   return before + number + after;
 }
 
+/** How numbers are written at a locale */
+export function localeNumberFormat(preset: LocalePreset): NumberFormat {
+  const groups = preset.grouping.split(';').map(Number), repeat = groups[groups.length - 1] === 0;
+  return {
+    digits: Number(preset.iDigits), leadingZero: preset.iLZero !== '0', groups: groups.filter(Boolean), repeat,
+    decimalSep: preset.decimalSep, thousandsSep: preset.thousandsSep, negativeOrder: 1,
+  };
+}
+
 export function registerNumberFormat(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL'), { memory } = emu;
-
-  const localeFormat = (locale: number): NumberFormat => {
-    const preset = localePreset(emu, locale);
-    const groups = preset.grouping.split(';').map(Number), repeat = groups[groups.length - 1] === 0;
-    return {
-      digits: Number(preset.iDigits), leadingZero: preset.iLZero !== '0', groups: groups.filter(Boolean), repeat,
-      decimalSep: preset.decimalSep, thousandsSep: preset.thousandsSep, negativeOrder: 1,
-    };
-  };
 
   // GetNumberFormat(locale, flags, value, format, buffer, size)
   const getNumberFormat = (wide: boolean) => () => {
@@ -65,7 +66,7 @@ export function registerNumberFormat(emu: Emulator): void {
       digits: field(NUMDIGITS), leadingZero: field(LEADINGZERO) !== 0,
       groups: [...grouping].map(Number).filter(Boolean), repeat: !(grouping.length > 1 && grouping.endsWith('0')),
       decimalSep: read(field(DECIMALSEP)), thousandsSep: read(field(THOUSANDSEP)), negativeOrder: field(NEGATIVEORDER),
-    } : localeFormat(emu.readArg(0)));
+    } : localeNumberFormat(localePreset(emu, emu.readArg(0))));
     if (text === null) { emu.lastError = ERROR_INVALID_PARAMETER; return 0; }
     if (size === 0) return text.length + 1;
     if (size <= text.length) { emu.lastError = ERROR_INSUFFICIENT_BUFFER; return 0; }

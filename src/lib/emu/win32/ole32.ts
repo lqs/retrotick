@@ -1,4 +1,7 @@
+import { registerThreadState } from './ole/thread-state';
 import { readGuid } from './ole/com-helpers';
+import { registerClassObjects } from './ole/class-objects';
+import { registerClassRegistry } from './ole/class-registry';
 import { registerClassNames } from './ole/class-names';
 import { registerMonikers } from './ole/monikers';
 import { registerStorage } from './ole/register-storage';
@@ -6,10 +9,11 @@ import { registerUnsupportedOle } from './ole/unsupported';
 import { CLSID_DIRECTMUSIC, createDirectMusicFactory } from './dmusic';
 import { createMultiMediaStreamFactory } from './amstream';
 import { CLSID_AMMULTIMEDIASTREAM } from './amstream/constants';
+import { standardClass } from './automation/standard-objects';
 import { createFileDialogFactory } from './file-dialog';
 import type { Emulator } from '../emulator';
 
-const REGDB_E_CLASSNOTREG = 0x80040154;
+const CLSID_DIRECTSOUND = '47d4d946-62e8-11cf-93bc-444553540000';
 
 export function registerOle32(emu: Emulator): void {
   const ole32 = emu.registerDll('OLE32.DLL');
@@ -22,42 +26,15 @@ export function registerOle32(emu: Emulator): void {
   const createDirectMusic = createDirectMusicFactory(emu);
   const createMultiMediaStream = createMultiMediaStreamFactory(emu);
   const createFileDialog = createFileDialogFactory(emu);
-  ole32.register('CoCreateInstance', 5, () => {
-    const rclsid = emu.readArg(0);
-    const ppv = emu.readArg(4);
-    // Check CLSID for DirectSound: {47D4D946-62E8-11CF-93BC-444553540000}
-    if (rclsid) {
-      const d1 = emu.memory.readU32(rclsid);
-      const d2 = emu.memory.readU16(rclsid + 4);
-      const d3 = emu.memory.readU16(rclsid + 6);
-      if (d1 === 0x47D4D946 && d2 === 0x62E8 && d3 === 0x11CF) {
-        // Create DirectSound via DirectSoundCreate
-        const dsCreate = emu.apiDefs.get('DSOUND.DLL:DirectSoundCreate');
-        if (dsCreate) {
-          // Push args for DirectSoundCreate(NULL, ppv, NULL)
-          const saved0 = emu.memory.readU32(emu.cpu.reg[4] + 4);
-          const saved1 = emu.memory.readU32(emu.cpu.reg[4] + 8);
-          const saved2 = emu.memory.readU32(emu.cpu.reg[4] + 12);
-          emu.memory.writeU32(emu.cpu.reg[4] + 4, 0);     // lpGuid = NULL
-          emu.memory.writeU32(emu.cpu.reg[4] + 8, ppv);   // ppDS
-          emu.memory.writeU32(emu.cpu.reg[4] + 12, 0);    // pUnkOuter = NULL
-          const result = dsCreate.handler(emu);
-          emu.memory.writeU32(emu.cpu.reg[4] + 4, saved0);
-          emu.memory.writeU32(emu.cpu.reg[4] + 8, saved1);
-          emu.memory.writeU32(emu.cpu.reg[4] + 12, saved2);
-          return result;
-        }
-      }
-      if (d1 === CLSID_AMMULTIMEDIASTREAM) return createMultiMediaStream(emu.readArg(3), ppv);
-      const fileDialog = createFileDialog(rclsid, emu.readArg(3), ppv);
-      if (fileDialog !== null) return fileDialog;
-      if (d1 === CLSID_DIRECTMUSIC) return createDirectMusic(emu.readArg(3), ppv);
-    }
-    if (ppv) emu.memory.writeU32(ppv, 0);
-    return REGDB_E_CLASSNOTREG;
+  const createDirectSound = (_: number, result: number) => emu.callApi('DSOUND.DLL:DirectSoundCreate', 0, result, 0);
+  /** Classes that the emulator has itself */
+  registerClassObjects(emu, clsid => {
+    if (clsid === CLSID_DIRECTSOUND) return createDirectSound;
+    const first = parseInt(clsid.slice(0, 8), 16);
+    if (first === CLSID_AMMULTIMEDIASTREAM) return createMultiMediaStream;
+    if (first === CLSID_DIRECTMUSIC) return createDirectMusic;
+    return createFileDialog(clsid) ?? standardClass(emu, clsid);
   });
-  ole32.register('CoRegisterClassObject', 5, () => 0);
-  ole32.register('CoRevokeClassObject', 1, () => 0);
   ole32.register('CoLockObjectExternal', 3, () => 0);
   ole32.register('OleSetClipboard', 1, () => 0);
   ole32.register('OleIsCurrentClipboard', 1, () => 1); // S_FALSE
@@ -142,6 +119,8 @@ export function registerOle32(emu: Emulator): void {
 
   registerStorage(emu);
   registerClassNames(emu);
+  registerClassRegistry(emu);
   registerMonikers(emu);
   registerUnsupportedOle(emu);
+  registerThreadState(emu);
 }

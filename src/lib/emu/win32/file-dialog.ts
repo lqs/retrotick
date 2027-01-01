@@ -1,3 +1,4 @@
+import type { Maker } from './ole/class-objects';
 import type { Emulator } from '../emulator';
 import { ComClass } from './com-class';
 import { pickFile } from './file-picker';
@@ -37,7 +38,7 @@ interface FileDialog {
 }
 
 /** IFileOpenDialog and IFileSaveDialog; returns what CoCreateInstance does for their classes, null for others */
-export function createFileDialogFactory(emu: Emulator): (clsid: number, iid: number, result: number) => number | null {
+export function createFileDialogFactory(emu: Emulator): (clsid: string) => Maker | null {
   const { memory } = emu, arg = (i: number) => emu.readArg(i);
   const items = new ShellItems(emu);
   let nextSink = 1;
@@ -190,9 +191,7 @@ export function createFileDialogFactory(emu: Emulator): (clsid: number, iid: num
       };
     });
 
-  return (clsid, iid, result) => {
-    const wanted = readGuid(emu, clsid), save = wanted === CLSID_FILESAVEDIALOG;
-    if (!save && wanted !== CLSID_FILEOPENDIALOG) return null;
+  const create = (save: boolean): Maker => (iid, result) => {
     const dialog: FileDialog = {
       references: 1, save, main: 0, custom: 0, filters: [], filter: 1,
       options: save ? FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_NOREADONLYRETURN : FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST,
@@ -204,4 +203,5 @@ export function createFileDialogFactory(emu: Emulator): (clsid: number, iid: num
     dialog.references--;
     return answer;
   };
+  return clsid => (clsid === CLSID_FILESAVEDIALOG ? create(true) : clsid === CLSID_FILEOPENDIALOG ? create(false) : null);
 }

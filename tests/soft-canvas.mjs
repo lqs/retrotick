@@ -223,6 +223,12 @@ export class SoftCanvas {
 /** Install SoftCanvas as the global OffscreenCanvas + document.createElement('canvas') mock. */
 export function installSoftCanvas(screenW = 800, screenH = 600) {
   globalThis.OffscreenCanvas = SoftCanvas;
+  globalThis.ImageData ??= class {
+    constructor(data, width, height) {
+      if (typeof data === 'number') [data, width, height] = [new Uint8ClampedArray(data * width * 4), data, width];
+      Object.assign(this, { data, width, height: height ?? data.length / 4 / width });
+    }
+  };
   globalThis.document = {
     createElement: () => new SoftCanvas(screenW, screenH),
     title: '',

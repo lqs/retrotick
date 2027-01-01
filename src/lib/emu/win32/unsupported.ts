@@ -2,7 +2,6 @@ import type { Emulator } from '../emulator';
 
 const INVALID_HANDLE_VALUE = 0xFFFFFFFF, FAILED = 0xFFFFFFFF;
 const ERROR_NO_NETWORK = 1222, ERROR_INVALID_FUNCTION = 1;
-const DMLERR_NO_ERROR = 0;
 const E_HANDLE = 0x80070006, E_NOTIMPL = 0x80004001, S_OK = 0, DWM_E_COMPOSITIONDISABLED = 0x80263001;
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
 
@@ -17,7 +16,6 @@ const CALLS: Record<string, Record<string, [number, number]>> = {
   'GDI32.DLL': {
     GetFontLanguageInfo: [1, 0],
     ExtEscape: [6, 0], ResetDCA: [2, 0], GetKerningPairsA: [3, 0], CreateScalableFontResourceA: [4, 0], EnumObjects: [4, FAILED],
-    GetEnhMetaFileA: [1, 0], BeginPath: [1, 0], EndPath: [1, 0],
   },
   'IMM32.DLL': { ImmCreateContext: [0, 0], ImmDestroyContext: [1, 0], ImmGetDescriptionA: [3, 0], ImmGetVirtualKey: [1, 0xE5], ImmSetStatusWindowPos: [2, 0] },
   'KERNEL32.DLL': { GetLogicalProcessorInformationEx: [3, 0], CreateDirectoryExA: [3, 0], FindFirstChangeNotificationA: [3, INVALID_HANDLE_VALUE], ReadConsoleA: [5, 0], SetProcessWorkingSetSize: [3, 1], SetThreadContext: [2, 0] },
@@ -30,7 +28,6 @@ const CALLS: Record<string, Record<string, [number, number]>> = {
   'USER32.DLL': {
     GetMenuBarInfo: [4, 0], GetMenuInfo: [2, 0], SetMenuInfo: [2, 1], UnregisterHotKey: [2, 1],
     ArrangeIconicWindows: [1, 0], AttachThreadInput: [3, 1], CallMsgFilterA: [2, 0], CallMsgFilterW: [2, 0], ChangeClipboardChain: [2, 1], SetClipboardViewer: [1, 0],
-    DdeFreeDataHandle: [1, 1], DdeFreeStringHandle: [2, 1], DdeGetLastError: [1, DMLERR_NO_ERROR], FreeDDElParam: [2, 1],
     GetClipboardOwner: [0, 0], CreateIconFromResource: [4, 0], CreateIconFromResourceEx: [7, 0],
   },
   'UXTHEME.DLL': {

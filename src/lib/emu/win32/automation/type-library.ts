@@ -1,10 +1,9 @@
 import type { Emulator } from '../../emulator';
 import { searchPath } from '../kernel32/search-path';
-import { decodeMBCS } from '../../memory';
-import type { RegistryValue } from '../../../registry-store';
 import { ComClass } from '../com-class';
 import { readGuid, unknownMethods } from '../ole/com-helpers';
-import { HKEY_CLASSES_ROOT, REG_SZ } from '../types';
+import { readRegistryText, writeRegistryText } from '../ole/registry-text';
+import { HKEY_CLASSES_ROOT } from '../types';
 import { allocBstr } from './bstr';
 import { STANDARD_LIBRARIES, E_NOTIMPL, S_OK, TYPE_E_CANTLOADLIBRARY, TYPE_E_ELEMENTNOTFOUND, TYPE_E_LIBNOTREGISTERED } from './constants';
 import { createTypeInfos } from './type-info';
@@ -12,9 +11,7 @@ import { readTypeLibrary, type TypeLibraryInfo } from './type-library-file';
 
 const IID_ITYPELIB = '00020402-0000-0000-c000-000000000046';
 const SIZEOF_TLIBATTR = 32, MEMBERID_NIL = -1, PRIMARY_LANGUAGE = 0x3FF;
-
-const registryText = ({ data, wide }: RegistryValue): string =>
-  (wide ? String.fromCharCode(...new Uint16Array(data.slice(0, data.length & ~1).buffer)) : decodeMBCS(data)).replace(/\0.*$/s, '');
+const REGKIND_DEFAULT = 0, REGKIND_REGISTER = 1, REGKIND_NONE = 2;
 
 interface TypeLibrary { info: TypeLibraryInfo; references: number }
 
@@ -66,37 +63,39 @@ export function registerTypeLibrary(emu: Emulator): void {
     };
   });
 
-  const load = (name: string, result: number): undefined => {
+  /** A number behind the name of a file chooses one of several libraries in it: C:\\FILE.DLL\\3 */
+  const load = (given: string, result: number, kind = REGKIND_DEFAULT): undefined => {
+    const [, name, number] = /^(.*?)(?:\\(\d+))?$/s.exec(given)!;
     const path = searchPath(emu, name) ?? emu.resolvePath(name), file = emu.fs.findFile(path, emu.additionalFiles), done = emu.suspendCall();
     const data = file ? emu.fs.fetchFileData(file, emu.additionalFiles, path).catch(() => null) : Promise.resolve(null);
     memory.writeU32(result, 0);
     void data.then(buffer => done(() => {
-      const info = buffer && readTypeLibrary(new Uint8Array(buffer));
+      const info = buffer && readTypeLibrary(new Uint8Array(buffer), number ? Number(number) : null);
       if (!info) return TYPE_E_CANTLOADLIBRARY;
+      // Without a request, only a library that was found by its name alone gets registered
+      if (kind === REGKIND_REGISTER || (kind === REGKIND_DEFAULT && !/[\\/:]/.test(name))) register(info, number ? `${path}\\${number}` : path, null);
       memory.writeU32(result, libraries.create({ info, references: 1 }));
       return S_OK;
     }));
   };
   oleaut32.register('LoadTypeLib', 2, () => load(memory.readUTF16String(emu.readArg(0)), emu.readArg(1)));
-  oleaut32.register('LoadTypeLibEx', 3, () => load(memory.readUTF16String(emu.readArg(0)), emu.readArg(2)));
+  oleaut32.register('LoadTypeLibEx', 3, () => load(memory.readUTF16String(emu.readArg(0)), emu.readArg(2), emu.readArg(1)));
 
   // --- HKEY_CLASSES_ROOT\TypeLib\{guid}\version\language\win32 ---
 
   const versionKey = (guid: string, major: number, minor: number) => `TypeLib\\{${guid.toUpperCase()}}\\${major.toString(16)}.${minor.toString(16)}`;
-  const setText = (key: string, text: string) => {
-    const store = emu.registryStore, created = store?.createKey(HKEY_CLASSES_ROOT, key);
-    if (!store || !created) return;
-    store.setValue(created.handle, '', REG_SZ, new Uint8Array(Uint16Array.from(`${text}\0`, unit => unit.charCodeAt(0)).buffer), true);
-    store.closeKey(created.handle);
-  };
-  oleaut32.register('RegisterTypeLib', 3, () => { // (library, path, help folder)
-    const info = libraries.get(emu.readArg(0))?.info;
-    if (!info) return E_NOTIMPL;
+  const setText = (key: string, text: string) => writeRegistryText(emu, HKEY_CLASSES_ROOT, key, text);
+  function register(info: TypeLibraryInfo, path: string, helpFolder: string | null): void {
     const key = versionKey(readGuid(emu, writeGuid(info.guid)), info.major, info.minor);
     setText(key, info.description || info.name);
-    setText(`${key}\\${info.lcid.toString(16)}\\win32`, memory.readUTF16String(emu.readArg(1)));
+    setText(`${key}\\${info.lcid.toString(16)}\\win32`, path);
     setText(`${key}\\FLAGS`, String(info.flags));
-    if (emu.readArg(2)) setText(`${key}\\HELPDIR`, memory.readUTF16String(emu.readArg(2)));
+    if (helpFolder !== null) setText(`${key}\\HELPDIR`, helpFolder);
+  }
+  oleaut32.register('RegisterTypeLib', 3, () => { // (library, path, help folder)
+    const info = libraries.get(emu.readArg(0))?.info, help = emu.readArg(2);
+    if (!info) return E_NOTIMPL;
+    register(info, memory.readUTF16String(emu.readArg(1)), help ? memory.readUTF16String(help) : null);
     return S_OK;
   });
   let scratch = 0;
@@ -108,13 +107,10 @@ export function registerTypeLibrary(emu: Emulator): void {
 
   /** File registered for a library, in the language asked for, its main language, or none */
   const registeredPath = (guid: number, major: number, minor: number, lcid: number): string | null => {
-    const store = emu.registryStore, key = versionKey(readGuid(emu, guid), major, minor);
+    const key = versionKey(readGuid(emu, guid), major, minor);
     for (const language of [lcid, lcid & PRIMARY_LANGUAGE, 0]) {
-      const handle = store?.openKey(HKEY_CLASSES_ROOT, `${key}\\${language.toString(16)}\\win32`);
-      if (!store || !handle) continue;
-      const value = store.queryValue(handle, '');
-      store.closeKey(handle);
-      if (value) return registryText(value);
+      const path = readRegistryText(emu, HKEY_CLASSES_ROOT, `${key}\\${language.toString(16)}\\win32`);
+      if (path !== null) return path;
     }
     return STANDARD_LIBRARIES.find(library => library.guid === readGuid(emu, guid) && library.major === major)?.path ?? null;
   };
@@ -126,7 +122,7 @@ export function registerTypeLibrary(emu: Emulator): void {
   });
   oleaut32.register('LoadRegTypeLib', 5, () => {
     const path = registeredPath(emu.readArg(0), emu.readArg(1) & 0xFFFF, emu.readArg(2) & 0xFFFF, emu.readArg(3));
-    return path === null ? TYPE_E_LIBNOTREGISTERED : load(path, emu.readArg(4));
+    return path === null ? TYPE_E_LIBNOTREGISTERED : load(path, emu.readArg(4), REGKIND_NONE);
   });
   oleaut32.register('UnRegisterTypeLib', 5, () => {
     const key = versionKey(readGuid(emu, emu.readArg(0)), emu.readArg(1) & 0xFFFF, emu.readArg(2) & 0xFFFF);

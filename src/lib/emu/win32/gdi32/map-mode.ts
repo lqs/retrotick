@@ -10,7 +10,7 @@ import {
 type ExtKey = 'windowExt' | 'viewportExt';
 
 /** Logical units per millimetre of the fixed-size mapping modes */
-const UNITS_PER_MM: Record<number, number> = {
+export const UNITS_PER_MM: Record<number, number> = {
   [MM_LOMETRIC]: 10,
   [MM_HIMETRIC]: 100,
   [MM_LOENGLISH]: 100 / 25.4,

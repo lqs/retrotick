@@ -101,8 +101,8 @@ export function polygonShape(polygons: { x: number; y: number }[][], winding: bo
   if (!sides.length) return [];
   const rows = sides.flatMap(([a, b]) => [a.y, b.y]), shape: Shape = [], last = { from: 0 };
   const bottom = rows.reduce((a, b) => Math.max(a, b));
-  for (let y = rows.reduce((a, b) => Math.min(a, b)); y < bottom; y++) {
-    const crossings = sides.filter(([a, b]) => (a.y <= y) !== (b.y <= y))
+  for (let y = Math.floor(rows.reduce((a, b) => Math.min(a, b))); y < bottom; y++) {
+    const crossings = sides.filter(([a, b]) => (a.y <= y + 0.5) !== (b.y <= y + 0.5))
       .map(([a, b]) => ({ x: Math.ceil(a.x + (y + 0.5 - a.y) * (b.x - a.x) / (b.y - a.y) - 0.5), way: a.y < b.y ? 1 : -1 }))
       .sort((a, b) => a.x - b.x);
     const edges: number[] = [];

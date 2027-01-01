@@ -42,6 +42,11 @@ const REG_OPENED_EXISTING_KEY = 2;
 const WINDOWS_KEY = 'Software\\Microsoft\\Windows\\CurrentVersion';
 const WINDOWS_VALUES = { ProgramFilesDir: 'C:\\Program Files', CommonFilesDir: 'C:\\Program Files\\Common Files' };
 
+/** HKEY_CLASSES_ROOT is a view of a key of HKEY_LOCAL_MACHINE: one path for both */
+const CLASSES = 'hkey_local_machine\\software\\classes';
+const redirect = (path: string): string =>
+  (path === CLASSES || path.startsWith(`${CLASSES}\\`) ? `hkey_classes_root${path.slice(CLASSES.length)}` : path);
+
 export class RegistryStore {
   private keys = new Map<string, RegistryKey>();
   private handleToPath = new Map<number, string>();
@@ -60,7 +65,7 @@ export class RegistryStore {
   }
 
   private normalize(path: string): string {
-    return this.clean(path).toLowerCase();
+    return redirect(this.clean(path).toLowerCase());
   }
 
   private ensureKey(path: string): RegistryKey {
@@ -98,7 +103,7 @@ export class RegistryStore {
       let current = parentPath;
       for (const part of parts) {
         const parentKey = this.ensureKey(current);
-        const lower = part.toLowerCase(), next = current + '\\' + lower;
+        const lower = part.toLowerCase(), next = redirect(current + '\\' + lower);
         parentKey.subKeys.add(lower);
         this.ensureKey(next).name ??= part;
         current = next;
@@ -170,12 +175,8 @@ export class RegistryStore {
     // Windows doesn't allow deleting keys with subkeys
     if (key.subKeys.size > 0) return false;
     this.keys.delete(fullPath);
-    // Remove from parent's subKeys
-    const parent = this.keys.get(parentPath);
-    if (parent) {
-      const lastPart = this.normalize(subKey).split('\\').pop()!;
-      parent.subKeys.delete(lastPart);
-    }
+    const cut = fullPath.lastIndexOf('\\');
+    this.keys.get(fullPath.slice(0, cut))?.subKeys.delete(fullPath.slice(cut + 1));
     this.onChange?.();
     return true;
   }
@@ -235,7 +236,8 @@ export class RegistryStore {
         }
       }
       const subKeys = new Set<string>(entry.subKeys || []);
-      this.keys.set(path, { name: entry.name, values, subKeys });
+      const at = redirect(path), known = this.keys.get(at); // both views of the classes may have been saved
+      this.keys.set(at, known ? { name: known.name, values: new Map([...values, ...known.values]), subKeys: new Set([...subKeys, ...known.subKeys]) } : { name: entry.name, values, subKeys });
     }
     // Ensure root keys exist
     for (const path of ROOT_HANDLES.values()) {

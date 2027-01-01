@@ -1,3 +1,4 @@
+import type { ControlColors } from './control-colors';
 import type { ToolbarState } from './toolbar';
 import type { InternalMenuItem } from './menu-data';
 import type { Shape } from '../gdi32/region-shape';
@@ -163,6 +164,8 @@ export interface WindowInfo {
   _wmSizeNest?: number;
   /** Per-control canvas for custom drawing (overlay companion canvas) */
   domCanvas?: HTMLCanvasElement;
+  /** Colors that the program chose for a control which the page shows */
+  colors?: ControlColors;
   /** DOM input/textarea element for EDIT controls (clipboard operations) */
   domInput?: HTMLTextAreaElement | HTMLInputElement;
   // Scroll bar state (SB_HORZ=0, SB_VERT=1)

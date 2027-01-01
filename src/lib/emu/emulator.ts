@@ -122,6 +122,7 @@ export interface ControlOverlay {
   scroll?: ScrollBarView;
   tabSelectedIndex?: number;
   bgColor?: string;
+  textColor?: string;
   /** The program draws the content, on the canvas below */
   selfPainted?: boolean;
   /** True if this is an MDI child window (should render with title bar/frame) */

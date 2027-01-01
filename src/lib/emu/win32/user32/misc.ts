@@ -42,44 +42,25 @@ export function registerMisc(emu: Emulator): void {
     return emu.handles.alloc('brush', { color, isNull: false });
   });
 
-  // MessageBoxA
-  user32.register('MessageBoxA', 4, () => {
-    const _hwnd = emu.readArg(0);
-    const textPtr = emu.readArg(1);
-    const captionPtr = emu.readArg(2);
-    const type = emu.readArg(3);
-
-    const text = textPtr ? emu.memory.readCString(textPtr) : '';
-    const caption = captionPtr ? emu.memory.readCString(captionPtr) : '';
-    console.log(`[MessageBoxA] "${caption}": ${text} (type=0x${type.toString(16)})`);
-
+  const messageBox = (text: string, caption: string, type: number): undefined => {
+    console.log(`[MessageBox] "${caption}": ${text} (type=0x${type.toString(16)})`);
     const complete = emu.suspendCall(true);
-    emu.showMessageBox(caption, text, type, result => {
-      complete(() => result);
-    });
+    emu.showMessageBox(caption, text, type, result => complete(() => result));
     return undefined;
-  });
-
-  // MessageBoxW
-  user32.register('MessageBoxW', 4, () => {
-    const _hwnd = emu.readArg(0);
-    const textPtr = emu.readArg(1);
-    const captionPtr = emu.readArg(2);
-    const type = emu.readArg(3);
-
-    const text = textPtr ? emu.memory.readUTF16String(textPtr) : '';
-    const caption = captionPtr ? emu.memory.readUTF16String(captionPtr) : '';
-    console.log(`[MessageBoxW] "${caption}": ${text} (type=0x${type.toString(16)})`);
-
-    const complete = emu.suspendCall(true);
-    emu.showMessageBox(caption, text, type, result => {
-      complete(() => result);
+  };
+  for (const wide of [false, true]) {
+    const suffix = wide ? 'W' : 'A';
+    const read = (at: number): string => (!at ? '' : wide ? emu.memory.readUTF16String(at) : emu.memory.readCString(at));
+    /** A text, or the number of one in the resources */
+    const readOrLoad = (at: number): string => (at && at < 0x10000 ? emu.loadStringResource(at) ?? '' : read(at));
+    const show = () => messageBox(read(emu.readArg(1)), read(emu.readArg(2)), emu.readArg(3)); // (owner, text, caption, type)
+    user32.register(`MessageBox${suffix}`, 4, show);
+    user32.register(`MessageBoxEx${suffix}`, 5, show); // and the language of the buttons
+    user32.register(`MessageBoxIndirect${suffix}`, 1, () => { // MSGBOXPARAMS: size, owner, instance, text, caption, style
+      const [text, caption, style] = [12, 16, 20].map(offset => emu.memory.readU32(emu.readArg(0) + offset));
+      return messageBox(readOrLoad(text), readOrLoad(caption), style);
     });
-    return undefined;
-  });
-
-  // MessageBoxEx: one more argument, the language of the buttons
-  for (const suffix of ['A', 'W']) user32.register(`MessageBoxEx${suffix}`, 5, emu.apiDefs.get(`USER32.DLL:MessageBox${suffix}`)!.handler);
+  }
 
   user32.register('MessageBeep', 1, () => 1);
 
@@ -641,25 +622,9 @@ export function registerMisc(emu: Emulator): void {
   // ExitWindowsEx(uFlags, dwReserved) → BOOL
   user32.register('ExitWindowsEx', 2, () => 1);
 
-  // DDEML stubs
-  user32.register('DdeInitializeA', 4, () => {
-    // Return DMLERR_SYS_ERROR (0x400F) — DDE not available
-    const pidInstPtr = emu.readArg(0);
-    if (pidInstPtr) emu.memory.writeU32(pidInstPtr, 0);
-    return 0x400F;
-  });
-  user32.register('DdeUninitialize', 1, () => 1);
-  user32.register('DdeConnect', 4, () => 0); // NULL = failure
   // CopyIcon(hIcon) → HICON — just return the same handle
   user32.register('CopyIcon', 1, () => emu.readArg(0));
 
-  user32.register('DdeDisconnect', 1, () => 1);
-  user32.register('DdeCreateStringHandleA', 3, () => 0);
-  user32.register('DdeNameService', 4, () => 0);
-  user32.register('DdeClientTransaction', 8, () => 0);
-  user32.register('DdeAccessData', 2, () => 0);
-  user32.register('DdeUnaccessData', 1, () => 1);
-  user32.register('DdeQueryStringA', 5, () => 0);
 
   // SetWinEventHook(eventMin, eventMax, hmodWinEventProc, pfnWinEventProc, idProcess, idThread, dwFlags) → HWINEVENTHOOK
   user32.register('SetWinEventHook', 7, () => emu.handles.alloc('wineventhook', {}));

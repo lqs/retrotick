@@ -443,7 +443,7 @@ export function Window({
           position: 'relative',
           ...(clientW != null ? { width: `${clientW}px` } : {}),
           ...(clientH != null ? { height: `${clientH}px` } : {}),
-          overflow: 'hidden',
+          overflow: 'clip',
           marginTop: hasCaption ? '1px' : '0',
           display: minimized ? 'none' : 'block',
           lineHeight: 1,

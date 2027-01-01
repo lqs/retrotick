@@ -1,3 +1,4 @@
+import type { PathInfo } from './path';
 import type { Shape } from './region-shape';
 export interface DCInfo {
   canvas: HTMLCanvasElement | OffscreenCanvas;
@@ -36,6 +37,9 @@ export interface DCInfo {
   viewportExtX?: number;
   viewportExtY?: number;
   polyFillMode?: number;
+  arcDirection?: number;
+  miterLimit?: number;
+  path?: PathInfo;
   stretchBltMode?: number;
   brushOrgX?: number;
   brushOrgY?: number;
@@ -56,7 +60,7 @@ export interface DCInfo {
 export type SavedDC = Pick<DCInfo,
   'brushOrgX' | 'brushOrgY' | 'textCharExtra' | 'selectedPen' | 'selectedBrush' | 'selectedFont' | 'textColor' | 'bkColor' | 'bkMode'
   | 'penPosX' | 'penPosY' | 'rop2' | 'textAlign' | 'mapMode' | 'windowOrgX' | 'windowOrgY'
-  | 'viewportOrgX' | 'viewportOrgY' | 'stretchBltMode' | 'polyFillMode'
+  | 'viewportOrgX' | 'viewportOrgY' | 'stretchBltMode' | 'polyFillMode' | 'arcDirection' | 'miterLimit' | 'path'
   | 'windowExtX' | 'windowExtY' | 'viewportExtX' | 'viewportExtY' | 'clipSavedAt' | 'clip'>;
 
 export interface RegionInfo { shape: Shape }

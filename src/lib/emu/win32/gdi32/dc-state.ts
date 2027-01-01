@@ -26,7 +26,7 @@ export function reapplyOffset(dc: DCInfo): void {
 
 type OrgKey = 'windowOrg' | 'viewportOrg';
 
-function moveOrigin(dc: DCInfo, key: OrgKey, x: number, y: number): void {
+export function moveOrigin(dc: DCInfo, key: OrgKey, x: number, y: number): void {
   const before = dcOffset(dc);
   dc[`${key}X`] = x;
   dc[`${key}Y`] = y;
@@ -97,7 +97,7 @@ export function registerDCState(emu: Emulator): void {
     const {
       selectedPen, selectedBrush, selectedFont, textColor, bkColor, bkMode, brushOrgX, brushOrgY, textCharExtra,
       penPosX, penPosY, rop2, textAlign, mapMode,
-      windowOrgX, windowOrgY, viewportOrgX, viewportOrgY, stretchBltMode, polyFillMode,
+      windowOrgX, windowOrgY, viewportOrgX, viewportOrgY, stretchBltMode, polyFillMode, arcDirection, miterLimit, path,
       windowExtX, windowExtY, viewportExtX, viewportExtY, clipSavedAt, clip,
     } = dc;
     saveState(dc);
@@ -106,7 +106,7 @@ export function registerDCState(emu: Emulator): void {
     return stack.push({
       selectedPen, selectedBrush, selectedFont, textColor, bkColor, bkMode, brushOrgX, brushOrgY, textCharExtra,
       penPosX, penPosY, rop2, textAlign, mapMode,
-      windowOrgX, windowOrgY, viewportOrgX, viewportOrgY, stretchBltMode, polyFillMode,
+      windowOrgX, windowOrgY, viewportOrgX, viewportOrgY, stretchBltMode, polyFillMode, arcDirection, miterLimit, path: path && { ...path, points: path.points.map(point => ({ ...point })) },
       windowExtX, windowExtY, viewportExtX, viewportExtY, clipSavedAt, clip,
     });
   });

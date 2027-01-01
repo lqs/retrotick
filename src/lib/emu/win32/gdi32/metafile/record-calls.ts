@@ -1,6 +1,7 @@
 import type { Emulator } from '../../../emulator';
 import { encodeMBCS } from '../../../memory';
 import type { DCInfo } from '../types';
+import { bitmapDib, programDib } from './dib-data';
 import {
   ETO_CLIPPED, ETO_GLYPH_INDEX, ETO_OPAQUE,
   META_ARC, META_CHORD, META_DIBBITBLT, META_DIBSTRETCHBLT, META_ELLIPSE, META_EXCLUDECLIPRECT, META_EXTFLOODFILL, META_EXTTEXTOUT,
@@ -143,25 +144,25 @@ export function recordCalls(emu: Emulator, find: FindRecorder, recorders: () => 
   }, 'USER32.DLL');
 
   // Pictures
-  const picture = (to: Recorder, hdc: number) => {
+  const picture = (hdc: number) => {
     const bitmap = emu.handles.get<DCInfo>(hdc)?.selectedBitmap;
-    return bitmap ? to.bitmap(bitmap) : null;
+    return bitmap ? bitmapDib(emu, bitmap) : null;
   };
   hook('BitBlt', (to, arg) => {
-    const dib = picture(to, arg(5));
+    const dib = picture(arg(5));
     if (dib) to.add(META_DIBBITBLT, [...long(arg(8)), arg(7), arg(6), arg(4), arg(3), arg(2), arg(1)], dib);
     else to.add(META_DIBBITBLT, [...long(arg(8)), arg(7), arg(6), 0, arg(4), arg(3), arg(2), arg(1)]);
   });
   hook('StretchBlt', (to, arg) => {
-    const dib = picture(to, arg(5));
+    const dib = picture(arg(5));
     if (dib) to.add(META_DIBSTRETCHBLT, [...long(arg(10)), arg(9), arg(8), arg(7), arg(6), arg(4), arg(3), arg(2), arg(1)], dib);
   });
   hook('StretchDIBits', (to, arg) => {
     const [x, y, width, height, sourceX, sourceY, sourceWidth, sourceHeight, bits, info, usage, rop] = Array.from({ length: 12 }, (_, i) => arg(i + 1));
-    to.add(META_STRETCHDIB, [...long(rop || SRCCOPY), usage, sourceHeight, sourceWidth, sourceY, sourceX, height, width, y, x], to.dib(info, bits, usage));
+    to.add(META_STRETCHDIB, [...long(rop || SRCCOPY), usage, sourceHeight, sourceWidth, sourceY, sourceX, height, width, y, x], programDib(emu, info, bits, usage));
   });
   hook('SetDIBitsToDevice', (to, arg) => {
     const [x, y, width, height, sourceX, sourceY, first, lines, bits, info, usage] = Array.from({ length: 11 }, (_, i) => arg(i + 1));
-    to.add(META_SETDIBTODEV, [usage, lines, first, sourceY, sourceX, height, width, y, x], to.dib(info, bits, usage));
+    to.add(META_SETDIBTODEV, [usage, lines, first, sourceY, sourceX, height, width, y, x], programDib(emu, info, bits, usage));
   });
 }

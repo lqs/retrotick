@@ -2,6 +2,7 @@ import { intersect, isEmpty, subtract, type Box } from './rect-list';
 import { isToolbar } from './win32/user32/toolbar';
 import { isPaintedStatusBar, isStatusBar } from './win32/user32/status-bar';
 import { invalidate } from './update-area';
+import { controlColors } from './win32/user32/control-colors';
 import type { Emulator, ControlOverlay } from './emulator';
 import { pixelBaseline } from '../gdi';
 import { moveBy, restoreState, saveState } from './window-surface';
@@ -11,33 +12,9 @@ import { SB_CTL, SB_HORZ, SB_VERT, SCROLL_BAR_SIZE, isPaintedListView, scrollBar
 import { clientInset, clientSize, getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
 import { secondaryWindows, isSecondaryWindow } from './win32/user32/top-level';
 import {
-  WM_ERASEBKGND, WM_CTLCOLORSTATIC, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
+  WM_ERASEBKGND, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
   WS_CLIPCHILDREN, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED,
 } from './win32/types';
-
-/** Send WM_CTLCOLORSTATIC to parent and return CSS color string if a valid brush is returned */
-function getCtlColorStatic(emu: Emulator, child: WindowInfo, childHwnd: number): string | undefined {
-  const parentWnd = emu.handles.get<WindowInfo>(child.parent);
-  if (!parentWnd?.wndProc) return undefined;
-  // Win16 (NE) wndProcs are 16-bit segmented addresses — can't call via callWndProc (32-bit)
-  if (emu.isNE) return undefined;
-  // wParam = HDC (use 0 as placeholder), lParam = child window handle
-  const result = emu.callWndProc(parentWnd.wndProc, child.parent, WM_CTLCOLORSTATIC, 0, childHwnd);
-  if (!result) return undefined;
-  // For dialog procs: return value is TRUE, actual brush is in DWL_MSGRESULT (extraBytes[0..3])
-  let hBrush = result;
-  if (result === 1 && parentWnd.extraBytes && parentWnd.extraBytes.length >= 4) {
-    const msgResult = parentWnd.extraBytes[0] | (parentWnd.extraBytes[1] << 8) |
-      (parentWnd.extraBytes[2] << 16) | (parentWnd.extraBytes[3] << 24);
-    if (msgResult) hBrush = msgResult >>> 0;
-  }
-  const brush = emu.getBrush(hBrush);
-  if (brush && !brush.isNull) {
-    const r = brush.color & 0xFF, g = (brush.color >> 8) & 0xFF, b = (brush.color >> 16) & 0xFF;
-    return `rgb(${r},${g},${b})`;
-  }
-  return undefined;
-}
 
 /** Coverage from which a pixel belongs to a glyph that is drawn without smoothing */
 const HALF_COVERED = 112;
@@ -207,10 +184,9 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
       if (!left.length) continue;
       overlay.uncovered = left;
     }
-    if (cn === 'STATIC') {
-      const bg = getCtlColorStatic(emu, child, childHwnd);
-      if (bg) overlay.bgColor = bg;
-    }
+    const colors = cn === 'STATIC' ? controlColors(emu, child) : child.colors;
+    if (colors?.background) overlay.bgColor = colors.background;
+    if (colors?.text) overlay.textColor = colors.text;
     if (child.treeItems) overlay.treeItems = Array.from(child.treeItems.values());
     if (child.treeSelectedItem !== undefined) overlay.treeSelectedItem = child.treeSelectedItem;
     if (child.treeImageList) {

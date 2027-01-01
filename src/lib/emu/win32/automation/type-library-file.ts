@@ -17,13 +17,14 @@ export interface TypeLibraryInfo {
   name: string; description: string; helpFile: string; helpContext: number; types: TypeSummary[];
 }
 
-/** The library itself, or the one in the resources of a DLL or EXE */
-function libraryData(file: Uint8Array): Uint8Array | null {
+/** The library itself, or the one in the resources of a DLL or EXE: the first, or that with the given number */
+function libraryData(file: Uint8Array, resource: number | null): Uint8Array | null {
   const magic = new DataView(file.buffer, file.byteOffset, file.length).getUint32(0, true);
   if (magic === MSFT || magic === SLTG) return file;
   if ((magic & 0xFFFF) !== 0x5A4D) return null;
   const buffer = file.slice().buffer, pe = parsePE(buffer);
-  const found = pe.resources?.find(type => type.typeName?.toUpperCase() === 'TYPELIB')?.entries[0]?.languages[0];
+  const all = pe.resources?.find(type => type.typeName?.toUpperCase() === 'TYPELIB')?.entries;
+  const found = (resource === null ? all?.[0] : all?.find(({ id }) => id === resource))?.languages[0];
   return found && !pe.isNE ? file.subarray(rvaToFileOffset(found.dataRva, pe.sections)).subarray(0, found.dataSize) : null;
 }
 
@@ -93,9 +94,9 @@ function readSegmented(data: Uint8Array, view: DataView): TypeLibraryInfo {
   };
 }
 
-export function readTypeLibrary(file: Uint8Array): TypeLibraryInfo | null {
+export function readTypeLibrary(file: Uint8Array, resource: number | null = null): TypeLibraryInfo | null {
   try {
-    const data = libraryData(file);
+    const data = libraryData(file, resource);
     if (!data) return null;
     const view = new DataView(data.buffer, data.byteOffset, data.length);
     return view.getUint32(0, true) === SLTG ? readChained(data, view) : readSegmented(data, view);

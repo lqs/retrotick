@@ -4,6 +4,8 @@ import {
   DISP_E_BADVARTYPE, DISP_E_TYPEMISMATCH, S_OK, SIZEOF_VARIANT, VARIANT_DATA, VT, VT_ARRAY, VT_BYREF, VT_TYPEMASK,
 } from './constants';
 import { msToOleDate, oleDateToMs, readNumber, readScalar, writeConverted, writeNumber } from './convert';
+import { decimalText, readDecimal } from './decimal';
+import { localePreset } from '../kernel32/locale-info';
 import { copyArray, destroyArray } from './safe-array';
 
 const ADD_REF = 1, RELEASE = 2;
@@ -36,10 +38,13 @@ function duplicate(emu: Emulator, from: number, to: number): number {
   return isObject(type) ? content : 0;
 }
 
+/** A DECIMAL fills the whole variant, with the type in its unused first word */
+export const dataPlace = (variant: number, type: number): number => (type === VT.DECIMAL ? variant : variant + VARIANT_DATA);
+
 /** Type and place of the data, also of a variant that only refers to it */
 export function variantData(emu: Emulator, variant: number): { type: number; at: number } {
   const type = emu.memory.readU16(variant), at = variant + VARIANT_DATA;
-  if (!(type & VT_BYREF)) return { type, at };
+  if (!(type & VT_BYREF)) return { type, at: dataPlace(variant, type) };
   const referred = emu.memory.readU32(at);
   return (type & VT_TYPEMASK) === VT.VARIANT ? variantData(emu, referred) : { type: type & ~VT_BYREF, at: referred };
 }
@@ -63,8 +68,9 @@ export function registerVariant(emu: Emulator): void {
   oleaut32.register('VariantCopyInd', 2, () => { // (to, from): the data themselves in place of a reference
     const to = emu.readArg(0), { type, at } = variantData(emu, emu.readArg(1));
     const source = emu.allocHeap(SIZEOF_VARIANT);
+    const size = type === VT.DECIMAL ? SIZEOF_VARIANT : type === VT.R8 || type === VT.DATE || type === VT.CY ? 8 : 4;
+    memory.copyFrom(dataPlace(source, type), memory.slice(at, size).slice());
     memory.writeU16(source, type);
-    memory.copyFrom(source + VARIANT_DATA, memory.slice(at, type === VT.R8 || type === VT.DATE || type === VT.CY ? 8 : 4).slice());
     if (to !== emu.readArg(1)) dropContent(emu, to);
     return callUnknown(emu, duplicate(emu, source, to), ADD_REF, S_OK);
   });
@@ -74,18 +80,19 @@ export function registerVariant(emu: Emulator): void {
     const result = emu.allocHeap(SIZEOF_VARIANT);
     let status: number = S_OK, added = 0;
     if (type === wanted || (isObject(type) && wanted === VT.UNKNOWN)) {
+      memory.copyFrom(dataPlace(result, type), memory.slice(at, type === VT.DECIMAL ? SIZEOF_VARIANT : 8).slice());
       memory.writeU16(result, wanted);
-      memory.copyFrom(result + VARIANT_DATA, memory.slice(at, 8).slice());
-      if (to === from && at === from + VARIANT_DATA) { memory.writeU16(to, wanted); return S_OK; }
+      if (to === from && at === dataPlace(from, type)) { memory.writeU16(to, wanted); return S_OK; }
       const copy = emu.allocHeap(SIZEOF_VARIANT);
       added = duplicate(emu, result, copy);
       memory.copyFrom(result, memory.slice(copy, SIZEOF_VARIANT).slice());
     } else {
-      const value = readScalar(emu, type, at);
+      const text = type === VT.DECIMAL && wanted === VT.BSTR ? decimalText(readDecimal(emu, at)).replace('.', localePreset(emu, locale).decimalSep) : null;
+      const value = text ?? readScalar(emu, type, at);
       if (value === null) return DISP_E_TYPEMISMATCH;
       status = wanted === VT.EMPTY || wanted === VT.NULL ? DISP_E_TYPEMISMATCH
         : type === VT.EMPTY && wanted === VT.BSTR ? writeConverted(emu, VT.BSTR, '', wanted, result + VARIANT_DATA, locale)
-          : writeConverted(emu, type, value, wanted, result + VARIANT_DATA, locale);
+          : writeConverted(emu, type, value, wanted, dataPlace(result, wanted), locale);
       memory.writeU16(result, wanted);
     }
     if (status !== S_OK) return status;

@@ -4,7 +4,7 @@ import {
   WHITE_BRUSH, LTGRAY_BRUSH, GRAY_BRUSH, DKGRAY_BRUSH, BLACK_BRUSH, NULL_BRUSH,
   WHITE_PEN, BLACK_PEN, NULL_PEN,
   SYSTEM_FONT, OEM_FIXED_FONT, DEFAULT_GUI_FONT, DEFAULT_PALETTE, DC_BRUSH, DC_PEN,
-  OBJ_PEN, OBJ_BRUSH, OBJ_DC, OBJ_PAL, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_MEMDC,
+  OBJ_PEN, OBJ_BRUSH, OBJ_DC, OBJ_PAL, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_MEMDC, OBJ_METAFILE, OBJ_ENHMETAFILE,
   PS_SOLID, PS_NULL,
 } from '../types';
 import { STOCK_BASE } from './_helpers';
@@ -128,6 +128,7 @@ export function registerSelect(emu: Emulator): void {
 
   const objectTypes: Record<string, number> = {
     pen: OBJ_PEN, brush: OBJ_BRUSH, palette: OBJ_PAL, font: OBJ_FONT, bitmap: OBJ_BITMAP, region: OBJ_REGION,
+    metafile: OBJ_METAFILE, enhmetafile: OBJ_ENHMETAFILE,
   };
   gdi32.register('GetObjectType', 1, () => {
     const handle = emu.readArg(0);
@@ -154,6 +155,7 @@ export function registerSelect(emu: Emulator): void {
     if (objType === OBJ_BRUSH) return dc.selectedBrush || 0;
     if (objType === OBJ_FONT) return dc.selectedFont || STOCK_BASE + SYSTEM_FONT;
     if (objType === OBJ_BITMAP) return dc.selectedBitmap || 0;
+    if (objType === OBJ_PAL) return dc.selectedPalette || STOCK_BASE + DEFAULT_PALETTE;
     return 0;
   });
 }

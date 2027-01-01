@@ -93,7 +93,7 @@ function createBitmap(emu: Emulator, dib: Uint8Array, section: boolean, bits?: n
 }
 
 /** The same from the contents of a .bmp file */
-function createBitmapFromFile(emu: Emulator, file: Uint8Array, section: boolean): number {
+export function createBitmapFromFile(emu: Emulator, file: Uint8Array, section: boolean): number {
   const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
   if (file.length < SIZEOF_BITMAPFILEHEADER + SIZEOF_BITMAPCOREHEADER || view.getUint16(0, true) !== BITMAP_SIGNATURE) return 0;
   return createBitmap(emu, file.subarray(SIZEOF_BITMAPFILEHEADER), section, view.getUint32(10, true) - SIZEOF_BITMAPFILEHEADER);

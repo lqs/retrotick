@@ -1,3 +1,4 @@
+import { paintControl } from './control-colors';
 import { statusBarMessage } from './status-bar';
 import { mdiClientMessage } from './mdi-client';
 import { listViewMessage } from './list-view';
@@ -1206,10 +1207,11 @@ export function registerMessage(emu: Emulator): void {
     const hwnd = emu.readArg(0), message = emu.readArg(1);
     const answer = handleBuiltinMessage(hwnd, message, emu.readArg(2), emu.readArg(3), wide);
     if (answer !== null) return answer;
-    // The page draws the control, so nothing is left to be painted
+    // The page draws the control
     const wnd = message === WM_PAINT ? emu.handles.get<WindowInfo>(hwnd) : null;
-    if (wnd) validate(wnd);
-    return 0;
+    if (!wnd) return 0;
+    validate(wnd);
+    return paintControl(emu, wnd);
   };
   emu._builtinWndProc = builtinWndProc;
 
@@ -1378,14 +1380,6 @@ export function registerMessage(emu: Emulator): void {
   user32.register('PostMessageW', 4, emu.apiDefs.get('USER32.DLL:PostMessageA')?.handler!);
 
   user32.register('GetMessageTime', 0, () => (Date.now() & 0xFFFFFFFF) >>> 0);
-
-  // DDE message functions
-  user32.register('ReuseDDElParam', 5, () => {
-    const lParam = emu.readArg(0);
-    return lParam; // just pass through
-  });
-
-  user32.register('UnpackDDElParam', 4, () => 1);
 
   user32.register('InSendMessage', 0, () => (emu.currentThread?.sentDepth ? 1 : 0)); // from another thread
 

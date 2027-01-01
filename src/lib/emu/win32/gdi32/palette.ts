@@ -46,8 +46,9 @@ export function registerPalette(emu: Emulator): void {
     const nEntries = emu.readArg(2);
     const lpEntries = emu.readArg(3);
     const pal = emu.handles.get<PaletteInfo>(hPal);
-    if (!pal || !lpEntries) return 0;
-    const count = Math.min(nEntries, pal.count - iStart);
+    if (!pal) return 0;
+    if (!lpEntries) return pal.count;
+    const count = Math.max(0, Math.min(nEntries, pal.count - iStart));
     for (let i = 0; i < count; i++) {
       const si = (iStart + i) * 4;
       emu.memory.writeU8(lpEntries + i * 4, pal.entries[si]);

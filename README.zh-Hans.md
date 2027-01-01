@@ -2,7 +2,7 @@
 
 # RetroTick
 
-[English](./README.md) | <a lang="fr" href="./README.fr.md">Français</a> | <a lang="ja" href="./README.ja.md">日本語</a>
+<a lang="en" href="./README.md">English</a> | <a lang="fr" href="./README.fr.md">Français</a> | <b>简体中文</b> | <a lang="ja" href="./README.ja.md">日本語</a>
 
 <img src="./docs/screenshots/desktop.webp" width="100%" alt="Half-Life、帝国时代、三维弹球、爵士兔 2 和波斯王子在同一个浏览器标签页里同时运行" />
 

@@ -1,6 +1,6 @@
 # RetroTick
 
-<a lang="fr" href="./README.fr.md">Français</a> | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a> | <a lang="ja" href="./README.ja.md">日本語</a>
+<b>English</b> | <a lang="fr" href="./README.fr.md">Français</a> | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a> | <a lang="ja" href="./README.ja.md">日本語</a>
 
 <img src="./docs/screenshots/desktop.webp" width="100%" alt="Half-Life, Age of Empires, 3D Pinball, Jazz Jackrabbit 2 and Prince of Persia running at the same time in one browser tab" />
 

@@ -2,7 +2,7 @@
 
 # RetroTick
 
-[English](./README.md) | <a lang="fr" href="./README.fr.md">Français</a> | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a>
+<a lang="en" href="./README.md">English</a> | <a lang="fr" href="./README.fr.md">Français</a> | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a> | <b>日本語</b>
 
 <img src="./docs/screenshots/desktop.webp" width="100%" alt="Half-Life、Age of Empires、3D ピンボール、Jazz Jackrabbit 2、プリンス・オブ・ペルシャを 1 つのタブで同時に実行した画面" />
 

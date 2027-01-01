@@ -2,7 +2,7 @@
 
 # RetroTick
 
-[English](./README.md) | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a> | <a lang="ja" href="./README.ja.md">日本語</a>
+<a lang="en" href="./README.md">English</a> | <b>Français</b> | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a> | <a lang="ja" href="./README.ja.md">日本語</a>
 
 <img src="./docs/screenshots/desktop.webp" width="100%" alt="Half-Life, Age of Empires, 3D Pinball, Jazz Jackrabbit 2 et Prince of Persia en même temps dans un seul onglet" />
 

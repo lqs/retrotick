@@ -69,7 +69,7 @@ export function surfaceSize(emu: Emulator, dc: DCInfo): { cw: number; ch: number
   return { cw: dc.canvas.width, ch: dc.canvas.height };
 }
 
-/** Mapping modes and coordinate conversion. Drawing follows the origins, but not (yet) the scale. */
+/** Mapping modes and coordinate conversion; scaling.ts applies them to what is drawn */
 export function registerMapMode(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
 

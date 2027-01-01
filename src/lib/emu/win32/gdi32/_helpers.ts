@@ -1,5 +1,6 @@
 import { decodeMBCS, encodingOfCodePage, getAnsiCodePage } from '../../memory';
 import type { PaletteInfo, DCInfo } from './types';
+import { scaleOf } from './scaling';
 import { makeFont, type GdiFont, FW_NORMAL } from '../../../gdi';
 import type { Emulator } from '../../emulator';
 
@@ -114,7 +115,10 @@ export function getDCFont(emu: Emulator, hdc: number): GdiFont {
     underline?: boolean; strikeout?: boolean; faceName?: string; charset?: number;
   }>(dc.selectedFont);
   if (!stored) return makeFont({ onBitmap: true, codePage: getAnsiCodePage() });
-  const height = stored.height ?? -13;
+  let height = stored.height ?? -13;
+  // The size is in logical units, but stock fonts have the same size at every scale
+  const scale = dc.selectedFont < STOCK_BASE ? Math.abs(scaleOf(dc).y) : 1;
+  if (height && scale !== 1) height = Math.sign(height) * Math.max(1, Math.round(Math.abs(height) * scale));
   return makeFont({
     height,
     weight: stored.weight ?? FW_NORMAL,

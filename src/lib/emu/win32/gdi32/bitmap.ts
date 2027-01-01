@@ -243,14 +243,15 @@ export function registerBitmap(emu: Emulator): void {
     const destH = emu.readArg(4) | 0;
     const xSrc = emu.readArg(5) | 0;
     const ySrcDib = emu.readArg(6) | 0;
-    const srcW = emu.readArg(7) | 0;
-    const srcH = emu.readArg(8) | 0;
+    // Where only one of the two sizes is negative the picture is mirrored
+    const signedW = emu.readArg(7) | 0, signedH = emu.readArg(8) | 0;
+    const srcW = Math.abs(signedW), srcH = Math.abs(signedH);
     const bitsPtr = emu.readArg(9);
     const bmiPtr = emu.readArg(10);
-    const fuUsage = emu.readArg(11);
+    const fuUsage = emu.readArg(11), rop = emu.readArg(12) || SRCCOPY;
 
     const dc = emu.getDC(hdc);
-    if (!dc || !bitsPtr || !bmiPtr || destW <= 0 || destH <= 0 || srcW <= 0 || srcH <= 0) return 0;
+    if (!dc || !bitsPtr || !bmiPtr || !destW || !destH || !srcW || !srcH) return 0;
 
     // Convert the lower-left-origin source Y to a top-origin Y
     const absHeight = Math.abs(emu.memory.readI32(bmiPtr + 8));
@@ -258,14 +259,14 @@ export function registerBitmap(emu: Emulator): void {
     const img = decodeDibRegion(hdc, dc, bmiPtr, bitsPtr, fuUsage, xSrc, Math.max(0, ySrcTop), srcW, srcH);
     if (!img) return 0;
 
-    if (img.width === destW && img.height === destH) {
+    if (img.width === destW && img.height === destH && signedW > 0 && signedH > 0 && rop === SRCCOPY) {
       dcPutImageData(dc, img, xDest, yDest);
     } else {
       const tmp = new OffscreenCanvas(img.width, img.height);
-      const tctx = tmp.getContext('2d')!;
-      tctx.putImageData(img, 0, 0);
-      disableSmoothing(dc.ctx);
-      dc.ctx.drawImage(tmp, 0, 0, img.width, img.height, xDest, yDest, destW, destH);
+      tmp.getContext('2d')!.putImageData(img, 0, 0);
+      const mirrored = (size: number, signed: number) => ({ start: signed < 0 ? size - 1 : 0, size: signed < 0 ? -size : size });
+      const across = mirrored(img.width, signedW), down = mirrored(img.height, signedH);
+      stretchBlt(dc, { x: xDest, y: yDest, width: destW, height: destH }, tmp, { x: across.start, y: down.start, width: across.size, height: down.size }, rop);
     }
     emu.syncDCToCanvas(hdc);
     return img.height;

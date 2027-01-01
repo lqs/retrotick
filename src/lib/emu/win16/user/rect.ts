@@ -1,7 +1,5 @@
 import type { Emulator, Win16Module } from '../../emulator';
 import type { Win16UserHelpers } from './index';
-import { fillRectWithBrush } from '../gdi-helpers';
-import { drawWithRop2, R2_NOT } from '../../gdi-rop2';
 
 // Win16 USER module — Rectangle operations
 
@@ -111,51 +109,6 @@ export function registerWin16UserRect(emu: Emulator, user: Win16Module, h: Win16
     }
     return 0;
   }, 80);
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Ordinal 81: FillRect(hDC, lpRect_ptr, hBrush) — 8 bytes (2+4+2)
-  // ───────────────────────────────────────────────────────────────────────────
-  user.register('FillRect', 8, () => {
-    const [hDC, lpRect, hBrush] = emu.readPascalArgs16([2, 4, 2]);
-    const dc = emu.getDC(hDC);
-    if (dc && lpRect) {
-      const r = h.readRect(lpRect);
-      fillRectWithBrush(emu, dc, hBrush, r.left, r.top, r.right - r.left, r.bottom - r.top);
-      emu.syncDCToCanvas(hDC);
-    }
-    return 1;
-  }, 81);
-
-  // Ordinal 82: InvertRect(hDC, lpRect_ptr) — 6 bytes
-  user.register('InvertRect', 6, () => {
-    const [hDC, lpRect] = emu.readPascalArgs16([2, 4]);
-    const dc = emu.getDC(hDC);
-    if (dc && lpRect) {
-      const r = h.readRect(lpRect);
-      drawWithRop2(dc, R2_NOT, () => dc.ctx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top), r);
-      emu.syncDCToCanvas(hDC);
-    }
-    return 1;
-  }, 82);
-
-  // Ordinal 83: FrameRect(hDC, lpRect_ptr, hBrush) — 8 bytes (2+4+2)
-  // Draws a border one unit wide just inside the rectangle
-  user.register('FrameRect', 8, () => {
-    const [hDC, lpRect, hBrush] = emu.readPascalArgs16([2, 4, 2]);
-    const dc = emu.getDC(hDC);
-    if (dc && lpRect) {
-      const r = h.readRect(lpRect);
-      const w = r.right - r.left, height = r.bottom - r.top;
-      if (w > 0 && height > 0) {
-        fillRectWithBrush(emu, dc, hBrush, r.left, r.top, w, 1);
-        fillRectWithBrush(emu, dc, hBrush, r.left, r.bottom - 1, w, 1);
-        fillRectWithBrush(emu, dc, hBrush, r.left, r.top, 1, height);
-        fillRectWithBrush(emu, dc, hBrush, r.right - 1, r.top, 1, height);
-        emu.syncDCToCanvas(hDC);
-      }
-    }
-    return 1;
-  }, 83);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 244: EqualRect(lprc1, lprc2) — 8 bytes (4+4)

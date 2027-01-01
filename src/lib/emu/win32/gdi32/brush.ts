@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import type { BitmapInfo, BrushInfo, DCInfo, PenInfo } from './types';
 import { decodeDib } from '../../../pe/decode-dib';
-import { DIB_PAL_COLORS } from '../types';
+import { DIB_PAL_COLORS, PS_GEOMETRIC } from '../types';
 import { hatchPattern } from './brush-fill';
 import { dibColors } from './dib-colors';
 import { packedDib } from './dib-pixels';
@@ -31,9 +31,9 @@ export function registerBrush(emu: Emulator): void {
 
   gdi32.register('CreatePen', 3, () => {
     const style = emu.readArg(0);
-    const width = emu.readArg(1);
+    const width = Math.abs(emu.readArg(1) | 0);
     const color = emu.readArg(2);
-    const pen: PenInfo = { style, width: Math.max(1, width), color };
+    const pen: PenInfo = { style, width, color };
     return emu.handles.alloc('pen', pen);
   });
 
@@ -41,7 +41,7 @@ export function registerBrush(emu: Emulator): void {
     const ptr = emu.readArg(0);
     // LOGPEN: lopnStyle (UINT), lopnWidth (POINT), lopnColor (COLORREF)
     const style = emu.memory.readU32(ptr);
-    const width = Math.max(1, emu.memory.readI32(ptr + 4));
+    const width = Math.abs(emu.memory.readI32(ptr + 4));
     const color = emu.memory.readU32(ptr + 12);
     const pen: PenInfo = { style, width, color };
     return emu.handles.alloc('pen', pen);
@@ -53,7 +53,7 @@ export function registerBrush(emu: Emulator): void {
     const brushPtr = emu.readArg(2);
     // Read LOGBRUSH: lbStyle (DWORD), lbColor (COLORREF), lbHatch (ULONG_PTR)
     const color = brushPtr ? emu.memory.readU32(brushPtr + 4) : 0;
-    const pen: PenInfo = { style, width: Math.max(1, width), color };
+    const pen: PenInfo = { style, width: Math.max(1, width), color, cosmetic: !(style & PS_GEOMETRIC) };
     return emu.handles.alloc('pen', pen);
   });
 

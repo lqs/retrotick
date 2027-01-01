@@ -1,5 +1,7 @@
 import { startPaint } from './update-region';
 import { brushFill } from '../gdi32/brush-fill';
+import { scaled } from '../gdi32/scaling';
+import { drawWithRop2, R2_NOT } from '../../gdi-rop2';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
 import { getFrameDC, releaseFrameDC } from '../../frame-dc';
@@ -12,6 +14,9 @@ import { drawFrameControl } from './frame-control';
 
 const BF_ADJUST = 0x2000, DFCS_ADJUSTRECT = 0x2000;
 const EDGE_WIDTH = 2;
+const PATCOPY = 0x00F00021;
+/** The numbers of the system colors plus one stand for brushes */
+const SYSTEM_BRUSHES = 30;
 
 export function registerPaint(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -59,7 +64,7 @@ export function registerPaint(emu: Emulator): void {
   });
 
   // FillRect (USER32, not GDI32)
-  user32.register('FillRect', 3, () => {
+  user32.register('FillRect', 3, scaled(emu, '.F.', () => {
     const hdc = emu.readArg(0);
     const rectPtr = emu.readArg(1);
     const hBrush = emu.readArg(2);
@@ -73,7 +78,7 @@ export function registerPaint(emu: Emulator): void {
     const bottom = emu.memory.readI32(rectPtr + 12);
 
     // FillRect supports system color index + 1 as hBrush (e.g. COLOR_BTNFACE+1 = 16)
-    const color = hBrush > 0 && hBrush <= 30 ? SYS_COLORS[hBrush - 1] : undefined;
+    const color = hBrush > 0 && hBrush <= SYSTEM_BRUSHES ? SYS_COLORS[hBrush - 1] : undefined;
     const brush = color === undefined ? emu.getBrush(hBrush) : { color, isNull: false };
     if (brush && !brush.isNull) {
       dc.ctx.fillStyle = brushFill(dc, brush);
@@ -81,58 +86,32 @@ export function registerPaint(emu: Emulator): void {
       emu.syncDCToCanvas(hdc);
     }
     return 1;
-  });
+  }));
 
-  user32.register('FrameRect', 3, () => {
-    const hdc = emu.readArg(0);
-    const rectPtr = emu.readArg(1);
-    const hBrush = emu.readArg(2);
-
-    const dc = emu.getDC(hdc);
-    if (!dc) return 0;
-
-    const left = emu.memory.readI32(rectPtr);
-    const top = emu.memory.readI32(rectPtr + 4);
-    const right = emu.memory.readI32(rectPtr + 8);
-    const bottom = emu.memory.readI32(rectPtr + 12);
-
-    const brush = emu.getBrush(hBrush);
-    if (brush && !brush.isNull) {
-      const r = brush.color & 0xFF;
-      const g = (brush.color >> 8) & 0xFF;
-      const b = (brush.color >> 16) & 0xFF;
-      dc.ctx.strokeStyle = `rgb(${r},${g},${b})`;
-      dc.ctx.lineWidth = 1;
-      dc.ctx.strokeRect(left + 0.5, top + 0.5, right - left - 1, bottom - top - 1);
-      emu.syncDCToCanvas(hdc);
+  user32.register('FrameRect', 3, () => { // (dc, rectangle, brush): a frame one logical unit wide
+    const hdc = emu.readArg(0), { left, top, right, bottom } = readRect(emu.readArg(1)), given = emu.readArg(2);
+    if (!emu.getDC(hdc)) return 0;
+    if (right <= left || bottom <= top) return 0;
+    const brush = given > 0 && given <= SYSTEM_BRUSHES ? emu.callApi('USER32.DLL:GetSysColorBrush', given - 1) : given;
+    if (!emu.getBrush(brush)) return 0;
+    const old = emu.callApi('GDI32.DLL:SelectObject', hdc, brush);
+    for (const [x, y, width, height] of [[left, top, right - left, 1], [left, bottom - 1, right - left, 1], [left, top, 1, bottom - top], [right - 1, top, 1, bottom - top]]) {
+      emu.callApi('GDI32.DLL:PatBlt', hdc, x, y, width, height, PATCOPY);
     }
+    emu.callApi('GDI32.DLL:SelectObject', hdc, old);
     return 1;
   });
 
-  user32.register('InvertRect', 2, () => {
-    const hdc = emu.readArg(0);
-    const rectPtr = emu.readArg(1);
-
-    const dc = emu.getDC(hdc);
+  user32.register('InvertRect', 2, scaled(emu, '.F', () => {
+    const hdc = emu.readArg(0), dc = emu.getDC(hdc), rect = readRect(emu.readArg(1));
     if (!dc) return 0;
-
-    const left = emu.memory.readI32(rectPtr);
-    const top = emu.memory.readI32(rectPtr + 4);
-    const right = emu.memory.readI32(rectPtr + 8);
-    const bottom = emu.memory.readI32(rectPtr + 12);
-
-    const w = right - left, h = bottom - top;
-    if (w > 0 && h > 0) {
-      const imgData = dc.ctx.getImageData(left, top, w, h);
-      const d = imgData.data;
-      for (let i = 0; i < d.length; i += 4) {
-        d[i] = 255 - d[i]; d[i+1] = 255 - d[i+1]; d[i+2] = 255 - d[i+2];
-      }
-      dc.ctx.putImageData(imgData, left, top);
+    const width = rect.right - rect.left, height = rect.bottom - rect.top;
+    if (width > 0 && height > 0) {
+      drawWithRop2(dc, R2_NOT, () => dc.ctx.fillRect(rect.left, rect.top, width, height), rect);
       emu.syncDCToCanvas(hdc);
     }
     return 1;
-  });
+  }));
 
   const readRect = (address: number): Rect => ({
     left: emu.memory.readI32(address), top: emu.memory.readI32(address + 4),
@@ -141,7 +120,7 @@ export function registerPaint(emu: Emulator): void {
   const writeRect = (address: number, r: Rect): void =>
     [r.left, r.top, r.right, r.bottom].forEach((value, i) => emu.memory.writeU32(address + i * 4, value >>> 0));
 
-  user32.register('DrawEdge', 4, () => {
+  user32.register('DrawEdge', 4, scaled(emu, '.B..', () => {
     const hdc = emu.readArg(0);
     const rectPtr = emu.readArg(1);
     const flags = emu.readArg(3);
@@ -151,9 +130,9 @@ export function registerPaint(emu: Emulator): void {
     if (flags & BF_ADJUST) writeRect(rectPtr, inner);
     emu.syncDCToCanvas(hdc);
     return 1;
-  });
+  }));
 
-  user32.register('DrawFrameControl', 4, () => {
+  user32.register('DrawFrameControl', 4, scaled(emu, '.B..', () => {
     const hdc = emu.readArg(0);
     const rectPtr = emu.readArg(1);
     const state = emu.readArg(3);
@@ -166,7 +145,7 @@ export function registerPaint(emu: Emulator): void {
     }
     emu.syncDCToCanvas(hdc);
     return 1;
-  });
+  }));
 
   user32.register('DrawAnimatedRects', 4, () => 1);
 

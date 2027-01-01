@@ -20,6 +20,7 @@ import { registerClip } from './clip';
 import { registerRegion } from './region';
 import { registerPixelFormat } from './pixel-format';
 import { registerPalette } from './palette';
+import { registerScaling } from './scaling';
 import { registerMetafile } from './metafile/index';
 
 export type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './types';
@@ -46,5 +47,6 @@ export function registerGdi32(emu: Emulator): void {
   registerRegion(emu);
   registerPixelFormat(emu);
   registerPalette(emu);
+  registerScaling(emu);
   registerMetafile(emu);
 }

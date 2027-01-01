@@ -347,6 +347,8 @@ export const PS_SOLID = 0;
 export const PS_DASH = 1;
 export const PS_DOT = 2;
 export const PS_NULL = 5;
+export const PS_INSIDEFRAME = 6;
+export const PS_GEOMETRIC = 0x10000;
 
 // IDC_ cursors
 export const IDC_ARROW = 32512;

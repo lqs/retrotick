@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { syncCanvasToDib } from '../../emu-window';
+import { inPixels, sizeInPixels, toDrawing } from '../gdi32/scaling';
 import type { BitmapInfo } from '../gdi32/types';
 import { COLOR_BTNHIGHLIGHT, COLOR_BTNSHADOW, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, SM_CXICON, SYS_COLORS } from '../types';
 import { drawIcon } from './icon';
@@ -32,9 +33,10 @@ export function registerDrawState(emu: Emulator): void {
   for (const wide of [false, true]) {
     user32.register(`DrawState${wide ? 'W' : 'A'}`, 10, () => { // (dc, brush, callback, data, more data, x, y, width, height, flags)
       const [hdc, hbrush, callback, data, more] = [0, 1, 2, 3, 4].map(i => emu.readArg(i)), flags = emu.readArg(9), type = flags & 0xF;
-      const x = emu.readArg(5) | 0, y = emu.readArg(6) | 0, dc = emu.getDC(hdc);
-      let width = emu.readArg(7) | 0, height = emu.readArg(8) | 0;
+      const dc = emu.getDC(hdc);
       if (!dc) return 0;
+      const { x, y } = toDrawing(dc, emu.readArg(5) | 0, emu.readArg(6) | 0);
+      let { x: width, y: height } = sizeInPixels(dc, emu.readArg(7) | 0, emu.readArg(8) | 0);
 
       const isText = type === DST_TEXT || type === DST_PREFIXTEXT;
       const text = !isText || !data ? '' : (wide ? memory.readUTF16String(data) : memory.readCString(data)).slice(0, more || undefined);
@@ -43,7 +45,7 @@ export function registerDrawState(emu: Emulator): void {
         const DT_CALCRECT = 0x400;
         rect ||= emu.allocHeap(16);
         [0, 0, width, height].forEach((edge, i) => memory.writeU32(rect + i * 4, edge));
-        drawText(emu, hdc, text, rect, format | (measure ? DT_CALCRECT : 0));
+        inPixels(dc, () => drawText(emu, hdc, text, rect, format | (measure ? DT_CALCRECT : 0)));
         if (measure) { width ||= memory.readI32(rect + 8); height ||= memory.readI32(rect + 12); }
       };
       const bitmap = type === DST_BITMAP ? emu.handles.get<BitmapInfo>(data) : null;
@@ -70,7 +72,7 @@ export function registerDrawState(emu: Emulator): void {
         return drawn;
       };
       if (isText) writeText(false);
-      else if (type === DST_ICON) drawIcon(emu, hdc, 0, 0, data, width, height);
+      else if (type === DST_ICON) inPixels(dc, () => drawIcon(emu, hdc, 0, 0, data, width, height));
       else if (bitmap) dc.ctx.drawImage(bitmap.canvas, 0, 0, width, height);
       else if (type === DST_COMPLEX && callback) return emu.tailCall(callback, [hdc, data, more, width, height], drawn => finish(drawn ? 1 : 0));
       return finish(1);

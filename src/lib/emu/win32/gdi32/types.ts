@@ -25,6 +25,8 @@ export interface DCInfo {
   textJustBreakCount?: number;
   textJustBreakExtra?: number;
   mapMode?: number;
+  /** A drawing function runs whose coordinates are already in pixels, see scaling.ts */
+  inPixels?: boolean;
   windowOrgX?: number;
   windowOrgY?: number;
   windowExtX?: number;
@@ -77,8 +79,11 @@ export interface BitmapInfo {
 
 export interface PenInfo {
   style: number;
+  /** In logical units; 0: one pixel, whatever the scale */
   width: number;
   color: number;
+  /** One pixel wide, whatever the scale */
+  cosmetic?: boolean;
 }
 
 export interface BrushInfo {

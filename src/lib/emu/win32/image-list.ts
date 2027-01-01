@@ -2,6 +2,7 @@ import type { Emulator } from '../emulator';
 import { combineMask, type IconImage } from '../../pe/decode-icon';
 import { dibSectionPixels } from '../emu-window';
 import type { BitmapInfo, DCInfo } from './gdi32/types';
+import { inPixels, sizeInPixels, toDrawing } from './gdi32/scaling';
 import { drawIcon, imageFromBitmaps, type IconInfo } from './user32/icon';
 
 const ILD_BLEND25 = 2, ILD_BLEND50 = 4, ILD_MASK = 0x10, ILD_OVERLAYMASK = 0x0F00;
@@ -92,7 +93,12 @@ export function drawPicture(ctx: DCInfo['ctx'], picture: IconImage, x: number, y
 function draw(emu: Emulator, handle: number, index: number, hdc: number, x: number, y: number, dx: number, dy: number, background: number, style: number): number {
   const list = imageList(emu, handle), picture = list?.pictures[index], dc = emu.getDC(hdc);
   if (!list || !picture || !dc) return 0;
-  const width = dx || list.cx, height = dy || list.cy, back = background === CLR_DEFAULT ? list.background : background;
+  const at = toDrawing(dc, x, y), size = sizeInPixels(dc, dx || list.cx, dy || list.cy);
+  return inPixels(dc, () => drawAt(emu, dc, list, picture, hdc, at.x, at.y, size.x, size.y, background, style));
+}
+
+function drawAt(emu: Emulator, dc: DCInfo, list: ImageList, picture: IconImage, hdc: number, x: number, y: number, width: number, height: number, background: number, style: number): number {
+  const back = background === CLR_DEFAULT ? list.background : background;
   if (back !== CLR_NONE && !(style & 1)) {
     dc.ctx.fillStyle = `rgb(${back & 0xFF},${back >> 8 & 0xFF},${back >> 16 & 0xFF})`;
     dc.ctx.fillRect(x, y, width, height);
@@ -106,8 +112,8 @@ function draw(emu: Emulator, handle: number, index: number, hdc: number, x: numb
   drawIcon(emu, hdc, x, y, icon, width, height);
   emu.handles.free(icon);
   dc.ctx.restore();
-  const overlay = list.overlays[(style & ILD_OVERLAYMASK) >> 8];
-  return overlay === undefined ? 1 : draw(emu, handle, overlay, hdc, x, y, dx, dy, CLR_NONE, 1);
+  const overlay = list.pictures[list.overlays[(style & ILD_OVERLAYMASK) >> 8]];
+  return overlay ? drawAt(emu, dc, list, overlay, hdc, x, y, width, height, CLR_NONE, 1) : 1;
 }
 
 export function registerImageList(emu: Emulator): void {

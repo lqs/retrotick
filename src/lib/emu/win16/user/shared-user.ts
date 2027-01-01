@@ -13,6 +13,7 @@ import { registerInputState } from '../../win32/user32/input-state';
 import { registerMenu } from '../../win32/user32/menu';
 import { menuFromTemplate } from '../../win32/user32/menu-data';
 import { registerMisc } from '../../win32/user32/misc';
+import { registerPaint } from '../../win32/user32/paint';
 import { grayed, registerTextOutput, tabbedText } from '../../win32/user32/text-output';
 import type { WindowInfo } from '../../win32/user32/types';
 import { registerUpdateRegion } from '../../win32/user32/update-region';
@@ -48,7 +49,8 @@ const SHARED: Shared[] = [
   // Keyboard and caret
   [106, 'GetKeyState', 'w'], [222, 'GetKeyboardState', 'p'], [223, 'SetKeyboardState', 'p'], [249, 'GetAsyncKeyState', 'w'], [335, 'GetInputState', ''],
   [163, 'CreateCaret', 'hhss'], [164, 'DestroyCaret', ''], [165, 'SetCaretPos', 'ss'], [166, 'HideCaret', 'h'], [167, 'ShowCaret', 'h'], [183, 'GetCaretPos', 'o'],
-  [466, 'DrawFocusRect', 'hR'],
+  // Drawing
+  [81, 'FillRect', 'hRh'], [82, 'InvertRect', 'hR'], [83, 'FrameRect', 'hRh'], [466, 'DrawFocusRect', 'hR'],
 ];
 
 /** Load a menu from the resources of a program or library; 0 when there is none with that name */
@@ -59,7 +61,7 @@ export function loadMenu16(emu: Emulator, instance: number, name: number): numbe
 
 export function registerSharedUser(emu: Emulator, user: Win16Module): void {
   const { memory } = emu, scratch = new Scratch(emu);
-  for (const register of [registerCreateWindow, registerDialog, registerInput, registerInputState, registerMenu, registerMisc, registerTextOutput, registerUpdateRegion]) register(emu);
+  for (const register of [registerCreateWindow, registerDialog, registerInput, registerInputState, registerMenu, registerMisc, registerPaint, registerTextOutput, registerUpdateRegion]) register(emu);
   registerShared(emu, user, 'USER32.DLL', scratch, SHARED);
 
   user.register('LoadMenu', 6, () => {

@@ -4,21 +4,36 @@
 
 [English](./README.md) | <a lang="fr" href="./README.fr.md">Français</a> | <a lang="ja" href="./README.ja.md">日本語</a>
 
-在浏览器标签页里运行老的 Windows 和 DOS 程序。把 `.exe` 拖进页面就能启动，背后没有 Windows，也不用安装任何东西。
+<img src="./docs/screenshots/desktop.webp" width="100%" alt="Half-Life、帝国时代、三维弹球、爵士兔 2 和波斯王子在同一个浏览器标签页里同时运行" />
 
-### [retrotick.com](https://retrotick.com/)
+**图中运行的都是原版程序。** Half-Life、帝国时代、三维弹球、爵士兔 2 和波斯王子在同一个浏览器标签页里同时运行，用的都是上世纪 90 年代未经修改的 `.exe`。
 
-<img src="./docs/screenshots/desktop.webp" width="840" alt="红色警戒、帝国时代、三维弹球、爵士兔 2 和波斯王子同时运行" />
+RetroTick 执行 `.exe` 文件里的 x86 机器码，并实现程序调用的 Windows 和 DOS API。在它上面运行的扫雷就是 `winmine.exe`，不是 JavaScript 重写版。把你自己的 `.exe` 拖进页面就能运行，不需要 Windows，也不用安装任何东西。
 
-一个标签页，同时跑着五个程序：红色警戒、帝国时代：罗马复兴、三维弹球、爵士兔 2，以及 DOS 版波斯王子。
+### [到 retrotick.com 玩这五个游戏 →](https://retrotick.com/)
 
-<img src="./docs/screenshots/pal.webp" width="416" alt="DOS 游戏仙剑奇侠传" /> <img src="./docs/screenshots/3d-maze.webp" width="416" alt="三维迷宫屏幕保护" />
-
-仙剑奇侠传（DOS）和三维迷宫屏幕保护（OpenGL）。
+<table>
+  <tr>
+    <td width="33%"><img src="./docs/screenshots/red-alert.webp" alt="红色警戒" /><br /><b>红色警戒</b> · DirectDraw</td>
+    <td width="33%"><img src="./docs/screenshots/word.webp" alt="Word 95" /><br /><b>Word 95</b> · Win32</td>
+    <td width="33%"><img src="./docs/screenshots/doom2.webp" alt="毁灭战士 II" /><br /><b>毁灭战士 II</b> · DOS</td>
+  </tr>
+  <tr>
+    <td width="33%"><img src="./docs/screenshots/chess.webp" alt="国际象棋" /><br /><b>国际象棋</b> · Windows 3.x</td>
+    <td width="33%"><img src="./docs/screenshots/3d-maze.webp" alt="三维迷宫" /><br /><b>三维迷宫</b> · OpenGL</td>
+    <td width="33%"><img src="./docs/screenshots/pal.webp" alt="仙剑奇侠传" /><br /><b>仙剑奇侠传</b> · DOS</td>
+  </tr>
+</table>
 
 ## 原理
 
-x86 代码交给 [v86](https://github.com/copy/v86) 执行，它会把机器码即时编译成 WebAssembly。v86 通常用来启动一整台装好操作系统的 PC，RetroTick 只用它的处理器部分，程序发出的系统调用由 RetroTick 自己用 TypeScript 处理。
+以 `winmine.exe` 绘制一个雷区格子为例：
+
+1. 它的 x86 机器码在 [v86](https://github.com/copy/v86) 上执行，v86 在运行时把 x86 代码编译成 WebAssembly。
+2. 代码通过可执行文件的导入表调用 `BitBlt`。RetroTick 的加载器已把这一项指向一段桩代码，桩代码执行 `int 0x2E`。
+3. 中断把控制权转给 JavaScript，由 TypeScript 实现的 `BitBlt` 把像素复制到 Canvas。
+
+v86 通常用来从装有操作系统的磁盘映像启动一台完整的 PC。RetroTick 只使用它的 CPU 模拟，Windows 和 DOS 的接口由 RetroTick 自己实现：
 
 | 程序 | 运行方式 |
 |---|---|
@@ -28,19 +43,37 @@ x86 代码交给 [v86](https://github.com/copy/v86) 执行，它会把机器码�
 | DOS 扩展器 | DJGPP 程序会加载真正的 CWSDPMI，它本身也在模拟器里运行 |
 | Windows CE（ARM） | 另有一个小型 ARM 解释器，只能跑简单的程序 |
 
-窗口和控件用 Canvas 和 HTML 绘制。DirectDraw 画面输出到 Canvas，DirectSound 混音后送进 Web Audio，OpenGL 1.x 转换成 WebGL2，Direct3D 6 由软件绘制。MIDI 音乐由自带的合成器播放，音色全部由公式算出，支持 General MIDI 和 GS。DOS 程序可以使用 VGA、Sound Blaster、AdLib、Gravis Ultrasound、PC 喇叭、EMS 和 XMS。文件、注册表和 INI 设置保存在 IndexedDB 里，刷新页面后存档还在。
+### 用 HTML 和 CSS 渲染控件
 
-它还能打开 `.hlp` 帮助文件，查看可执行文件里的图标、对话框、菜单等资源。
+标准控件是 DOM 元素，以绝对定位叠放在所属窗口的 Canvas 上。程序用内置窗口类创建子窗口后，RetroTick 读取它的类名、位置、样式位、文本和状态，渲染对应的 Preact 组件：
+
+| 窗口类 | 渲染方式 |
+|---|---|
+| `BUTTON` | `<button>`；复选框和单选按钮是 `<input>`。立体边框由 `border-color` 和内嵌 `box-shadow` 实现 |
+| `EDIT` | `<input>`；带 `ES_MULTILINE` 样式时是 `<textarea>`。文本选择和输入法由浏览器提供 |
+| `RICHEDIT` | `contenteditable` 元素 |
+| `LISTBOX`、`COMBOBOX`、`SysListView32`、`SysTreeView32`、`SysTabControl32`、`msctls_progress32`、滚动条 | [`src/components/win2k/`](./src/components/win2k) 里的组件，颜色和尺寸与 Windows 2000 一致 |
+
+- **输入：** DOM 事件转换成窗口消息。点击 `<button>` 会向父窗口投递 `WM_COMMAND`；在 `<input>` 里输入会更新窗口文本，并投递 `EN_CHANGE` 通知。这些消息由程序自己的消息循环处理。
+- **输出：** 程序修改控件时（例如调用 `SetWindowText`），对应的组件重新渲染。
+- **自绘：** 自绘按钮（owner-draw）是一个 `<canvas>`，由程序在处理 `WM_DRAWITEM` 时绘制。其他按钮上方有一层透明的 `<canvas>`，用于显示程序在按钮上绘制的内容。
+
+### 设备与存储
+
+- **图形：** DirectDraw 表面显示在 Canvas 上，OpenGL 1.x 和 Direct3D 9 的调用转换成 WebGL2，Direct3D 6 及更早版本使用软件光栅化。为 DOS 程序模拟 VGA。
+- **声音：** DirectSound 缓冲区混音后通过 Web Audio 播放。为 DOS 程序模拟 Sound Blaster、AdLib、Gravis Ultrasound 和 PC 扬声器。
+- **MIDI：** 内置支持 General MIDI 和 GS 的合成器，不使用采样。真实乐器的音色根据 100 KB 的频谱测量数据做加法合成，其余音色由公式计算。
+- **存储：** 文件、注册表和 INI 设置保存在 IndexedDB 里，刷新页面后存档还在。
+
+它还能打开 `.hlp` 帮助文件和 `.iso` 光盘映像，查看可执行文件里的图标、对话框、菜单等资源。
 
 ## 能跑什么
 
-- 游戏：红色警戒、帝国时代、大航海时代 IV、盟军敢死队（试到第一关）、爵士兔 2、三维弹球、空当接龙、纸牌、扫雷、SkiFree、波斯王子、仙剑奇侠传
-- 程序：计算器、记事本、任务管理器、命令提示符、录音机、Winamp、PuTTY（能打开，但连不上网）、QBasic
-- 屏幕保护：三维迷宫、三维管道、花盒、变幻线、星空、贝塞尔曲线、字幕
+**欢迎窗口里直接安装：** Half-Life: Uplink、帝国时代试玩版、爵士兔 2 共享版、波斯王子试玩版、三维弹球、扫雷、纸牌、空当接龙、SkiFree、黑白棋、Microsoft Entertainment Pack 的 28 个游戏、三维迷宫、三维管道、花盒、QBasic、命令提示符。
 
-小程序可以从欢迎窗口直接添加。大型游戏需要自备，把整个文件夹拖到桌面上即可。
+**需要自备，把整个文件夹拖到桌面上：** 红色警戒、毁灭战士 II、帝国时代：罗马复兴、大航海时代 IV、盟军敢死队（试到第一关）、仙剑奇侠传、Word / Excel / PowerPoint 95、Winamp、PuTTY（能打开，但连不上网）。
 
-目前登记了约 2500 个 API 函数，其中不少只是空壳。Direct3D 只支持到第 6 版，不能联网，GDI 绘图还不理会映射模式的缩放。
+**还缺什么：** 已注册约 2500 个 API 函数，其中很多只是桩函数（stub）。不支持网络连接，不支持 Direct3D 7 和 8。
 
 ## 开发
 

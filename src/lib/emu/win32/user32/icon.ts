@@ -1,5 +1,6 @@
 import type { Emulator } from '../../emulator';
 import type { BitmapInfo } from '../gdi32/types';
+import { sizeInPixels, toDrawing } from '../gdi32/scaling';
 import { combineMask, decodeIcon, type IconImage } from '../../../pe/decode-icon';
 import { dibSectionPixels, syncCanvasToDib, syncDibToCanvas } from '../../emu-window';
 import { findNEResource } from '../../ne-resources';
@@ -95,11 +96,13 @@ export function cursorCss({ width, height, hotspotX, hotspotY, pixels, inverted 
   return `url(${canvas.toDataURL()}) ${hotspotX} ${hotspotY}, auto`;
 }
 
+/** Draws an icon at a position in logical units with a size in pixels */
 export function drawIcon(emu: Emulator, hdc: number, x: number, y: number, handle: number, width: number, height: number): number {
   const dc = emu.getDC(hdc), type = emu.handles.getType(handle);
   if (!dc || (type !== 'icon' && type !== 'cursor')) return 0;
   const image = emu.handles.get<IconInfo>(handle)?.image;
   if (!image) return 1;
+  ({ x, y } = toDrawing(dc, x, y));
   const draw = (pixels: Uint8ClampedArray): void => {
     const canvas = new OffscreenCanvas(image.width, image.height);
     paint(canvas, image.width, image.height, pixels);
@@ -128,7 +131,8 @@ export function registerIcon(emu: Emulator): void {
   user32.register('DrawIconEx', 9, () => { // (hdc, x, y, icon, width, height, step, brush, flags)
     const flags = emu.readArg(8), size = flags & DI_DEFAULTSIZE ? SM_CXICON : 0;
     if ((flags & DI_NORMAL) && !(flags & DI_IMAGE)) return 1; // only the mask
-    return drawIcon(emu, emu.readArg(0), emu.readArg(1) | 0, emu.readArg(2) | 0, emu.readArg(3), emu.readArg(4) || size, emu.readArg(5) || size);
+    const dc = emu.getDC(emu.readArg(0)), wanted = [emu.readArg(4), emu.readArg(5)] as const, pixels = dc ? sizeInPixels(dc, ...wanted) : { x: 0, y: 0 };
+    return drawIcon(emu, emu.readArg(0), emu.readArg(1) | 0, emu.readArg(2) | 0, emu.readArg(3), pixels.x || size, pixels.y || size);
   });
 
   const shared = new Map<number | string, number>();

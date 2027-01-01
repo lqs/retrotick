@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { scaled, scaleOf } from '../gdi32/scaling';
 import { COLOR_GRAYTEXT, SYS_COLORS } from '../types';
 
 // DrawFocusRect, TabbedTextOut and GrayString, drawn with functions of GDI32
@@ -69,7 +70,8 @@ export function tabbedText(emu: Emulator, { hdc, address, length, wide, stops }:
 /** What GrayString does: `draw` writes at the origin of the device context, in the colour of text that is not available */
 export function grayed(emu: Emulator, hdc: number, x: number, y: number, draw: () => void): void {
   gdi(emu, 'SaveDC', hdc);
-  gdi(emu, 'OffsetViewportOrgEx', hdc, x, y, 0);
+  const dc = emu.getDC(hdc), scale = dc ? scaleOf(dc) : { x: 1, y: 1 };
+  gdi(emu, 'OffsetViewportOrgEx', hdc, Math.round(x * scale.x), Math.round(y * scale.y), 0);
   gdi(emu, 'SetTextColor', hdc, SYS_COLORS[COLOR_GRAYTEXT]);
   draw();
   gdi(emu, 'RestoreDC', hdc, -1 >>> 0);
@@ -77,11 +79,11 @@ export function grayed(emu: Emulator, hdc: number, x: number, y: number, draw: (
 
 export function registerTextOutput(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL'), { memory } = emu;
-  user32.register('DrawFocusRect', 2, () => { // (hdc, rectangle)
+  user32.register('DrawFocusRect', 2, scaled(emu, '.R', () => { // (hdc, rectangle)
     const [left, top, right, bottom] = [0, 4, 8, 12].map(offset => memory.readI32(emu.readArg(1) + offset));
     drawFocusRect(emu, emu.readArg(0), left, top, right, bottom);
     return 1;
-  });
+  }));
   for (const wide of [false, true]) {
     const suffix = wide ? 'W' : 'A';
     const lengthOf = (address: number, given: number) => given | 0 ? given : wide ? memory.readUTF16String(address).length : memory.cStringLength(address);

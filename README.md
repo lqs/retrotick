@@ -2,21 +2,36 @@
 
 <a lang="fr" href="./README.fr.md">Français</a> | <a lang="zh-Hans" href="./README.zh-Hans.md">简体中文</a> | <a lang="ja" href="./README.ja.md">日本語</a>
 
-Runs old Windows and DOS programs in a browser tab. Drop an `.exe` on the page and it starts. There is no Windows underneath and nothing to install.
+<img src="./docs/screenshots/desktop.webp" width="100%" alt="Half-Life, Age of Empires, 3D Pinball, Jazz Jackrabbit 2 and Prince of Persia running at the same time in one browser tab" />
 
-### [retrotick.com](https://retrotick.com/)
+**These are the original programs.** Half-Life, Age of Empires, 3D Pinball, Jazz Jackrabbit 2 and Prince of Persia run at the same time in one browser tab, each from its unmodified 1990s `.exe`.
 
-<img src="./docs/screenshots/desktop.webp" width="840" alt="Red Alert, Age of Empires, 3D Pinball, Jazz Jackrabbit 2 and Prince of Persia running side by side" />
+RetroTick executes the x86 machine code in the `.exe` and implements the Windows and DOS APIs that the program calls. The Minesweeper that runs here is `winmine.exe`, not a JavaScript version. Drop an `.exe` of your own on the page to run it. No copy of Windows is needed, and nothing has to be installed.
 
-One browser tab, five programs at once: Red Alert, Age of Empires: The Rise of Rome, 3D Pinball, Jazz Jackrabbit 2, and Prince of Persia for DOS.
+### [Play all five at retrotick.com →](https://retrotick.com/)
 
-<img src="./docs/screenshots/pal.webp" width="416" alt="Chinese Paladin, a DOS game" /> <img src="./docs/screenshots/3d-maze.webp" width="416" alt="The 3D Maze screen saver" />
-
-Chinese Paladin (DOS) and the 3D Maze screen saver (OpenGL).
+<table>
+  <tr>
+    <td width="33%"><img src="./docs/screenshots/red-alert.webp" alt="Red Alert" /><br /><b>Red Alert</b> · DirectDraw</td>
+    <td width="33%"><img src="./docs/screenshots/word.webp" alt="Word 95" /><br /><b>Word 95</b> · Win32</td>
+    <td width="33%"><img src="./docs/screenshots/doom2.webp" alt="DOOM II" /><br /><b>DOOM II</b> · DOS</td>
+  </tr>
+  <tr>
+    <td width="33%"><img src="./docs/screenshots/chess.webp" alt="Chess" /><br /><b>Chess</b> · Windows 3.x</td>
+    <td width="33%"><img src="./docs/screenshots/3d-maze.webp" alt="3D Maze" /><br /><b>3D Maze</b> · OpenGL</td>
+    <td width="33%"><img src="./docs/screenshots/pal.webp" alt="Chinese Paladin" /><br /><b>Chinese Paladin</b> · DOS</td>
+  </tr>
+</table>
 
 ## How it works
 
-x86 code runs on [v86](https://github.com/copy/v86), which compiles it to WebAssembly on the fly. v86 normally boots a whole PC with an operating system on its disk. RetroTick uses only the processor and answers the program's system calls itself, in TypeScript.
+When `winmine.exe` draws a square of the minefield:
+
+1. Its x86 machine code runs on [v86](https://github.com/copy/v86), which translates it to WebAssembly at run time.
+2. The code calls `BitBlt` through the import table of the executable. The RetroTick loader has pointed that entry to a stub, which executes `int 0x2E`.
+3. The interrupt transfers control to JavaScript, and the TypeScript implementation of `BitBlt` copies the pixels to a canvas.
+
+v86 is usually used to boot a complete PC from a disk image with an operating system. RetroTick uses only its CPU emulation and implements the Windows and DOS interfaces itself:
 
 | Program | How it runs |
 |---|---|
@@ -26,19 +41,37 @@ x86 code runs on [v86](https://github.com/copy/v86), which compiles it to WebAss
 | DOS extenders | DJGPP programs load the real CWSDPMI, which runs inside the emulator |
 | Windows CE (ARM) | A small separate ARM interpreter; only basic programs work |
 
-Windows and controls are drawn with Canvas and HTML. DirectDraw surfaces go to a canvas, DirectSound is mixed into Web Audio, OpenGL 1.x is translated to WebGL2, and Direct3D 6 is drawn in software. MIDI music is played by a built-in General MIDI and GS synthesizer. It has no recordings in it: every note is computed, partial by partial, from measurements of real instruments that take up 100 KB. DOS programs get VGA, Sound Blaster, AdLib, Gravis Ultrasound, PC speaker, EMS and XMS. Files, the registry and INI settings are kept in IndexedDB, so saved games survive a reload.
+### Controls in HTML and CSS
 
-It also opens `.hlp` files, and shows the icons, dialogs, menus and other resources inside an executable.
+Standard controls are DOM elements, placed with absolute positioning over the canvas of their window. When a program creates a child window of a built-in class, RetroTick reads its class, position, style bits, text and state, and renders the matching Preact component:
+
+| Window class | Rendered as |
+|---|---|
+| `BUTTON` | `<button>`, or `<input>` for check boxes and radio buttons. The 3D edges are `border-color` and inset `box-shadow` |
+| `EDIT` | `<input>`, or `<textarea>` with `ES_MULTILINE`. Text selection and input methods are those of the browser |
+| `RICHEDIT` | A `contenteditable` element |
+| `LISTBOX`, `COMBOBOX`, `SysListView32`, `SysTreeView32`, `SysTabControl32`, `msctls_progress32`, scroll bars | Components in [`src/components/win2k/`](./src/components/win2k), with the colors and dimensions of Windows 2000 |
+
+- **Input:** DOM events become window messages. A click on a `<button>` posts `WM_COMMAND` to the parent window, and typing in an `<input>` updates the window text and posts `EN_CHANGE`. The message loop of the program handles them.
+- **Output:** when the program changes a control, for example with `SetWindowText`, the component is rendered again.
+- **Custom drawing:** an owner-drawn button is a `<canvas>` that the program paints in `WM_DRAWITEM`. Other buttons have a transparent `<canvas>` on top for programs that paint over them.
+
+### Devices and storage
+
+- **Graphics:** DirectDraw surfaces are shown on a canvas. OpenGL 1.x and Direct3D 9 calls are translated to WebGL2. Direct3D up to version 6 uses a software rasterizer. For DOS programs, VGA is emulated.
+- **Sound:** DirectSound buffers are mixed and played through Web Audio. For DOS programs, Sound Blaster, AdLib, Gravis Ultrasound and the PC speaker are emulated.
+- **MIDI:** a built-in General MIDI and GS synthesizer that uses no samples. Notes are computed by additive synthesis from 100 KB of spectral measurements of real instruments, and by formulas for the other sounds.
+- **Storage:** files, the registry and INI settings are kept in IndexedDB, so saved games survive a reload.
+
+It also opens `.hlp` files and `.iso` images, and shows the icons, dialogs, menus and other resources inside an executable.
 
 ## What runs
 
-- Games: Red Alert, Age of Empires, Uncharted Waters IV, Commandos (tested up to the first mission), Jazz Jackrabbit 2, 3D Pinball, FreeCell, Solitaire, Minesweeper, SkiFree, Prince of Persia, Chinese Paladin
-- Programs: Calculator, Notepad, Task Manager, Command Prompt, Sound Recorder, Winamp, PuTTY (opens, but cannot connect), QBasic
-- Screen savers: 3D Maze, 3D Pipes, Flower Box, Mystify, Starfield, Bezier, Marquee
+**From the welcome window:** Half-Life: Uplink, Age of Empires Trial, Jazz Jackrabbit 2 Shareware, Prince of Persia Demo, 3D Pinball, Minesweeper, Solitaire, FreeCell, SkiFree, Reversi, 28 games of the Microsoft Entertainment Pack, 3D Maze, 3D Pipes, Flower Box, QBasic, Command Prompt.
 
-The small programs can be added from the welcome window. For the big games you need your own copy: drop the whole folder on the desktop.
+**With your own copy**, by dropping the whole folder on the desktop: Red Alert, DOOM II, Age of Empires: The Rise of Rome, Uncharted Waters IV, Commandos (tested up to the first mission), Chinese Paladin, Word, Excel and PowerPoint 95, Winamp, PuTTY (opens, but cannot connect).
 
-Around 2,500 API functions are registered and a good number of them are stubs. Direct3D stops at version 6, there are no network connections, and GDI drawing ignores the scale of mapping modes.
+**What is missing:** around 2,500 API functions are registered and many of them are stubs. There are no network connections and no Direct3D 7 or 8.
 
 ## Development
 

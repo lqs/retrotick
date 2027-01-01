@@ -2,9 +2,12 @@ import type { Emulator } from '../../emulator';
 import { applyFont, fontPixelSize, type GdiCtx } from '../../../gdi';
 import { fillTextBitmap } from '../../emu-render';
 import { getDCFont } from '../gdi32/_helpers';
+import { withScratch } from '../gdi32/metafile/format';
+import { inPixels, needsScaling, scaleOf, toDrawing } from '../gdi32/scaling';
+import type { DCInfo } from '../gdi32/types';
 import { drawingColor } from '../gdi32/monochrome';
 import {
-  OPAQUE, DT_CENTER, DT_RIGHT, DT_VCENTER, DT_BOTTOM, DT_WORDBREAK, DT_SINGLELINE,
+  SIZEOF_RECT, OPAQUE, DT_CENTER, DT_RIGHT, DT_VCENTER, DT_BOTTOM, DT_WORDBREAK, DT_SINGLELINE,
   DT_EXPANDTABS, DT_NOCLIP, DT_CALCRECT, DT_NOPREFIX, DT_END_ELLIPSIS, DT_WORD_ELLIPSIS,
 } from '../types';
 
@@ -58,6 +61,22 @@ function ellipsize(ctx: GdiCtx, line: Line, width: number): Line {
 export function drawText(emu: Emulator, hdc: number, text: string, rectPtr: number, format: number): number {
   const dc = emu.getDC(hdc);
   if (!dc || !rectPtr) return 0;
+  if (!needsScaling(dc)) return drawInPixels(emu, dc, hdc, text, rectPtr, format);
+  const { memory } = emu, edge = (i: number) => memory.readI32(rectPtr + i * 4), scale = scaleOf(dc);
+  const a = toDrawing(dc, edge(0), edge(1)), b = toDrawing(dc, edge(2), edge(3));
+  const box = [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
+  return withScratch(emu, SIZEOF_RECT, at => {
+    box.forEach((value, i) => memory.writeU32(at + i * 4, value >>> 0));
+    const height = inPixels(dc, () => drawInPixels(emu, dc, hdc, text, at, format));
+    if (format & DT_CALCRECT) {
+      memory.writeU32(rectPtr + 8, (edge(0) + Math.ceil((memory.readI32(at + 8) - box[0]) / scale.x)) >>> 0);
+      memory.writeU32(rectPtr + 12, (edge(1) + Math.round((memory.readI32(at + 12) - box[1]) / scale.y)) >>> 0);
+    }
+    return Math.round(height / scale.y);
+  });
+}
+
+function drawInPixels(emu: Emulator, dc: DCInfo, hdc: number, text: string, rectPtr: number, format: number): number {
   const left = emu.memory.readI32(rectPtr), top = emu.memory.readI32(rectPtr + 4);
   const right = emu.memory.readI32(rectPtr + 8), bottom = emu.memory.readI32(rectPtr + 12);
   const width = right - left;

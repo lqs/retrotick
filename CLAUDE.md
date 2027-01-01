@@ -66,7 +66,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
 - `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
 - `user32/` — accelerators, char-types, clipboard, create-window, cursor, display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, text-output, timer, toolbar, window-long, wndproc
-- `gdi32/` — clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, metafile, palette, region, select, text, text-out
+- `gdi32/` — clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, metafile, palette, pen-line, region, scaling (mapping modes: wrap a handler that draws in `scaled`), select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs; `file-dialog.ts` — IFileOpenDialog and IFileSaveDialog; `file-picker.ts` — what both use; `shell-item.ts` — IShellItem

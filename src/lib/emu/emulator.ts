@@ -1223,9 +1223,14 @@ export class Emulator {
   private apiArgs: number[] | null = null;
   /** Calls an API that returns at once, such as 'GDI32.DLL:LineTo'; pointers are addresses of the program */
   callApi(name: string, ...args: number[]): number {
+    return (this.withArgs(args, () => this.apiDefs.get(name)?.handler(this)) ?? 0) >>> 0;
+  }
+
+  /** Runs the handler of an API that returns at once with these arguments */
+  withArgs<T>(args: number[], run: () => T): T {
     const outer = this.apiArgs;
     this.apiArgs = args;
-    try { return (this.apiDefs.get(name)?.handler(this) ?? 0) >>> 0; } finally { this.apiArgs = outer; }
+    try { return run(); } finally { this.apiArgs = outer; }
   }
 
   // Read stdcall argument from stack (x86) or registers/stack (ARM)

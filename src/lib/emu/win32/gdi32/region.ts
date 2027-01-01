@@ -8,6 +8,7 @@ import {
   bounds, boxShape, combine, contains, inBoth, inFirstOnly, move, polygonShape, roundedShape, sameShape, shapeOf, touches, type Shape,
 } from './region-shape';
 import type { DCInfo, RegionInfo } from './types';
+import { needsScaling, sizeInPixels, toDrawing } from './scaling';
 
 const SIZEOF_RECT = 16, SIZEOF_RGNDATAHEADER = 32, RDH_RECTANGLES = 1;
 
@@ -95,6 +96,11 @@ export function registerRegion(emu: Emulator): void {
       boxShape(Math.round(l * m11 + dx), Math.round(t * m22 + dy), Math.round(r * m11 + dx), Math.round(b * m22 + dy)))));
   });
 
+  /** A region where it is drawn: the coordinates are logical units */
+  const drawn = (dc: DCInfo | null, shape: Shape | undefined): Shape | undefined => (!dc || !shape || !needsScaling(dc) ? shape : shapeOf(shape.flatMap(([l, t, r, b]) => {
+    const from = toDrawing(dc, l, t), to = toDrawing(dc, r, b);
+    return boxShape(from.x, from.y, to.x, to.y);
+  })));
   const fill = (dc: DCInfo | null, shape: Shape | undefined, hBrush: number): number => {
     const brush = emu.getBrush(hBrush);
     if (!dc || !shape) return 0;
@@ -108,15 +114,17 @@ export function registerRegion(emu: Emulator): void {
     emu.syncDCToCanvas(emu.readArg(0));
     return 1;
   };
-  gdi32.register('PaintRgn', 2, () => { const dc = emu.getDC(emu.readArg(0)); return fill(dc, region(1)?.shape, dc?.selectedBrush ?? 0); });
-  gdi32.register('FillRgn', 3, () => fill(emu.getDC(emu.readArg(0)), region(1)?.shape, emu.readArg(2)));
+  gdi32.register('PaintRgn', 2, () => { const dc = emu.getDC(emu.readArg(0)); return fill(dc, drawn(dc, region(1)?.shape), dc?.selectedBrush ?? 0); });
+  gdi32.register('FillRgn', 3, () => { const dc = emu.getDC(emu.readArg(0)); return fill(dc, drawn(dc, region(1)?.shape), emu.readArg(2)); });
   gdi32.register('FrameRgn', 5, () => { // (dc, region, brush, width, height)
-    const shape = region(1)?.shape, w = emu.readArg(3) | 0, h = emu.readArg(4) | 0;
+    const dc = emu.getDC(emu.readArg(0)), shape = drawn(dc, region(1)?.shape);
+    if (!dc) return 0;
+    const { x: w, y: h } = sizeInPixels(dc, emu.readArg(3) | 0, emu.readArg(4) | 0);
     const inner = shape && [[w, 0], [-w, 0], [0, h], [0, -h]].reduce((left, [x, y]) => combine(left, move(shape, x, y), inBoth), shape);
-    return fill(emu.getDC(emu.readArg(0)), shape && inner && combine(shape, inner, inFirstOnly), emu.readArg(2));
+    return fill(dc, shape && inner && combine(shape, inner, inFirstOnly), emu.readArg(2));
   });
   gdi32.register('InvertRgn', 2, () => {
-    const dc = emu.getDC(emu.readArg(0)), shape = region(1)?.shape;
+    const dc = emu.getDC(emu.readArg(0)), shape = drawn(dc, region(1)?.shape);
     if (!dc || !shape || kindOf(shape) === NULLREGION) return dc && shape ? 1 : 0;
     const { ctx } = dc, before = ctx.globalCompositeOperation;
     ctx.globalCompositeOperation = 'difference';

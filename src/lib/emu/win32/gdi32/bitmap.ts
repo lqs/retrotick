@@ -25,30 +25,17 @@ const SIZEOF_BITMAPCOREHEADER = 12;
 export function registerBitmap(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
 
-  gdi32.register('CreateCompatibleBitmap', 3, () => {
-    const _hdc = emu.readArg(0);
-    const width = emu.readArg(1);
-    const height = emu.readArg(2);
-    const w = Math.max(1, width);
-    const h = Math.max(1, height);
-    const canvas = new OffscreenCanvas(w, h);
-    const ctx = canvas.getContext('2d')!;
+  /** New bitmaps are black */
+  const compatibleBitmap = (): number => { // (hdc, width, height)
+    const width = Math.max(1, emu.readArg(1)), height = Math.max(1, emu.readArg(2));
+    const canvas = new OffscreenCanvas(width, height), ctx = canvas.getContext('2d')!;
     disableSmoothing(ctx);
-    const bmp: BitmapInfo = { width: w, height: h, canvas, ctx };
-    return emu.handles.alloc('bitmap', bmp);
-  });
-
-  // CreateDiscardableBitmap is same as CreateCompatibleBitmap
-  gdi32.register('CreateDiscardableBitmap', 3, () => {
-    const _hdc = emu.readArg(0);
-    const width = Math.max(1, emu.readArg(1));
-    const height = Math.max(1, emu.readArg(2));
-    const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
-    const bmp: BitmapInfo = { width, height, canvas, ctx };
-    return emu.handles.alloc('bitmap', bmp);
-  });
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, width, height);
+    return emu.handles.alloc('bitmap', { width, height, canvas, ctx } satisfies BitmapInfo);
+  };
+  gdi32.register('CreateCompatibleBitmap', 3, compatibleBitmap);
+  gdi32.register('CreateDiscardableBitmap', 3, compatibleBitmap);
 
   const createBitmap = (columns: number, lines: number, nPlanes: number, nBitCount: number, bits: number) => {
     const width = Math.max(1, columns);

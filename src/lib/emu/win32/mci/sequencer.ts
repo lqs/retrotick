@@ -3,11 +3,15 @@ import { MidiPlayer } from '../../../midi/player';
 import { msToTick, parseMidiFile, tickToMs } from '../../../midi/smf';
 import { getMidiSynth } from '../../../midi/synth';
 import * as mci from './constants';
+import type { MciDevice } from './device';
 
 const SONG_POINTERS_PER_QUARTER = 4;
 
 /** An open MCI sequencer, with or without a MIDI file */
-export class Sequencer {
+export class Sequencer implements MciDevice {
+  readonly type = mci.MCI_DEVTYPE_SEQUENCER;
+  readonly product = 'MIDI Sequencer';
+  readonly caps = SEQUENCER_CAPS;
   private timeFormat = mci.MCI_FORMAT_MILLISECONDS;
   private paused = false;
   private endMs = Infinity;
@@ -48,6 +52,8 @@ export class Sequencer {
     this.paused = false;
     this.player?.stop();
   }
+
+  close(): void { this.stop(); }
 
   seek(flags: number, to: number): number {
     const { player } = this;

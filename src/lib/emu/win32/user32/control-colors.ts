@@ -78,8 +78,27 @@ function settle(emu: Emulator, wnd: WindowInfo, { background, text }: ControlCol
   emu.notifyControlOverlays();
 }
 
+const isStatic = (wnd: WindowInfo): boolean => classOf(wnd) === 'STATIC';
+
+function setSelfPainted(emu: Emulator, wnd: WindowInfo, selfPainted: boolean): void {
+  if (!!wnd.selfPainted === selfPainted) return;
+  wnd.selfPainted = selfPainted;
+  emu.notifyControlOverlays();
+}
+
+/** The procedure that a program put in front of a static control begins or ends painting */
+export function programPaints(wnd: WindowInfo): void { if (wnd.wndProc && isStatic(wnd)) wnd.ownPaint = true; }
+export function programPainted(emu: Emulator, wnd: WindowInfo): void {
+  if (wnd.ownPaint) setSelfPainted(emu, wnd, true); // without leaving anything to the control
+  wnd.ownPaint = false;
+}
+
 /** A control paints itself, as the last step of a handler: only its colors are still unknown to the page */
 export function paintControl(emu: Emulator, wnd: WindowInfo): number | undefined {
+  if (isStatic(wnd)) {
+    wnd.ownPaint = false;
+    setSelfPainted(emu, wnd, false);
+  }
   return ask<number | undefined>(emu, wnd, (wndProc, [hwnd, message, wParam, lParam], after) =>
     emu.tailCallWndProc(wndProc, hwnd, message, wParam, lParam, after), colors => { settle(emu, wnd, colors); return 0; });
 }

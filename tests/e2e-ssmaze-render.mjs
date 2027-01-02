@@ -7,7 +7,7 @@ const page = await browser.newPage({ viewport: { width: 760, height: 600 } });
 let glCreated=false, swaps=0, exited=false;
 page.on('console', m => {
   const t = m.text();
-  if (/Created GL1Context/.test(t)) glCreated = true;
+  if (/\[GL\] Created a surface/.test(t)) glCreated = true;
   if (/SwapBuffers|wglSwapBuffers/.test(t)) swaps++;
   if (/process terminated|ExitProcess|exited/.test(t)) exited = true;
 });

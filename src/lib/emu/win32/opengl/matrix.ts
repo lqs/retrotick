@@ -124,3 +124,34 @@ export function binomial(n: number, k: number): number {
   for (let i = 0; i < k; i++) r = r * (n - i) / (i + 1);
   return r;
 }
+
+/** `m` times a column vector */
+export function transform(m: ArrayLike<number>, [x, y, z, w]: ArrayLike<number> & Iterable<number>): [number, number, number, number] {
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+    m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w,
+  ];
+}
+
+/** A plane times `m`, as a row vector */
+export function transformPlane([a, b, c, d]: number[], m: ArrayLike<number>): number[] {
+  return [0, 4, 8, 12].map(at => a * m[at] + b * m[at + 1] + c * m[at + 2] + d * m[at + 3]);
+}
+
+/** Null when there is none */
+export function mat4Inverse(m: ArrayLike<number>): Float64Array | null {
+  const a = Array.from({ length: 4 }, (_, row) => [...[0, 1, 2, 3].map(col => m[col * 4 + row]), ...[0, 1, 2, 3].map(col => (col === row ? 1 : 0))]);
+  for (let i = 0; i < 4; i++) {
+    let pivot = i;
+    for (let row = i + 1; row < 4; row++) if (Math.abs(a[row][i]) > Math.abs(a[pivot][i])) pivot = row;
+    if (!a[pivot][i]) return null;
+    [a[i], a[pivot]] = [a[pivot], a[i]];
+    const scale = 1 / a[i][i];
+    for (let col = 0; col < 8; col++) a[i][col] *= scale;
+    for (let row = 0; row < 4; row++) {
+      const factor = a[row][i];
+      if (row !== i && factor) for (let col = 0; col < 8; col++) a[row][col] -= factor * a[i][col];
+    }
+  }
+  return Float64Array.from({ length: 16 }, (_, i) => a[i & 3][4 + (i >> 2)]);
+}

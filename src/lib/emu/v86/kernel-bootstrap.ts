@@ -56,7 +56,7 @@ import { registerOleaut32 } from '../win32/oleaut32';
 import { registerOle32 } from '../win32/ole32';
 import { registerNtdll } from '../win32/ntdll';
 import { registerWs2_32 } from '../win32/ws2_32';
-import { registerOpengl32 } from '../win32/opengl32';
+import { registerOpengl32 } from '../win32/opengl';
 import { registerGlu32 } from '../win32/glu32';
 import { registerDdraw } from '../win32/ddraw';
 import { registerDinput } from '../win32/dinput';

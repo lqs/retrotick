@@ -8,6 +8,7 @@ import { registerStorage } from './ole/register-storage';
 import { registerUnsupportedOle } from './ole/unsupported';
 import { CLSID_DIRECTMUSIC, createDirectMusicFactory } from './dmusic';
 import { createMultiMediaStreamFactory } from './amstream';
+import { directDrawClass } from './ddraw';
 import { CLSID_AMMULTIMEDIASTREAM } from './amstream/constants';
 import { standardClass } from './automation/standard-objects';
 import { createFileDialogFactory } from './file-dialog';
@@ -33,7 +34,7 @@ export function registerOle32(emu: Emulator): void {
     const first = parseInt(clsid.slice(0, 8), 16);
     if (first === CLSID_AMMULTIMEDIASTREAM) return createMultiMediaStream;
     if (first === CLSID_DIRECTMUSIC) return createDirectMusic;
-    return createFileDialog(clsid) ?? standardClass(emu, clsid);
+    return createFileDialog(clsid) ?? directDrawClass(emu, clsid) ?? standardClass(emu, clsid);
   });
   ole32.register('CoLockObjectExternal', 3, () => 0);
   ole32.register('OleSetClipboard', 1, () => 0);

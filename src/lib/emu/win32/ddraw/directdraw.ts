@@ -2,16 +2,16 @@ import type { ComMethods } from '../com-object';
 import { Identity } from '../com-class';
 import { IID_IDIRECT3D3 } from '../d3d/constants';
 import {
-  DDERR_INVALIDMODE, DDERR_INVALIDPARAMS, DDERR_INVALIDPIXELFORMAT, DDERR_NOEXCLUSIVEMODE, DDERR_NOOVERLAYHW,
+  DDERR_INVALIDMODE, DDERR_INVALIDPARAMS, DDERR_INVALIDPIXELFORMAT, DDERR_NOEXCLUSIVEMODE, DDERR_NOFOCUSWINDOW, DDERR_NOOVERLAYHW,
   DDERR_NOTFOUND, DDERR_PRIMARYSURFACEALREADYEXISTS, DDRAW_VERSIONS, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP,
-  DDSCAPS_FRONTBUFFER, DDSCAPS_LOCALVIDMEM, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_PALETTE, DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY,
-  DDSCAPS_TEXTURE, DDSCAPS_VIDEOMEMORY, DDSCAPS_VISIBLE, DDSCAPS_ZBUFFER, DDSCAPS_3DDEVICE, DDSCL_EXCLUSIVE, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE, IID_IUNKNOWN,
+  DDSCAPS_FRONTBUFFER, DDSCAPS_LOCALVIDMEM, DDSCAPS_MIPMAP, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_PALETTE, DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY,
+  DDSCAPS_TEXTURE, DDSCAPS_VIDEOMEMORY, DDSCAPS_VISIBLE, DDSCAPS_ZBUFFER, DDSCAPS_3DDEVICE, DDSCL_CREATEDEVICEWINDOW, DDSCL_EXCLUSIVE, DDSCL_SETFOCUSWINDOW, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE, IID_IUNKNOWN,
   REFRESH_RATE, VIDEO_MEMORY,
 } from './constants';
 import { addressOf, type Context, type DirectDraw, type Surface, type View } from './context';
 import { FRAME_MS } from './display';
 import { createPalette } from './palette-clipper';
-import { boundsOf, defaultFormat, fillRect, type PixelFormat } from './pixels';
+import { boundsOf, defaultFormat, depthFormat, fillRect, type PixelFormat } from './pixels';
 import { descSize, pitchFor, readPixelFormat, readSurfaceDesc, writeSurfaceDesc } from './surface-desc';
 
 const SET_DISPLAY_MODE = 21;
@@ -24,6 +24,10 @@ const DDSCAPS_OVERLAY = 0x80;
 const MODES: [number, number][] = [[320, 200], [320, 240], [400, 300], [512, 384], [640, 400], [640, 480], [800, 600], [1024, 768], [1280, 1024]];
 const MODE_DEPTHS = [8, 16, 32], SUPPORTED_DEPTHS = [8, 16, 24, 32];
 const DDENUMRET_CANCEL = 0;
+/** DDDEVICEIDENTIFIER2; before version 7 it ends before the certification level */
+const IDENTIFIER = { description: 512, version: 1024, size: 1068 }, LEVELED_IDENTIFIER_VERSION = 7;
+const DRIVER_FILE = 'display.dll', DRIVER_VERSION = 0x00040000; // 4.0
+export const DRIVER_DESCRIPTION = 'Primary Display Driver';
 const DEPTH_BITS = 16;
 const DDWAITVB_BLOCKEND = 4;
 
@@ -75,18 +79,31 @@ export class SurfaceFactory {
     let last = surface;
     for (let i = 0; i < desc.backBuffers; i++) {
       const back = this.allocate(owner, width, height, format, DDSCAPS_FLIP | DDSCAPS_COMPLEX | memoryCaps | (caps & DDSCAPS_3DDEVICE) | (i === 0 ? DDSCAPS_BACKBUFFER : 0));
+      back.container = surface;
       last.attached.push(back);
       last = back;
     }
     if (last !== surface) last.attached.push(surface);
+    if (caps & DDSCAPS_MIPMAP && caps & DDSCAPS_COMPLEX) this.addLevels(surface, desc.mipLevels ?? Infinity);
     emu.memory.writeU32(outAddress, addressOf(ctx.surfaces, surface, version));
     return DD_OK;
+  }
+
+  /** Create the smaller pictures of a texture, each half as large as the one before */
+  private addLevels(surface: Surface, count: number): void {
+    let last = surface;
+    for (let i = 1; i < count && (last.width > 1 || last.height > 1); i++) {
+      const level = this.allocate(surface.owner, Math.max(1, last.width >> 1), Math.max(1, last.height >> 1), surface.format, surface.caps);
+      level.container = surface;
+      last.attached.push(level);
+      last = level;
+    }
   }
 
   private formatFor(caps: number, desc: ReturnType<typeof readSurfaceDesc>, isPrimary: boolean): PixelFormat | undefined {
     const { emu, display } = this.ctx;
     const format = desc.formatAddress && !isPrimary ? readPixelFormat(emu.memory, desc.formatAddress) : undefined;
-    if (caps & DDSCAPS_ZBUFFER) return format ?? (desc.depthBits === DEPTH_BITS ? { ...defaultFormat(0), bpp: DEPTH_BITS, depth: true } : undefined);
+    if (caps & DDSCAPS_ZBUFFER) return format ?? (desc.depthBits === DEPTH_BITS ? depthFormat(DEPTH_BITS) : undefined);
     return desc.formatAddress && !isPrimary ? format : defaultFormat(display.bpp);
   }
 
@@ -95,7 +112,7 @@ export class SurfaceFactory {
     const pitch = (!ownsPixels && given.pitch) || pitchFor(width, format.bpp);
     const surface: Surface = {
       identity: new Identity(), owner, width, height, pitch, format, caps: caps >>> 0, isPrimary: false, ownsPixels,
-      pixels: given.pixels || this.memory.allocate(pitch * height), attached: [], palette: 0, clipper: 0, lockedArea: null, revision: 0, dc: null,
+      pixels: given.pixels || this.memory.allocate(pitch * height), attached: [], palette: 0, clipper: 0, lockedArea: null, revision: 0, picture: null, container: null, dc: null,
     };
     if (ownsPixels) fillRect(this.ctx.emu.memory, surface, boundsOf(surface), 0);
     return surface;
@@ -103,11 +120,13 @@ export class SurfaceFactory {
 
   destroy = (surface: Surface): void => {
     const { owner } = surface;
-    const isFront = surface.caps & DDSCAPS_FRONTBUFFER;
-    if (surface.caps & DDSCAPS_FLIP && !isFront) return; // lives as long as its front buffer
-    const chain = [surface];
-    if (isFront) for (let next = surface.attached[0]; next && next !== surface; next = next.attached[0]) chain.push(next);
-    for (const s of chain) if (s.ownsPixels) this.memory.release(s.pixels, s.pitch * s.height);
+    if (surface.container) return; // lives as long as that one
+    const all = [surface];
+    for (let i = 0; i < all.length; i++) all.push(...all[i].attached.filter(s => s.container === surface && !all.includes(s)));
+    for (const s of all) {
+      this.ctx.pictures?.forget(s);
+      if (s.ownsPixels) this.memory.release(s.pixels, s.pitch * s.height);
+    }
     if (owner.primary === surface) owner.primary = null;
   };
 }
@@ -149,7 +168,7 @@ export function directDrawMethods(context: () => Context, factory: () => Surface
       }
       set(CAPS.surface, DDSCAPS_BACKBUFFER | DDSCAPS_COMPLEX | DDSCAPS_FLIP | DDSCAPS_FRONTBUFFER | DDSCAPS_OFFSCREENPLAIN
         | DDSCAPS_PALETTE | DDSCAPS_PRIMARYSURFACE | DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY | DDSCAPS_VISIBLE
-        | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER | DDSCAPS_3DDEVICE);
+        | DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_ZBUFFER | DDSCAPS_3DDEVICE);
       if (hardware) { set(CAPS.videoTotal, VIDEO_MEMORY); set(CAPS.videoFree, VIDEO_MEMORY); }
     };
 
@@ -217,8 +236,11 @@ export function directDrawMethods(context: () => Context, factory: () => Surface
       18: () => DD_OK, // Initialize
       19: () => { display.restoreMode(); return DD_OK; },
       20: () => { // SetCooperativeLevel(this, hwnd, flags)
-        const hwnd = emu.readArg(1), flags = emu.readArg(2);
-        if (flags & DDSCL_EXCLUSIVE && !hwnd) return DDERR_INVALIDPARAMS;
+        const given = emu.readArg(1), flags = emu.readArg(2);
+        if (flags & DDSCL_SETFOCUSWINDOW) { display.focusWindow = given; return DD_OK; }
+        // The focus window stands for the device window that DirectDraw would put over the screen
+        const hwnd = flags & DDSCL_CREATEDEVICEWINDOW ? display.focusWindow : given;
+        if (flags & DDSCL_EXCLUSIVE && !hwnd) return flags & DDSCL_CREATEDEVICEWINDOW ? DDERR_NOFOCUSWINDOW : DDERR_INVALIDPARAMS;
         display.setCooperativeLevel(hwnd, flags);
         return DD_OK;
       },
@@ -234,6 +256,15 @@ export function directDrawMethods(context: () => Context, factory: () => Surface
         return DD_OK;
       },
       25: () => DD_OK, // RestoreAllSurfaces
+      27: () => { // GetDeviceIdentifier(this, identifier, flags)
+        const at = emu.readArg(1), size = get().version >= LEVELED_IDENTIFIER_VERSION ? IDENTIFIER.size : IDENTIFIER.size - 4;
+        if (!at) return DDERR_INVALIDPARAMS;
+        memory.fill(at, size, 0);
+        memory.writeCString(at, DRIVER_FILE);
+        memory.writeCString(at + IDENTIFIER.description, DRIVER_DESCRIPTION);
+        memory.writeU32(at + IDENTIFIER.version + 4, DRIVER_VERSION);
+        return DD_OK;
+      },
       26: () => (display.fullscreen ? DD_OK : DDERR_NOEXCLUSIVEMODE), // TestCooperativeLevel
     };
   };

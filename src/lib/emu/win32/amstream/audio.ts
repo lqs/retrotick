@@ -62,17 +62,33 @@ function decodeAdpcm(track: AudioTrack, data: Uint8Array): Samples {
 export const decodeAudio = (track: AudioTrack, data: Uint8Array): Samples =>
   (track.tag === WAVE_FORMAT_PCM ? decodePcm(track, data) : decodeAdpcm(track, data));
 
+/** Length of a track in samples of one channel */
+export function trackSamples(track: AudioTrack): number {
+  const bytes = track.chunks.reduce((sum, chunk) => sum + chunk.length, 0), whole = Math.floor(bytes / track.blockAlign);
+  if (track.tag === WAVE_FORMAT_PCM) return whole;
+  const perBlock = (length: number) => Math.max(0, 2 + Math.floor(((length - ADPCM_BLOCK_HEADER * track.channels) * 2) / track.channels));
+  const rest = bytes % track.blockAlign;
+  return whole * perBlock(track.blockAlign) + (rest > ADPCM_BLOCK_HEADER * track.channels ? perBlock(rest) : 0);
+}
+
 /** Plays a track in pieces, so that a long one need not be decoded at once */
 export class AudioPlayer {
   private readonly data: Uint8Array;
   private readonly playing = new Set<AudioBufferSourceNode>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
+  private readonly output: GainNode;
+
   constructor(private readonly ctx: AudioContext, private readonly track: AudioTrack) {
+    this.output = ctx.createGain();
+    this.output.connect(ctx.destination);
     this.data = new Uint8Array(track.chunks.reduce((sum, chunk) => sum + chunk.length, 0));
     let at = 0;
     for (const chunk of track.chunks) { this.data.set(chunk, at); at += chunk.length; }
   }
+
+  /** 1 is the volume of the recording */
+  set volume(value: number) { this.output.gain.value = value; }
 
   /** `position` is the time in the track, in seconds, that is heard now */
   play(position: number): void {
@@ -106,7 +122,7 @@ export class AudioPlayer {
     samples.forEach((channel, i) => buffer.copyToChannel(channel, i));
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(ctx.destination);
+    source.connect(this.output);
     source.onended = () => this.playing.delete(source);
     source.start(ctx.currentTime + Math.max(0, delay), Math.max(0, -delay));
     this.playing.add(source);

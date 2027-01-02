@@ -255,14 +255,20 @@ export function registerCreateWindow(emu: Emulator): void {
       if (command !== SC_MINIMIZE) activateChild(emu, client, hwnd);
       return wasVisible ? 1 : 0;
     }
+    const noActivate = nCmdShow === SW_SHOWNOACTIVATE || nCmdShow === SW_SHOWMINNOACTIVE || nCmdShow === SW_SHOWNA;
+    const isThere = wnd.minimized ? command === SC_MINIMIZE : wnd.maximized ? command === SC_MAXIMIZE : command === SC_RESTORE || nCmdShow === SW_SHOWNOACTIVATE;
+    if (wasVisible && isThere) {
+      if (!(wnd.style & WS_CHILD) && !noActivate && !wnd.minimized) activateWindow(emu, hwnd);
+      return 1;
+    }
     wnd.visible = nCmdShow !== SW_HIDE;
 
     // Update minimized/maximized state
-    if (nCmdShow === SW_MINIMIZE || nCmdShow === SW_SHOWMINIMIZED) {
+    if (command === SC_MINIMIZE) {
       wnd.minimized = true; wnd.maximized = false;
     } else if (nCmdShow === SW_MAXIMIZE) {
       wnd.maximized = true; wnd.minimized = false;
-    } else if (nCmdShow === SW_RESTORE || nCmdShow === SW_SHOWNORMAL) {
+    } else if (command === SC_RESTORE || nCmdShow === SW_SHOWNOACTIVATE) {
       wnd.minimized = false; wnd.maximized = false;
     }
 
@@ -293,12 +299,11 @@ export function registerCreateWindow(emu: Emulator): void {
     }
 
     // Send WM_SHOWWINDOW, WM_SIZE (with client area dims), WM_ACTIVATE
-    emu.callWndProc(wnd.wndProc, hwnd, WM_SHOWWINDOW, wnd.visible ? 1 : 0, 0);
+    if (wnd.visible !== wasVisible) emu.callWndProc(wnd.wndProc, hwnd, WM_SHOWWINDOW, wnd.visible ? 1 : 0, 0);
     const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
     emu.callWndProc(wnd.wndProc, hwnd, WM_SIZE, 0,
       ((ch & 0xFFFF) << 16) | (cw & 0xFFFF));
     if (wnd.visible) {
-      const noActivate = nCmdShow === SW_SHOWNOACTIVATE || nCmdShow === SW_SHOWMINNOACTIVE || nCmdShow === SW_SHOWNA;
       if (!(wnd.style & WS_CHILD) && !noActivate) activateWindow(emu, hwnd);
       // Mark window as needing paint (WM_PAINT synthesized by GetMessage)
       if (wasVisible) invalidate(wnd, null, true); else invalidateTree(emu, wnd);

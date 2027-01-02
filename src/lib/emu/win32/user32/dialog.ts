@@ -598,16 +598,7 @@ export function registerDialog(emu: Emulator): void {
       emu.setupCanvasSize(clientW, clientH);
     }
 
-    const finish = (chooseFocus = 0) => {
-      if (!shouldPromote) return showDialog(hwnd, wnd, chooseFocus);
-      // After WM_INITDIALOG, ensure the dialog is visible and painted
-      if (shouldPromote) {
-        wnd.visible = true;
-        invalidate(wnd as WindowInfo, null, true);
-        emu.onWindowChange?.(wnd as WindowInfo);
-      }
-      return hwnd;
-    };
+    const finish = (chooseFocus = 0) => showDialog(hwnd, wnd, chooseFocus);
     if (!wndProc) return finish();
     return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
   };
@@ -989,15 +980,7 @@ export function registerDialog(emu: Emulator): void {
     const isTopLevel = emu.mainWindow === 0 && width > 0 && height > 0 && !(dlg.style & WS_CHILD);
     if (isTopLevel) emu.promoteToMainWindow(hwnd, wnd as WindowInfo);
 
-    const finish = (chooseFocus = 0) => {
-      if (!isTopLevel) return showDialog(hwnd, wnd, chooseFocus);
-      if (isTopLevel) {
-        wnd.visible = true;
-        invalidate(wnd as WindowInfo, null, true);
-        emu.onWindowChange?.(wnd as WindowInfo);
-      }
-      return hwnd;
-    };
+    const finish = (chooseFocus = 0) => showDialog(hwnd, wnd, chooseFocus);
     if (!wndProc) return finish();
     return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
   });

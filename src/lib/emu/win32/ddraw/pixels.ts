@@ -2,7 +2,7 @@ import type { Emulator } from '../../emulator';
 
 type Memory = Emulator['memory'];
 export interface Rect { left: number; top: number; right: number; bottom: number }
-export interface PixelFormat { bpp: number; r: number; g: number; b: number; a: number; depth?: boolean }
+export interface PixelFormat { bpp: number; r: number; g: number; b: number; a: number; depth?: boolean; stencil?: number }
 /** 256 RGBA pixels in canvas byte order */
 export type PaletteColors = Uint32Array;
 /** The part of a surface that holds its pixels */
@@ -15,6 +15,9 @@ export function defaultFormat(bpp: number): PixelFormat {
   if (bpp === 24 || bpp === 32) return { bpp, r: 0xFF0000, g: 0x00FF00, b: 0x0000FF, a: 0 };
   return { bpp, r: 0, g: 0, b: 0, a: 0 };
 }
+
+/** Depth in the low bits and the stencil in the highest ones */
+export const depthFormat = (bpp: number, stencil = 0): PixelFormat => ({ bpp, r: 0, g: 0, b: 0, a: 0, depth: true, stencil });
 
 export const bytesPerPixel = (format: PixelFormat): number => format.bpp >> 3;
 export const isEmpty = (r: Rect): boolean => r.right <= r.left || r.bottom <= r.top;
@@ -70,7 +73,7 @@ function channel(mask: number): { get: (v: number) => number; put: (c: number) =
   return { get: v => table[(v & mask) >>> shift], put: c => Math.round((c * max) / 255) << shift };
 }
 
-function decoder(format: PixelFormat, palette: PaletteColors): (value: number) => number {
+export function decoder(format: PixelFormat, palette: PaletteColors): (value: number) => number {
   if (format.bpp === 8) return v => palette[v];
   const r = channel(format.r), g = channel(format.g), b = channel(format.b);
   return v => (OPAQUE | r.get(v) | (g.get(v) << 8) | (b.get(v) << 16)) >>> 0;

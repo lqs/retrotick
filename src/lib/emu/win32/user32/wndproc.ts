@@ -107,6 +107,7 @@ export function registerWndProc(emu: Emulator): void {
       }
       case WM_PAINT:
         return startPaint(emu, hwnd, hdc => {
+          if (hdc) emu.handles.get<WindowInfo>(hwnd)?.repaint?.(hdc);
           if (hdc) emu.endPaint(hwnd, hdc);
           return 0;
         });

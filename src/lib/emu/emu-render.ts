@@ -13,7 +13,7 @@ import { clientInset, clientSize, getClientSize, getNonClientMetrics } from './w
 import { secondaryWindows, isSecondaryWindow } from './win32/user32/top-level';
 import {
   WM_ERASEBKGND, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
-  WS_CLIPCHILDREN, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED,
+  WS_CLIPCHILDREN, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED, SS_TYPEMASK,
 } from './win32/types';
 
 /** Coverage from which a pixel belongs to a glyph that is drawn without smoothing */
@@ -184,7 +184,9 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
       if (!left.length) continue;
       overlay.uncovered = left;
     }
-    const colors = cn === 'STATIC' ? controlColors(emu, child) : child.colors;
+    const isDrawn = child.selfPainted && (child.classInfo.baseClassName ?? cn).toUpperCase() === 'STATIC';
+    if (isDrawn) { overlay.title = ''; overlay.style &= ~SS_TYPEMASK; } // the picture of the window shows it
+    const colors = isDrawn ? undefined : cn === 'STATIC' ? controlColors(emu, child) : child.colors;
     if (colors?.background) overlay.bgColor = colors.background;
     if (colors?.text) overlay.textColor = colors.text;
     if (child.treeItems) overlay.treeItems = Array.from(child.treeItems.values());

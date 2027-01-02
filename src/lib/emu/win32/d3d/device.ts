@@ -1,19 +1,17 @@
 import type { ComMethods } from '../com-object';
-import { DDERR_INVALIDPARAMS, DDERR_UNSUPPORTED, DDSCAPS_ZBUFFER, E_NOINTERFACE, IID_IUNKNOWN } from '../ddraw/constants';
+import { DDERR_INVALIDPARAMS, E_NOINTERFACE, IID_IUNKNOWN } from '../ddraw/constants';
 import { addressOf, type Context, type DirectDraw, type Surface } from '../ddraw/context';
-import { boundsOf, intersect, isEmpty, type PixelFormat } from '../ddraw/pixels';
-import { presentSurface } from '../ddraw/surface';
+import { depthFormat, type PixelFormat } from '../ddraw/pixels';
 import { SIZEOF_DDPIXELFORMAT, writePixelFormat } from '../ddraw/surface-desc';
 import { writeDeviceDesc } from './caps';
 import {
-  BLEND, CLEAR, COMPARE, CULL, D3DERR_INVALIDVERTEXTYPE, D3DERR_NOVIEWPORTS, D3DERR_SCENE_IN_SCENE, D3DERR_SCENE_NOT_IN_SCENE, D3D_OK,
-  FILTER_LINEAR, LIGHT_STATE_MATERIAL, PRIMITIVE, RENDER_STATE as RS, SHADE_FLAT, SHADE_GOURAUD, STAGE_STATE as TS,
-  TEXTURE_ARG, TEXTURE_BLEND, TEXTURE_OP, TRANSFORM,
+  BLEND, COMPARE, CULL, D3DERR_NOVIEWPORTS, D3DERR_SCENE_IN_SCENE, D3DERR_SCENE_NOT_IN_SCENE, D3D_OK, FILL, FILTER_LINEAR, LIGHT_STATE, MIN_ANISOTROPIC,
+  MIP_LINEAR, MIP_NONE, MIP_POINT, RENDER_STATE as RS, SHADE_GOURAUD, STAGE_STATE as TS, TEXTURE_ARG, TEXTURE_BLEND, TEXTURE_OP,
 } from './constants';
-import type { D3DObjects } from './index';
-import { Rasterizer, type Shading, type Vertex } from './rasterizer';
-import { texelsOf } from './texture';
-import { IDENTITY, VertexReader, multiply, toBits, toFloat, vertexLayout, type Matrix, type Viewport } from './vertices';
+import { depthOf, finishScene } from './drawing';
+import { drawingMethods, type Immediate } from './drawing-methods';
+import type { D3DObjects } from './objects';
+import { IDENTITY, multiply, readWords, toBits, toFloat, type Matrix, type Viewport } from './vertices';
 
 /** Stack arguments of the IDirect3DDevice3 methods */
 export const DEVICE_ARGS = [
@@ -21,8 +19,8 @@ export const DEVICE_ARGS = [
 ];
 
 const ENUMERATION_CANCEL = 0;
-const WHITE = 0xFFFFFFFF;
-const STAGES = 8;
+const WHITE = 0xFFFFFFFF, ONE = toBits(1);
+export const STAGES = 8;
 const TARGET_VERSION = 4; // IDirectDrawSurface4
 export const TEXTURE_FORMATS: PixelFormat[] = [
   { bpp: 16, r: 0xF800, g: 0x07E0, b: 0x001F, a: 0 },
@@ -33,8 +31,10 @@ export const TEXTURE_FORMATS: PixelFormat[] = [
   { bpp: 8, r: 0, g: 0, b: 0, a: 0 },
 ];
 
-export interface Material { diffuse: number; references: number }
-export interface ViewportObject { area: Viewport | null; background: number; references: number; device: Device | null }
+/** Depth buffers, the best ones last; the rasterizer in software has only the first */
+export const DEPTH_FORMATS: PixelFormat[] = [depthFormat(16), depthFormat(32), depthFormat(32, 8)];
+
+export interface ViewportObject { area: Viewport | null; background: number; references: number; device: Device | null; lights: number[] }
 
 export interface Device {
   references: number;
@@ -49,94 +49,39 @@ export interface Device {
   textures: number[];          // interface addresses
   matrices: Map<number, Matrix>;
   clipStatus: number[];
+  /** Changes with everything that shading depends on */
+  version: number;
+  immediate: Immediate | null;
 }
 
 const RENDER_DEFAULTS: [number, number][] = [
-  [RS.perspective, 1], [RS.fillMode, 3], [RS.shadeMode, SHADE_GOURAUD], [RS.zWrite, 1], [RS.srcBlend, BLEND.one], [RS.destBlend, BLEND.zero],
+  [RS.perspective, 1], [RS.fillMode, FILL.solid], [RS.shadeMode, SHADE_GOURAUD], [RS.zWrite, 1], [RS.srcBlend, BLEND.one], [RS.destBlend, BLEND.zero],
   [RS.cullMode, CULL.counterclockwise], [RS.zFunc, COMPARE.lessEqual], [RS.alphaFunc, COMPARE.always], [RS.textureFactor, WHITE],
   [RS.magFilter, 1], [RS.minFilter, 1], [RS.textureBlend, TEXTURE_BLEND.modulate], [RS.textureAddress, 1],
+  [RS.textureAddressU, 1], [RS.textureAddressV, 1], [RS.anisotropy, 1], [RS.fogEnd, ONE], [RS.fogDensity, ONE],
+  [RS.stencilFail, 1], [RS.stencilZFail, 1], [RS.stencilPass, 1], [RS.stencilFunc, COMPARE.always], [RS.stencilMask, WHITE], [RS.stencilWriteMask, WHITE],
 ];
 
 const stageDefaults = (stage: number): Map<number, number> => new Map([
   [TS.colorOp, stage ? TEXTURE_OP.disable : TEXTURE_OP.modulate], [TS.colorArg1, TEXTURE_ARG.texture], [TS.colorArg2, TEXTURE_ARG.current],
   [TS.alphaOp, stage ? TEXTURE_OP.disable : TEXTURE_OP.selectArg1], [TS.alphaArg1, TEXTURE_ARG.texture], [TS.alphaArg2, TEXTURE_ARG.current],
-  [TS.address, 1], [TS.addressU, 1], [TS.addressV, 1], [TS.magFilter, 1], [TS.minFilter, 1],
+  [TS.address, 1], [TS.addressU, 1], [TS.addressV, 1], [TS.magFilter, 1], [TS.minFilter, 1], [TS.mipFilter, MIP_NONE],
+  [TS.coordinates, stage], [TS.maxAnisotropy, 1],
 ]);
-
-const depthOf = (target: Surface): Surface | undefined => target.attached.find(s => s.caps & DDSCAPS_ZBUFFER);
 
 export function createDevice(owner: DirectDraw, target: Surface): Device {
   const renderStates = new Map(RENDER_DEFAULTS);
   renderStates.set(RS.zEnable, depthOf(target) ? 1 : 0);
   return {
-    references: 1, owner, target, inScene: false, viewports: [], current: 0, renderStates, lightStates: new Map(),
-    stages: Array.from({ length: STAGES }, (_, i) => stageDefaults(i)), textures: new Array(STAGES).fill(0), matrices: new Map(), clipStatus: [],
+    references: 1, owner, target, inScene: false, viewports: [], current: 0, renderStates, lightStates: new Map([[LIGHT_STATE.colorVertex, 1]]),
+    stages: Array.from({ length: STAGES }, (_, i) => stageDefaults(i)), textures: new Array(STAGES).fill(0), matrices: new Map(), clipStatus: [], version: 0, immediate: null,
   };
 }
 
-/** From model coordinates to those of the visible volume */
-export function transformOf({ matrices }: Device): Matrix {
-  const [world, view, projection] = [TRANSFORM.world, TRANSFORM.view, TRANSFORM.projection].map(kind => matrices.get(kind) ?? IDENTITY);
-  return multiply(multiply(world, view), projection);
-}
-
-/** Clear areas of a device's target and of its depth buffer */
-export function clearDevice(ctx: Context, device: Device, areas: { left: number; top: number; right: number; bottom: number }[], flags: number, color: number, depth: number): void {
-  const { target } = device, buffer = depthOf(target);
-  const viewport: Viewport = { ...FULL_CLIP, x: 0, y: 0, width: target.width, height: target.height };
-  const shading: Shading = {
-    ...PLAIN, depth: buffer && flags & CLEAR.depth ? { buffer, func: COMPARE.always, write: true } : null,
-    blend: flags & CLEAR.target ? null : { source: BLEND.zero, dest: BLEND.one },
-  };
-  for (const area of areas) {
-    const clip = intersect(area, { left: 0, top: 0, right: viewport.width, bottom: viewport.height });
-    if (isEmpty(clip)) continue;
-    const rasterizer = new Rasterizer(ctx.emu.memory, target, clip, shading);
-    const corner = (x: number, y: number): Vertex => ({
-      x, y, z: depth, rhw: 1, r: (color >> 16) & 0xFF, g: (color >> 8) & 0xFF, b: color & 0xFF, a: color >>> 24, sr: 0, sg: 0, sb: 0, fog: 255, u: 0, v: 0,
-    });
-    const [a, b, c, d] = [corner(clip.left, clip.top), corner(clip.right, clip.top), corner(clip.right, clip.bottom), corner(clip.left, clip.bottom)];
-    rasterizer.triangle(a, b, c);
-    rasterizer.triangle(a, c, d);
-    changed(ctx, target);
-  }
-}
-
-const FULL_CLIP = { clipX: -1, clipY: 1, clipWidth: 2, clipHeight: 2, minZ: 0, maxZ: 1 };
-const PLAIN: Shading = {
-  texture: null, addressU: 1, addressV: 1, borderColor: 0, linear: false, perspective: false,
-  colorOp: TEXTURE_OP.disable, colorArg1: 0, colorArg2: 0, alphaOp: TEXTURE_OP.disable, alphaArg1: 0, alphaArg2: 0, factor: 0,
-  flat: false, specular: false, fog: null, cull: CULL.none, alphaFunc: COMPARE.always, alphaRef: 0, blend: null, depth: null,
+/** What the filters of one texture, D3DTEXTUREFILTER, mean for a texture stage: within a level and between levels */
+const OLD_FILTERS: Record<number, [number, number]> = {
+  1: [1, MIP_NONE], 2: [FILTER_LINEAR, MIP_NONE], 3: [1, MIP_POINT], 4: [FILTER_LINEAR, MIP_POINT], 5: [1, MIP_LINEAR], 6: [FILTER_LINEAR, MIP_LINEAR],
 };
-
-function changed(ctx: Context, target: Surface): void {
-  target.revision++;
-  presentSurface(ctx, target);
-}
-
-function shadingOf(ctx: Context, device: Device): Shading {
-  const state = (id: number): number => device.renderStates.get(id) ?? 0;
-  const stage = (id: number): number => device.stages[0].get(id) ?? 0;
-  const surface = ctx.textures.get(device.textures[0]);
-  const texture = surface ? texelsOf(ctx, surface, state(RS.colorKey) !== 0) : null;
-  const buffer = depthOf(device.target);
-  let source = state(RS.srcBlend), dest = state(RS.destBlend);
-  if (source === BLEND.bothSrcAlpha) { source = BLEND.srcAlpha; dest = BLEND.invSrcAlpha; }
-  if (source === BLEND.bothInvSrcAlpha) { source = BLEND.invSrcAlpha; dest = BLEND.srcAlpha; }
-  const borderColor = stage(TS.borderColor);
-  return {
-    texture, addressU: stage(TS.addressU), addressV: stage(TS.addressV),
-    borderColor: ((borderColor & 0xFF00FF00) | ((borderColor >> 16) & 0xFF) | ((borderColor & 0xFF) << 16)) >>> 0,
-    linear: stage(TS.magFilter) === FILTER_LINEAR, perspective: state(RS.perspective) !== 0,
-    colorOp: stage(TS.colorOp), colorArg1: stage(TS.colorArg1), colorArg2: stage(TS.colorArg2),
-    alphaOp: stage(TS.alphaOp), alphaArg1: stage(TS.alphaArg1), alphaArg2: stage(TS.alphaArg2),
-    factor: state(RS.textureFactor), flat: state(RS.shadeMode) === SHADE_FLAT, specular: state(RS.specular) !== 0,
-    fog: state(RS.fogEnable) && !state(RS.fogTableMode) ? state(RS.fogColor) : null, cull: state(RS.cullMode),
-    alphaFunc: state(RS.alphaTest) ? state(RS.alphaFunc) : COMPARE.always, alphaRef: state(RS.alphaRef) & 0xFF,
-    blend: state(RS.alphaBlend) ? { source, dest } : null,
-    depth: buffer && state(RS.zEnable) ? { buffer, func: state(RS.zFunc), write: state(RS.zWrite) !== 0 } : null,
-  };
-}
 
 /** What a legacy texture blend mode means for the first texture stage */
 function setTextureBlend(device: Device, mode: number, hasAlpha: boolean): void {
@@ -162,76 +107,42 @@ export function deviceMethods(ctx: Context, objects: D3DObjects) {
       memory.writeU32(arg(index), value);
       return D3D_OK;
     };
-    const readMatrix = (address: number): Matrix => Array.from({ length: 16 }, (_, i) => toFloat(memory.readU32(address + i * 4)));
-
-    /** Draw vertices at `addressAt(0)`, `addressAt(1)`... */
-    const draw = (primitive: number, fvf: number, count: number, addressAt: (index: number) => number): number => {
-      const device = get(), layout = vertexLayout(fvf);
-      if (!layout) return D3DERR_INVALIDVERTEXTYPE;
-      const { target } = device;
-      const area = objects.viewports.get(device.current)?.area;
-      if (!layout.transformed && !area) return D3DERR_NOVIEWPORTS;
-      const viewport = area ?? { ...FULL_CLIP, x: 0, y: 0, width: target.width, height: target.height };
-      const clip = intersect(boundsOf(target), {
-        left: viewport.x, top: viewport.y, right: viewport.x + viewport.width, bottom: viewport.y + viewport.height,
-      });
-      if (isEmpty(clip)) return D3D_OK;
-
-      const material = layout.normal ? objects.materials.get(device.lightStates.get(LIGHT_STATE_MATERIAL) ?? 0)?.diffuse : undefined;
-      const matrix = layout.transformed ? IDENTITY : transformOf(device);
-      const reader = new VertexReader(memory, layout, matrix, viewport, material ?? WHITE);
-      const vertices = Array.from({ length: count }, (_, i) => reader.read(addressAt(i)));
-      const rasterizer = new Rasterizer(memory, target, clip, shadingOf(ctx, device));
-
-      const line = (a: number, b: number): void => {
-        const [from, to] = reader.toScreen([vertices[a], vertices[b]]);
-        if (from && to) rasterizer.line(from, to);
-      };
-      const triangle = (a: number, b: number, c: number): void => {
-        const points = reader.toScreen([vertices[a], vertices[b], vertices[c]]);
-        for (let i = 2; i < points.length; i++) rasterizer.triangle(points[0], points[i - 1], points[i]);
-      };
-      switch (primitive) {
-        case PRIMITIVE.points: for (let i = 0; i < count; i++) line(i, i); break;
-        case PRIMITIVE.lines: for (let i = 0; i + 1 < count; i += 2) line(i, i + 1); break;
-        case PRIMITIVE.lineStrip: for (let i = 0; i + 1 < count; i++) line(i, i + 1); break;
-        case PRIMITIVE.triangles: for (let i = 0; i + 2 < count; i += 3) triangle(i, i + 1, i + 2); break;
-        case PRIMITIVE.strip: for (let i = 0; i + 2 < count; i++) if (i & 1) triangle(i, i + 2, i + 1); else triangle(i, i + 1, i + 2); break;
-        case PRIMITIVE.fan: for (let i = 1; i + 1 < count; i++) triangle(0, i, i + 1); break;
-        default: return DDERR_INVALIDPARAMS;
-      }
-      changed(ctx, target);
-      return D3D_OK;
-    };
-    const indexed = (address: number) => (i: number): number => memory.readU16(address + i * 2);
-    const strideOf = (fvf: number): number => vertexLayout(fvf)?.stride ?? 0;
+    const readMatrix = (address: number): Matrix => Array.from(new Float32Array(readWords(memory, address, 16).buffer));
 
     const setTexture = (stage: number, address: number): number => {
       const device = get(), next = ctx.textures.get(address), previous = ctx.textures.get(device.textures[stage]);
       if (stage >= STAGES || (address && !next)) return DDERR_INVALIDPARAMS;
       if (next) next.identity.references++;
       if (previous) previous.identity.references = Math.max(0, previous.identity.references - 1);
+      if (device.textures[stage] !== address) device.version++;
       device.textures[stage] = address;
       return D3D_OK;
     };
 
     const setRenderState = (id: number, value: number): number => {
       const device = get(), [first] = device.stages;
+      if (device.renderStates.get(id) !== value) device.version++;
       device.renderStates.set(id, value);
       // Older ways to set what belongs to the first texture stage
       if (id === RS.textureHandle) return setTexture(0, value);
       if (id === RS.textureBlend) setTextureBlend(device, value, (ctx.textures.get(device.textures[0])?.format.a ?? 0) !== 0);
       if (id === RS.textureAddress) for (const state of [TS.address, TS.addressU, TS.addressV]) first.set(state, value);
-      if (id === RS.magFilter) first.set(TS.magFilter, value);
-      if (id === RS.minFilter) first.set(TS.minFilter, value);
+      if (id === RS.textureAddressU) first.set(TS.addressU, value);
+      if (id === RS.textureAddressV) first.set(TS.addressV, value);
+      if (id === RS.borderColor) first.set(TS.borderColor, value);
+      if (id === RS.mipLodBias) first.set(TS.mipLodBias, value);
+      if (id === RS.anisotropy) first.set(TS.maxAnisotropy, value);
+      if (id === RS.magFilter) first.set(TS.magFilter, value === FILTER_LINEAR ? FILTER_LINEAR : 1);
+      if (id === RS.minFilter) {
+        const [min, mip] = OLD_FILTERS[value] ?? OLD_FILTERS[1];
+        first.set(TS.minFilter, (device.renderStates.get(RS.anisotropy) ?? 1) > 1 && min === FILTER_LINEAR ? MIN_ANISOTROPIC : min);
+        first.set(TS.mipFilter, mip);
+      }
       return D3D_OK;
     };
 
-    const methods: ComMethods = {};
-    // Immediate vertices, strided data and vertex buffers
-    for (let i = 0; i < DEVICE_ARGS.length; i++) methods[i] = () => DDERR_UNSUPPORTED;
     return {
-      ...methods,
+      ...drawingMethods(ctx, objects, get),
       0: () => { // QueryInterface(this, iid, out)
         const known = memory.readU32(arg(1)) === IID_IUNKNOWN || objects.isDeviceId(memory.readU32(arg(1)));
         if (known) get().references++;
@@ -245,7 +156,8 @@ export function deviceMethods(ctx: Context, objects: D3DObjects) {
         if (--device.references === 0) for (let i = 0; i < STAGES; i++) setTexture(i, 0);
         return device.references;
       },
-      3: () => { for (const i of [1, 2]) if (arg(i)) writeDeviceDesc(memory, arg(i)); return D3D_OK; }, // GetCaps(this, hardware, emulation)
+      3: () => { for (const i of [1, 2]) if (arg(i)) writeDeviceDesc(memory, arg(i), objects.gpu() !== null); return D3D_OK; }, // GetCaps(this, hardware, emulation)
+      4: () => D3D_OK, // GetStats
       5: () => { // AddViewport(this, viewport)
         const viewport = objects.viewports.get(arg(1));
         if (!viewport) return DDERR_INVALIDPARAMS;
@@ -286,6 +198,7 @@ export function deviceMethods(ctx: Context, objects: D3DObjects) {
       10: () => { // EndScene(this)
         if (!get().inScene) return D3DERR_SCENE_NOT_IN_SCENE;
         get().inScene = false;
+        finishScene(ctx, objects, get());
         return D3D_OK;
       },
       11: () => { // GetDirect3D(this, out)
@@ -309,6 +222,7 @@ export function deviceMethods(ctx: Context, objects: D3DObjects) {
         surface.identity.references++;
         get().target.identity.references--;
         get().target = surface;
+        get().version++;
         return D3D_OK;
       },
       15: () => { // GetRenderTarget(this, out)
@@ -323,28 +237,8 @@ export function deviceMethods(ctx: Context, objects: D3DObjects) {
       25: () => { get().matrices.set(arg(1), readMatrix(arg(2))); return D3D_OK; }, // SetTransform(this, kind, matrix)
       26: () => { (get().matrices.get(arg(1)) ?? IDENTITY).forEach((value, i) => memory.writeU32(arg(2) + i * 4, toBits(value))); return D3D_OK; },
       27: () => { get().matrices.set(arg(1), multiply(readMatrix(arg(2)), get().matrices.get(arg(1)) ?? IDENTITY)); return D3D_OK; }, // MultiplyTransform
-      28: () => { // DrawPrimitive(this, primitive, format, vertices, count, flags)
-        const fvf = arg(2), vertices = arg(3), stride = strideOf(fvf);
-        return draw(arg(1), fvf, arg(4), i => vertices + i * stride);
-      },
-      29: () => { // DrawIndexedPrimitive(this, primitive, format, vertices, count, indices, indexCount, flags)
-        const fvf = arg(2), vertices = arg(3), stride = strideOf(fvf), index = indexed(arg(5));
-        return draw(arg(1), fvf, arg(6), i => vertices + index(i) * stride);
-      },
       30: () => { get().clipStatus = Array.from({ length: 8 }, (_, i) => memory.readU32(arg(1) + i * 4)); return D3D_OK; }, // SetClipStatus
       31: () => { for (let i = 0; i < 8; i++) memory.writeU32(arg(1) + i * 4, get().clipStatus[i] ?? 0); return D3D_OK; }, // GetClipStatus
-      34: () => { // DrawPrimitiveVB(this, primitive, buffer, start, count, flags)
-        const buffer = objects.vertexBuffers.get(arg(2)), start = arg(3);
-        if (!buffer) return DDERR_INVALIDPARAMS;
-        const stride = strideOf(buffer.fvf);
-        return draw(arg(1), buffer.fvf, arg(4), i => buffer.address + (start + i) * stride);
-      },
-      35: () => { // DrawIndexedPrimitiveVB(this, primitive, buffer, indices, count, flags)
-        const buffer = objects.vertexBuffers.get(arg(2)), index = indexed(arg(3));
-        if (!buffer) return DDERR_INVALIDPARAMS;
-        const stride = strideOf(buffer.fvf);
-        return draw(arg(1), buffer.fvf, arg(4), i => buffer.address + index(i) * stride);
-      },
       37: () => { // GetTexture(this, stage, out)
         const address = get().textures[arg(1)] ?? 0, texture = ctx.textures.get(address);
         if (texture) texture.identity.references++;
@@ -355,6 +249,7 @@ export function deviceMethods(ctx: Context, objects: D3DObjects) {
       40: () => { // SetTextureStageState(this, stage, state, value)
         const stage = get().stages[arg(1)], state = arg(2), value = arg(3);
         if (!stage) return DDERR_INVALIDPARAMS;
+        if (stage.get(state) !== value) get().version++;
         stage.set(state, value);
         if (state === TS.address) { stage.set(TS.addressU, value); stage.set(TS.addressV, value); }
         return D3D_OK;

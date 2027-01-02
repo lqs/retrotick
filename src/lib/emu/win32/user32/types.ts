@@ -84,6 +84,8 @@ export interface WindowInfo {
   mdiFirstId?: number;
   /** The program draws the content of this built-in control */
   selfPainted?: boolean;
+  /** It is painting a control, and has not passed WM_PAINT on to it so far */
+  ownPaint?: boolean;
   minimized?: boolean;
   maximized?: boolean;
   _preMaxRect?: { x: number; y: number; w: number; h: number };
@@ -96,6 +98,8 @@ export interface WindowInfo {
   trackMax?: number;    // trackbar range max
   progressStep?: number;
   animation?: AnimationState;
+  /** Draws the content of a window that is made here, when DefWindowProc handles WM_PAINT */
+  repaint?: (hdc: number) => void;
   // TreeView state
   treeItems?: Map<number, TreeViewItem>;
   treeNextId?: number;

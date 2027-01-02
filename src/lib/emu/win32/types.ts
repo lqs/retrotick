@@ -422,6 +422,8 @@ export const RGN_COPY = 5;
 export const HCBT_CREATEWND = 3;
 
 // Misc
+/** Kind of a static control, in its style */
+export const SS_TYPEMASK = 0x1F;
 export const CW_USEDEFAULT = 0x80000000;
 export const HWND_DESKTOP = 0;
 export const GWL_STYLE = -16;

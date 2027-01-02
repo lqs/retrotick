@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { ComClass } from '../com-class';
 import { directDrawOf } from '../ddraw';
-import { addressOf, type Surface } from '../ddraw/context';
+import { addressOf, beforeAccess, pixelsChanged, type Surface } from '../ddraw/context';
 import { boundsOf, drawImage, readRect, type Rect } from '../ddraw/pixels';
 import { SIZEOF_DDSURFACEDESC, readPixelFormat, readSurfaceDesc, writeSurfaceDesc } from '../ddraw/surface-desc';
 import { paletteOf, presentSurface } from '../ddraw/surface';
@@ -38,8 +38,9 @@ export function createStreams(emu: Emulator): ComClass<MediaStream> {
     const { surface } = sample, { movie } = sample.stream.owner;
     if (!movie?.video || !movie.pixels) return MS_S_ENDOFSTREAM;
     movie.decode(frame);
+    beforeAccess(ctx, surface);
     drawImage(memory, surface, sample.area, { pixels: movie.pixels, width: movie.video.width, height: movie.video.height }, paletteOf(ctx, surface));
-    surface.revision++;
+    pixelsChanged(surface);
     presentSurface(ctx, surface, sample.area);
     sample.start = frame * movie.frameMs;
     sample.end = sample.start + movie.frameMs;

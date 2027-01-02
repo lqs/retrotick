@@ -16,6 +16,8 @@ export class Display {
   height: number;
   bpp = DESKTOP_BPP;
   hwnd = 0;
+  /** Gets the keyboard input while another window shows the picture */
+  focusWindow = 0;
   private exclusive = false;
   private modeSet = false;
   private saved: SavedWindow | null = null;
@@ -90,7 +92,7 @@ export class Display {
   }
 
   /** Show an area of the primary surface, which covers the whole screen */
-  present(primary: PixelBuffer, area: Rect, palette: PaletteColors): void {
+  present(primary: PixelBuffer, area: Rect, palette: PaletteColors, fromGpu: (area: Rect, to: NonNullable<Emulator['canvasCtx']>, x: number, y: number) => boolean): void {
     const { emu } = this;
     const ctx = emu.canvasCtx;
     const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
@@ -100,7 +102,8 @@ export class Display {
       left: origin.x, top: origin.y, right: origin.x + emu.canvas.width, bottom: origin.y + emu.canvas.height,
     });
     if (isEmpty(visible)) return;
-    ctx.putImageData(toImageData(emu.memory, primary, visible, palette), visible.left - origin.x, visible.top - origin.y);
+    const x = visible.left - origin.x, y = visible.top - origin.y;
+    if (!fromGpu(visible, ctx, x, y)) ctx.putImageData(toImageData(emu.memory, primary, visible, palette), x, y);
     emu.screenDirty = true;
   }
 

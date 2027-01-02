@@ -1,8 +1,8 @@
 import type { Emulator } from '../../emulator';
-import { AudioPlayer, canDecodeAudio } from './audio';
-import { createVideoDecoder, parseAvi, type VideoDecoder, type VideoTrack } from './avi';
+import { AudioPlayer, canDecodeAudio, trackSamples } from './audio';
+import { createVideoDecoder, parseAvi, parseWave, type AudioTrack, type VideoDecoder, type VideoTrack } from './avi';
 
-/** An open film with the clock it runs on */
+/** An open film or wave file with the clock it runs on */
 export class Movie {
   running = false;
   private startedAt = 0;   // performance.now() at time 0 of the film, while it runs
@@ -11,23 +11,32 @@ export class Movie {
   private decoded = -1;
   private player: AudioPlayer | null = null;
 
-  private constructor(readonly video: VideoTrack | null, private readonly decoder: VideoDecoder | null) {}
+  private constructor(readonly video: VideoTrack | null, private readonly decoder: VideoDecoder | null, readonly audio: AudioTrack | null) {}
+
+  /** Of a device without a file */
+  static empty(): Movie { return new Movie(null, null, null); }
 
   /** Null when nothing in the file can be shown or played */
   static open(emu: Emulator, file: ArrayBuffer, withSound: boolean): Movie | null {
-    const avi = parseAvi(file);
+    const wave = parseWave(file), avi = wave ? { video: null, audio: wave } : parseAvi(file);
     const decoder = avi?.video ? createVideoDecoder(avi.video) : null;
     const audio = avi?.audio && canDecodeAudio(avi.audio) ? avi.audio : null;
     if (!avi || (!decoder && !audio)) return null;
-    const movie = new Movie(decoder ? avi.video : null, decoder);
+    const movie = new Movie(decoder ? avi.video : null, decoder, audio);
     if (audio && withSound && emu.audioContext) movie.player = new AudioPlayer(emu.audioContext, audio);
     return movie;
   }
 
   get frameMs(): number { return this.video?.frameMs ?? 0; }
-  get durationMs(): number { return (this.video?.frames.length ?? 0) * this.frameMs; }
+  get durationMs(): number {
+    if (this.video) return this.video.frames.length * this.frameMs;
+    return this.audio ? (trackSamples(this.audio) * 1000) / this.audio.sampleRate : 0;
+  }
   get timeMs(): number { return this.running ? performance.now() - this.startedAt : this.stoppedAt; }
   get pixels(): Uint32Array | null { return this.decoder?.pixels ?? null; }
+
+  /** 1 is the volume of the recording */
+  set volume(value: number) { if (this.player) this.player.volume = value; }
 
   run(): void {
     if (this.running) return;

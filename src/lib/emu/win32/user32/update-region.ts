@@ -1,14 +1,14 @@
 import type { Emulator } from '../../emulator';
 import type { Box } from '../../rect-list';
-import { invalidate, takePaint, updateArea, validate } from '../../update-area';
+import { eachMarked, invalidate, takePaint, updateArea, validate } from '../../update-area';
 import { kindOf } from '../gdi32/clip';
 import { setClip } from '../gdi32/dc-state';
 import { bounds, boxShape, combine, EVERYWHERE, inFirstOnly, type Shape } from '../gdi32/region-shape';
 import type { RegionInfo } from '../gdi32/types';
-import { ERROR_REGION, WM_ERASEBKGND, WM_PAINT, WS_CHILD } from '../types';
+import { ERROR_REGION, WM_ERASEBKGND, WM_PAINT } from '../types';
 import type { WindowInfo } from './types';
 
-const RDW_INVALIDATE = 1, RDW_INTERNALPAINT = 2, RDW_ERASE = 4, RDW_VALIDATE = 8, RDW_ALLCHILDREN = 0x80;
+const RDW_INVALIDATE = 1, RDW_INTERNALPAINT = 2, RDW_ERASE = 4, RDW_VALIDATE = 8, RDW_NOCHILDREN = 0x40, RDW_ALLCHILDREN = 0x80;
 export const RDW_UPDATENOW = 0x100;
 
 /** Has the program erase the background, and goes on with its answer */
@@ -42,7 +42,7 @@ export function registerUpdateRegion(emu: Emulator): void {
   const accepts = (wnd: WindowInfo) => emu.isNE || !wnd.painting;
   const invalidateArea = (read: () => Shape | null) => () => {
     const wnd = theWindow();
-    if (wnd && accepts(wnd)) invalidate(wnd, read(), !!emu.readArg(2));
+    if (wnd) eachMarked(emu, wnd, read(), 'default', (target, area) => { if (accepts(target)) invalidate(target, area, !!emu.readArg(2)); });
     return wnd || !emu.readArg(0) ? 1 : 0;
   };
   const validateArea = (read: () => Shape | null) => () => {
@@ -78,16 +78,10 @@ export function registerUpdateRegion(emu: Emulator): void {
     const wnd = theWindow(), flags = emu.readArg(3);
     if (!wnd) return emu.readArg(0) ? 0 : 1;
     const area = region(2)?.shape ?? fromRect();
-    const mark = (target: WindowInfo, part: Shape | null): void => {
+    eachMarked(emu, wnd, area, flags & RDW_ALLCHILDREN ? 'all' : flags & RDW_NOCHILDREN ? 'none' : 'default', (target, part) => {
       if (flags & RDW_VALIDATE) validate(target, part);
       else if (flags & (RDW_INVALIDATE | RDW_INTERNALPAINT) && accepts(target)) invalidate(target, part, !!(flags & RDW_ERASE));
-      if (!(flags & RDW_ALLCHILDREN)) return;
-      for (const hwnd of target.childList ?? []) {
-        const child = emu.handles.get<WindowInfo>(hwnd);
-        if (child?.visible && child.style & WS_CHILD) mark(child, null);
-      }
-    };
-    mark(wnd, area);
+    });
     if (!(flags & RDW_UPDATENOW) || !wnd.needsPaint || !wnd.visible || !wnd.wndProc || wnd.painting) return 1;
     takePaint(wnd);
     return emu.tailCallWndProc(wnd.wndProc, wnd.hwnd, WM_PAINT, 0, 0, () => 1);

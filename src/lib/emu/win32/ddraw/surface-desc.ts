@@ -1,9 +1,9 @@
 import type { Emulator } from '../../emulator';
 import {
-  DDPF_ALPHAPIXELS, DDPF_PALETTEINDEXED8, DDPF_RGB, DDPF_ZBUFFER, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_HEIGHT, DDSD_LPSURFACE,
-  DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_REFRESHRATE, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, REFRESH_RATE,
+  DDPF_ALPHAPIXELS, DDPF_STENCILBUFFER, DDPF_PALETTEINDEXED8, DDPF_RGB, DDPF_ZBUFFER, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_HEIGHT, DDSD_LPSURFACE,
+  DDSD_MIPMAPCOUNT, DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_REFRESHRATE, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, REFRESH_RATE,
 } from './constants';
-import { defaultFormat, type PixelFormat } from './pixels';
+import { defaultFormat, depthFormat, type PixelFormat } from './pixels';
 
 type Memory = Emulator['memory'];
 
@@ -17,14 +17,20 @@ const OFFSET = {
 
 export interface SurfaceDesc {
   width: number; height: number; pitch: number; format: PixelFormat;
-  pixels?: number; caps?: number; sourceKey?: number; destKey?: number; isMode?: boolean;
+  pixels?: number; caps?: number; sourceKey?: number; destKey?: number; isMode?: boolean; mipLevels?: number;
 }
 
 export const descSize = (extended: boolean): number => (extended ? SIZEOF_DDSURFACEDESC2 : SIZEOF_DDSURFACEDESC);
 export const pitchFor = (width: number, bpp: number): number => (width * (bpp >> 3) + 3) & ~3;
 
 export function writePixelFormat(memory: Memory, address: number, format: PixelFormat): void {
-  const flags = format.depth ? DDPF_ZBUFFER : DDPF_RGB | (format.bpp === 8 ? DDPF_PALETTEINDEXED8 : 0) | (format.a ? DDPF_ALPHAPIXELS : 0);
+  if (format.depth) {
+    const { bpp, stencil = 0 } = format, mask = stencil ? 2 ** (bpp - stencil) - 1 : 2 ** bpp - 1;
+    [SIZEOF_DDPIXELFORMAT, DDPF_ZBUFFER | (stencil ? DDPF_STENCILBUFFER : 0), 0, bpp, stencil, mask, stencil ? (0xFF << 24) >>> 0 : 0, 0]
+      .forEach((value, i) => memory.writeU32(address + i * 4, value));
+    return;
+  }
+  const flags = DDPF_RGB | (format.bpp === 8 ? DDPF_PALETTEINDEXED8 : 0) | (format.a ? DDPF_ALPHAPIXELS : 0);
   [SIZEOF_DDPIXELFORMAT, flags, 0, format.bpp, format.r, format.g, format.b, format.a]
     .forEach((value, i) => memory.writeU32(address + i * 4, value));
 }
@@ -32,7 +38,10 @@ export function writePixelFormat(memory: Memory, address: number, format: PixelF
 /** Undefined when the format is none we have */
 export function readPixelFormat(memory: Memory, address: number): PixelFormat | undefined {
   const flags = memory.readU32(address + 4), bpp = memory.readU32(address + 12);
-  if (flags & DDPF_ZBUFFER) return bpp === 16 ? { bpp, r: 0, g: 0, b: 0, a: 0, depth: true } : undefined;
+  if (flags & DDPF_ZBUFFER) {
+    const stencil = flags & DDPF_STENCILBUFFER ? memory.readU32(address + 16) : 0;
+    return (bpp === 16 && !stencil) || (bpp === 32 && [0, 8].includes(stencil)) ? depthFormat(bpp, stencil) : undefined;
+  }
   if (flags & DDPF_PALETTEINDEXED8) return defaultFormat(8);
   if (!(flags & DDPF_RGB) || ![16, 24, 32].includes(bpp)) return undefined;
   const [r, g, b, a] = [16, 20, 24, 28].map(offset => memory.readU32(address + offset));
@@ -52,6 +61,7 @@ export function writeSurfaceDesc(memory: Memory, address: number, extended: bool
   writePixelFormat(memory, address + OFFSET.format, desc.format);
   if (desc.caps !== undefined) { flags |= DDSD_CAPS; memory.writeU32(address + OFFSET.caps, desc.caps); }
   if (desc.pixels !== undefined) { flags |= DDSD_LPSURFACE; memory.writeU32(address + OFFSET.pixels, desc.pixels); }
+  if (desc.mipLevels) { flags |= DDSD_MIPMAPCOUNT; memory.writeU32(address + OFFSET.refreshRate, desc.mipLevels); }
   if (desc.isMode) { flags |= DDSD_REFRESHRATE; memory.writeU32(address + OFFSET.refreshRate, REFRESH_RATE); }
   for (const [flag, offset, key] of [[DDSD_CKDESTBLT, OFFSET.destKey, desc.destKey], [DDSD_CKSRCBLT, OFFSET.sourceKey, desc.sourceKey]] as const) {
     if (key === undefined) continue;
@@ -71,7 +81,7 @@ export function readSurfaceDesc(memory: Memory, address: number) {
     width: field(DDSD_WIDTH, OFFSET.width), height: field(DDSD_HEIGHT, OFFSET.height),
     pitch: field(DDSD_PITCH, OFFSET.pitch), pixels: field(DDSD_LPSURFACE, OFFSET.pixels),
     caps: field(DDSD_CAPS, OFFSET.caps) ?? 0, backBuffers: field(DDSD_BACKBUFFERCOUNT, OFFSET.backBuffers) ?? 0,
-    depthBits: field(DDSD_ZBUFFERBITDEPTH, OFFSET.refreshRate),
+    mipLevels: field(DDSD_MIPMAPCOUNT, OFFSET.refreshRate), depthBits: field(DDSD_ZBUFFERBITDEPTH, OFFSET.refreshRate),
     sourceKey: field(DDSD_CKSRCBLT, OFFSET.sourceKey), destKey: field(DDSD_CKDESTBLT, OFFSET.destKey),
     formatAddress: flags & DDSD_PIXELFORMAT ? address + OFFSET.format : 0,
   };

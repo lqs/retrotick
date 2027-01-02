@@ -13,7 +13,7 @@ import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
 import { useProgramMenus } from './program-menus';
 import { MenuLayer } from './MenuLayer';
-import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth } from './win2k/Window';
+import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth, TITLE_BAR_HEIGHT } from './win2k/Window';
 import { getClientSize, getNonClientMetrics, takesScreen } from '../lib/emu/win32/user32/_helpers';
 import { AboutDialog } from './win2k/AboutDialog';
 import { ConsoleView } from './ConsoleView';
@@ -1401,6 +1401,11 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   }
 
   const mainWnd = emuRef.current?.handles.get<WindowInfo>(emuRef.current.mainWindow);
+  // The frame on the page may have parts that the window itself does not, such as a title bar to move it by
+  const shownStyle = fullScreen.active ? 0 : windowStyle, ownStyle = mainWnd?.style ?? shownStyle;
+  const titleHeight = (style: number) => ((style & WS_CAPTION) === WS_CAPTION ? TITLE_BAR_HEIGHT : 0);
+  const extraX = shapedWindow ? 0 : getBorderWidth(shownStyle) - getBorderWidth(ownStyle);
+  const extraY = shapedWindow ? 0 : extraX + titleHeight(shownStyle) - titleHeight(ownStyle);
   const mainDisabled = popups.length > 0 && !!((mainWnd?.style ?? 0) & WS_DISABLED);
   const hasModalDialog = !!(messageBoxes.length > 0 || dialogInfo || commonDialog || mainDisabled);
   const parentFocused = focused && !hasModalDialog;
@@ -1510,8 +1515,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
           key={p.hwnd}
           popup={p}
           emuRef={emuRef}
-          originX={mainWnd?.x ?? 0}
-          originY={mainWnd?.y ?? 0}
+          originX={(mainWnd?.x ?? 0) - extraX}
+          originY={(mainWnd?.y ?? 0) - extraY}
           focused={focused && messageBoxes.length === 0 && !dialogInfo && !commonDialog}
           lang={detectedLang}
         />

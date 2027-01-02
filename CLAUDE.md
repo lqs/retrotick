@@ -73,14 +73,14 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `window-subclass.ts` — SetWindowSubclass; `known-folders.ts` — SHGetKnownFolderPath
 - `shell32.ts`, `winspool.ts`, `winmm.ts` (`winmm-mmio.ts`, `winmm-mixer.ts`), `dplayx.ts`, `msvfw32.ts`, `ws2_32.ts` — misc DLLs
 - `msvcrt.ts` — C runtime (cdecl)
-- `opengl32.ts`, `gl-context.ts`, `glu32.ts` — OpenGL 1.x → WebGL2: `gl-context.ts` holds the picture of one window, `gl-state.ts` what belongs to one rendering context, `gl-present.ts` brings the picture to the window
+- `opengl/` — OpenGL 1.1 on WebGL2: `context.ts` is one rendering context, `state.ts` its state, `surface.ts` the picture of one window, `present.ts` brings it to the window. `registrar.ts` declares a command once for calls and for display lists, `api-*.ts` use it. `primitives.ts` and `pipeline.ts` put vertices together and draw them, `shader.ts` writes the shaders; `hits.ts` is selection and feedback. `glu32.ts`, `opengl/quadrics.ts` — GLU without tessellators and NURBS
 - `ddraw/` — DirectDraw 1–7: surfaces, blits, palettes, flips (`display.ts` shows the picture and times the frames)
-- `d3d/` — Direct3D up to version 6 (IDirect3D3), drawn in software
+- `d3d/` — Direct3D up to version 6 (IDirect3D3): `process-vertices.ts` and `lighting.ts` transform and light in software, then `gpu.ts` and `gpu-*.ts` draw with WebGL2, or `rasterizer.ts` where that is missing. The pixels of a surface are in memory or in its `picture` on the graphics processor; call `beforeAccess` before reading them and `pixelsChanged` after writing
 - `d3d9/` — Direct3D 9 on WebGL2: `device.ts` and `methods-*.ts` are the interface, `renderer.ts` draws, `shader-*.ts` translate shader bytecode to GLSL, `fixed-function.ts` writes shaders for programs without their own. Pictures are stored first line first, as Direct3D has them
 - `dsound/` — DirectSound buffers mixed into Web Audio
 - `dinput/` — DirectInput keyboard and mouse
-- `amstream/` — films (AVI) played through the multimedia streaming interfaces
-- `mci/` — `mciSendCommand`; the only device is the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed, in workers (`sound-store.ts`). Real instruments (`real-tones.ts`) are added up from partials and noise (`additive.ts`) by the levels in `public/midi/instruments.json` (`measured.ts` explains them); the others come from formulas (`tones.ts`, `waves.ts`)
+- `amstream/` — films (AVI: Cinepak, RLE, Video 1) played through the multimedia streaming interfaces
+- `mci/` — `mciSendCommand` and `mciSendString` (`command-strings.ts`); devices for films and sound files (`media.ts`), and the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed, in workers (`sound-store.ts`). Real instruments (`real-tones.ts`) are added up from partials and noise (`additive.ts`) by the levels in `public/midi/instruments.json` (`measured.ts` explains them); the others come from formulas (`tones.ts`, `waves.ts`)
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
 - `ole32.ts`, `ole/` — COM/OLE: compound files, storages, streams, monikers, class objects (`class-objects.ts`, those of programs, of libraries in the registry, and our own)
 - `oleaut32.ts`, `automation/` — BSTR, VARIANT, DECIMAL, number and date formats, safe arrays, type libraries, error info, the standard font and picture objects. The Visual Basic runtime stops looking for functions here at the first one that is missing

@@ -1,3 +1,4 @@
+import { programPainted, programPaints } from './control-colors';
 import { startPaint } from './update-region';
 import { brushFill } from '../gdi32/brush-fill';
 import { scaled } from '../gdi32/scaling';
@@ -47,7 +48,8 @@ export function registerPaint(emu: Emulator): void {
   });
 
   user32.register('BeginPaint', 2, () => {
-    const at = emu.readArg(1);
+    const at = emu.readArg(1), wnd = emu.handles.get<WindowInfo>(emu.readArg(0));
+    if (wnd) programPaints(wnd);
     return startPaint(emu, emu.readArg(0), (hdc, box, stillToErase) => {
       emu.memory.fill(at, SIZEOF_PAINTSTRUCT, 0);
       // hdc, fErase, rcPaint
@@ -60,6 +62,8 @@ export function registerPaint(emu: Emulator): void {
     const hwnd = emu.readArg(0);
     const _psPtr = emu.readArg(1);
     emu.endPaint(hwnd, 0);
+    const wnd = emu.handles.get<WindowInfo>(hwnd);
+    if (wnd) programPainted(emu, wnd);
     return 1;
   });
 

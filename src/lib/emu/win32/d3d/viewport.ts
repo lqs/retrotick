@@ -2,20 +2,24 @@ import type { ComMethods } from '../com-object';
 import { DDERR_INVALIDPARAMS, DDERR_UNSUPPORTED, E_NOINTERFACE } from '../ddraw/constants';
 import type { Context } from '../ddraw/context';
 import { readRect } from '../ddraw/pixels';
-import { CLEAR, D3DERR_NOVIEWPORTS, D3DTRANSFORM_CLIPPED, D3D_OK, SIZEOF_HVERTEX, TRANSFORM_DATA } from './constants';
-import { clearDevice, transformOf, type Material, type ViewportObject } from './device';
-import type { D3DObjects } from './index';
+import { CLEAR, D3DERR_NOVIEWPORTS, D3DTRANSFORM_CLIPPED, D3D_OK, LIGHT, SIZEOF_HVERTEX, TRANSFORM_DATA } from './constants';
+import type { ViewportObject } from './device';
+import { clearDevice } from './drawing';
+import { packColor, readLight, type Light, type Material } from './lighting';
+import type { D3DObjects } from './objects';
+import { transformOf } from './process-vertices';
 import { clipFlags, project, toBits, toFloat, transform, type Viewport } from './vertices';
 
 /** Stack arguments of the IDirect3DViewport3 and IDirect3DMaterial3 methods */
 export const VIEWPORT_ARGS = [3, 1, 1, 2, 2, 2, 5, 3, 2, 3, 2, 3, 4, 2, 2, 4, 2, 2, 2, 3, 7];
 export const MATERIAL_ARGS = [3, 1, 1, 2, 2, 3];
+/** And of IDirect3DLight */
+export const LIGHT_ARGS = [3, 1, 1, 2, 2, 2];
 
 const SIZEOF_VIEWPORT = 44, SIZEOF_MATERIAL = 80;
-const MATERIAL_DIFFUSE = 4, SIZEOF_RECT = 16;
+const MATERIAL = { diffuse: 4, ambient: 20, specular: 36, emissive: 52, power: 68 }, SIZEOF_RECT = 16;
+const NEXT = 1, FIRST = 2, LAST = 4; // D3DNEXT_*
 const SIZEOF_VERTEX = 32, SIZEOF_POSITION = 16; // of D3DLVERTEX and D3DTLVERTEX
-
-const channel = (value: number): number => Math.round(Math.max(0, Math.min(1, value)) * 255);
 
 export function materialMethods(ctx: Context) {
   const { emu } = ctx, { memory } = emu;
@@ -24,18 +28,38 @@ export function materialMethods(ctx: Context) {
     1: () => ++get().references,
     2: () => (get().references = Math.max(0, get().references - 1)),
     3: () => { // SetMaterial(this, material)
-      const [r, g, b, a] = [0, 1, 2, 3].map(i => channel(toFloat(memory.readU32(emu.readArg(1) + MATERIAL_DIFFUSE + i * 4))));
-      get().diffuse = ((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
+      const float = (offset: number): number => toFloat(memory.readU32(emu.readArg(1) + offset));
+      for (const part of ['diffuse', 'ambient', 'specular', 'emissive'] as const) get()[part] = [0, 4, 8, 12].map(offset => float(MATERIAL[part] + offset));
+      get().power = float(MATERIAL.power);
       return D3D_OK;
     },
     4: () => { // GetMaterial(this, material)
-      const at = emu.readArg(1), { diffuse } = get();
+      const at = emu.readArg(1), material = get();
       memory.fill(at, SIZEOF_MATERIAL, 0);
       memory.writeU32(at, SIZEOF_MATERIAL);
-      [16, 8, 0, 24].forEach((shift, i) => memory.writeU32(at + MATERIAL_DIFFUSE + i * 4, toBits(((diffuse >>> shift) & 0xFF) / 255)));
+      for (const part of ['diffuse', 'ambient', 'specular', 'emissive'] as const) material[part].forEach((value, i) => memory.writeU32(at + MATERIAL[part] + i * 4, toBits(value)));
+      memory.writeU32(at + MATERIAL.power, toBits(material.power));
       return D3D_OK;
     },
     5: () => { memory.writeU32(emu.readArg(2), emu.readArg(0)); return D3D_OK; }, // GetHandle(this, device, out)
+  });
+}
+
+export function lightMethods(ctx: Context) {
+  const { emu } = ctx, { memory } = emu;
+  return (get: () => Light): ComMethods => ({
+    0: () => E_NOINTERFACE,
+    1: () => ++get().references,
+    2: () => (get().references = Math.max(0, get().references - 1)),
+    3: () => D3D_OK, // Initialize
+    4: () => { readLight(memory, emu.readArg(1), get()); return D3D_OK; }, // SetLight(this, light)
+    5: () => { // GetLight(this, light)
+      const at = emu.readArg(1), size = memory.readU32(at), { type, color, position, direction, range, falloff, attenuation, theta, phi, flags } = get();
+      memory.writeU32(at + LIGHT.type, type);
+      [...color, ...position, ...direction, range, falloff, ...attenuation, theta, phi].forEach((value, i) => memory.writeU32(at + LIGHT.color + i * 4, toBits(value)));
+      if (size >= LIGHT.size) memory.writeU32(at + LIGHT.flags, flags);
+      return D3D_OK;
+    },
   });
 }
 
@@ -60,12 +84,12 @@ export function viewportMethods(ctx: Context, objects: D3DObjects) {
       return D3D_OK;
     };
     /** Clear areas of the viewport: all of it when none is given */
-    const clear = (flags: number, color: number, depth: number): number => {
+    const clear = (flags: number, color: number, depth: number, stencil: number): number => {
       const { device, area } = get(), count = emu.readArg(1), rects = emu.readArg(2);
       if (!device || !area) return D3DERR_NOVIEWPORTS;
       const areas = count && rects ? Array.from({ length: count }, (_, i) => readRect(memory, rects + i * SIZEOF_RECT))
         : [{ left: area.x, top: area.y, right: area.x + area.width, bottom: area.y + area.height }];
-      clearDevice(ctx, device, areas, flags, color, depth);
+      clearDevice(ctx, objects, device, areas, flags, color, depth, stencil);
       return D3D_OK;
     };
 
@@ -104,8 +128,13 @@ export function viewportMethods(ctx: Context, objects: D3DObjects) {
       return D3D_OK;
     };
 
+    const background = (): number => {
+      const material = objects.materials.get(get().background);
+      return material ? packColor(material.diffuse) : 0;
+    };
+
     const methods: ComMethods = {};
-    // Lights and backgrounds from a depth surface
+    // Backgrounds from a depth surface, and LightElements, which Direct3D does not have either
     for (let i = 0; i < VIEWPORT_ARGS.length; i++) methods[i] = () => DDERR_UNSUPPORTED;
     return {
       ...methods,
@@ -129,13 +158,35 @@ export function viewportMethods(ctx: Context, objects: D3DObjects) {
         memory.writeU32(emu.readArg(2), get().background ? 1 : 0);
         return D3D_OK;
       },
-      12: () => clear(emu.readArg(3) & (CLEAR.target | CLEAR.depth), objects.materials.get(get().background)?.diffuse ?? 0, 1), // Clear(this, count, rects, flags)
+      12: () => clear(emu.readArg(3) & (CLEAR.target | CLEAR.depth), background(), 1, 0), // Clear(this, count, rects, flags)
+      13: () => { // AddLight(this, light)
+        const light = objects.lights.get(emu.readArg(1)), { lights } = get();
+        if (!light || lights.includes(emu.readArg(1))) return DDERR_INVALIDPARAMS;
+        light.references++;
+        lights.push(emu.readArg(1));
+        return D3D_OK;
+      },
+      14: () => { // DeleteLight(this, light)
+        const { lights } = get(), index = lights.indexOf(emu.readArg(1));
+        if (index < 0) return DDERR_INVALIDPARAMS;
+        objects.lights.get(emu.readArg(1))!.references--;
+        lights.splice(index, 1);
+        return D3D_OK;
+      },
+      15: () => { // NextLight(this, light, out, flags)
+        const { lights } = get(), flags = emu.readArg(3);
+        const found = flags === FIRST ? lights[0] : flags === LAST ? lights[lights.length - 1] : flags === NEXT ? lights[lights.indexOf(emu.readArg(1)) + 1] : undefined;
+        memory.writeU32(emu.readArg(2), found ?? 0);
+        if (!found) return DDERR_INVALIDPARAMS;
+        objects.lights.get(found)!.references++;
+        return D3D_OK;
+      },
       16: () => { // GetViewport2(this, viewport)
         const { area } = get();
         return area ? writeArea(area, [area.clipX, area.clipY, area.clipWidth, area.clipHeight]) : DDERR_INVALIDPARAMS;
       },
       17: () => setArea({ ...readArea(), clipX: float(5), clipY: float(6), clipWidth: float(7), clipHeight: float(8) }), // SetViewport2(this, viewport)
-      20: () => clear(emu.readArg(3), emu.readArg(4), toFloat(emu.readArg(5))), // Clear2(this, count, rects, flags, color, depth, stencil)
+      20: () => clear(emu.readArg(3), emu.readArg(4), toFloat(emu.readArg(5)), emu.readArg(6)), // Clear2(this, count, rects, flags, color, depth, stencil)
     };
   };
 }

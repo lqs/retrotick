@@ -1,5 +1,5 @@
 import type { Emulator } from '../../emulator';
-import { getPixelFormat, setPixelFormat, swapBuffers, PIXEL_FORMAT_DOUBLE_BUFFERED, PIXEL_FORMAT_SINGLE_BUFFERED } from '../gl-present';
+import { getPixelFormat, setPixelFormat, swapBuffers, PIXEL_FORMAT_DOUBLE_BUFFERED, PIXEL_FORMAT_SINGLE_BUFFERED } from '../opengl/present';
 
 const SIZEOF_PIXELFORMATDESCRIPTOR = 40;
 const PFD_DOUBLEBUFFER = 0x1, PFD_DRAW_TO_WINDOW = 0x4, PFD_DRAW_TO_BITMAP = 0x8, PFD_SUPPORT_OPENGL = 0x20;

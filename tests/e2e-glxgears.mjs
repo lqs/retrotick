@@ -3,7 +3,7 @@ const exe = fs.readFileSync(new URL('../examples/glxgears.x86.exe', import.meta.
 const browser = await chromium.launch({ args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'] });
 const page = await browser.newPage({ viewport: { width: 760, height: 600 } });
 const logs = [];
-page.on('console', m => { const t=m.text(); if(/GL1Context|glFrustum|glCallList|glNewList|Unimplemented|No API|WILD|terminated|exit|NaN|error/i.test(t)) logs.push(t.slice(0,160)); });
+page.on('console', m => { const t=m.text(); if(/\[GL\]|glFrustum|glCallList|glNewList|Unimplemented|No API|WILD|terminated|exit|NaN|error/i.test(t)) logs.push(t.slice(0,160)); });
 page.on('pageerror', e => logs.push('[pageerror] '+e.message));
 await page.goto('http://localhost:5173/', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => typeof window.__runExe === 'function', { timeout: 15000 });

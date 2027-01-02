@@ -16,7 +16,7 @@ import type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './win32/gdi32/index
 import type { WindowInfo, WndClassInfo } from './win32/user32/index';
 import type { AnimationState, TreeViewItem, ListViewColumn, ListViewItem } from './win32/user32/types';
 import type { PEInfo, MenuItem } from '../pe/types';
-import type { GL1Context } from './win32/gl-context';
+import type { GLContext } from './win32/opengl/context';
 import type { RegistryStore } from '../registry-store';
 import type { ProfileStore } from '../profile-store';
 import { loadGeneralSettings } from '../general-settings';
@@ -361,7 +361,7 @@ export class Emulator {
   canvas: HTMLCanvasElement | null = null;
   canvasCtx: CanvasRenderingContext2D | null = null;
   currentCursor = 0; // handle of current cursor
-  glContext: GL1Context | null = null;
+  glContext: GLContext | null = null;
 
   windowsVersion: WindowsVersion = WINDOWS_2000;
   registryStore?: RegistryStore;

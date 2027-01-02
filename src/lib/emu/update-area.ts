@@ -1,9 +1,9 @@
 import type { Emulator } from './emulator';
-import { WS_CHILD } from './win32/types';
+import { WS_CHILD, WS_CLIPCHILDREN } from './win32/types';
 import type { WindowInfo } from './win32/user32/types';
 import { intersect, isEmpty, type Box } from './rect-list';
-import { clientSize, shownHeight } from './win32/user32/_helpers';
-import { combine, inEither, inFirstOnly, shapeOf, type Shape } from './win32/gdi32/region-shape';
+import { clientInset, clientSize, shownHeight } from './win32/user32/_helpers';
+import { combine, inBoth, inEither, inFirstOnly, move, shapeOf, type Shape } from './win32/gdi32/region-shape';
 
 const client = (wnd: WindowInfo): Shape => {
   const { cw, ch } = clientSize(wnd);
@@ -49,6 +49,24 @@ export function invalidateTree(emu: Emulator, wnd: WindowInfo): void {
   for (const hwnd of wnd.childList ?? []) {
     const child = emu.handles.get<WindowInfo>(hwnd);
     if (child?.visible) invalidateTree(emu, child);
+  }
+}
+
+/** Which child windows are marked along with a window; by default those of a window that draws over them */
+export type WithChildren = 'all' | 'none' | 'default';
+
+/** Calls `mark` for a window and the child windows that go with it, with the part of the area in each */
+export function eachMarked(
+  emu: Emulator, wnd: WindowInfo, area: Shape | null, children: WithChildren, mark: (wnd: WindowInfo, area: Shape | null) => void,
+): void {
+  mark(wnd, area);
+  if (children === 'none' || (children === 'default' && wnd.style & WS_CLIPCHILDREN)) return;
+  for (const hwnd of wnd.childList ?? []) {
+    const child = emu.handles.get<WindowInfo>(hwnd);
+    if (!child?.visible || !(child.style & WS_CHILD)) continue;
+    const inset = clientInset(child), place: Shape = [[child.x, child.y, child.x + child.width, child.y + shownHeight(child)]];
+    const part = area && combine(area, place, inBoth);
+    if (!part || part.length) eachMarked(emu, child, part && move(part, -child.x - inset.x, -child.y - inset.y), children, mark);
   }
 }
 

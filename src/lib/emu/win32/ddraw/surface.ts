@@ -6,10 +6,10 @@ import { BLACK_PEN, SYSTEM_FONT, WHITE_BRUSH } from '../types';
 import {
   DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED, DDERR_INVALIDPARAMS, DDERR_INVALIDRECT, DDERR_NOCLIPPERATTACHED, DDERR_NOCOLORKEY,
   DDERR_NODC, DDERR_NOOVERLAYHW, DDERR_NOPALETTEATTACHED, DDERR_NORASTEROPHW, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_NOTLOCKED,
-  DDERR_SURFACENOTATTACHED, DDERR_UNSUPPORTED, DDERR_WASSTILLDRAWING, DDSCAPS_FLIP, DDSCAPS_TEXTURE, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE,
+  DDERR_SURFACENOTATTACHED, DDERR_UNSUPPORTED, DDERR_WASSTILLDRAWING, DDSCAPS_FLIP, DDSCAPS_MIPMAP, DDSCAPS_TEXTURE, DD_OK, EXTENDED_DESC_VERSION, E_NOINTERFACE,
   IID_IUNKNOWN, SURFACE_VERSIONS,
 } from './constants';
-import { addressOf, type Context, type Surface, type View } from './context';
+import { addressOf, beforeAccess, pixelsChanged, type Context, type Surface, type View } from './context';
 import { DEFAULT_PALETTE, clipRects } from './palette-clipper';
 import {
   blit, boundsOf, bytesPerPixel, contains, fillRect, intersect, isEmpty, readRect, storeChanges, toImageData, type PaletteColors, type Rect,
@@ -28,6 +28,7 @@ const DDBLTFX_MIRRORLEFTRIGHT = 0x2, DDBLTFX_MIRRORUPDOWN = 0x4;
 const FX = { effects: 4, rop: 8, fillColor: 80, destKey: 84, sourceKey: 92 };
 const SRCCOPY = 0x00CC0020, BLACKNESS = 0x00000042, WHITENESS = 0x00FF0062;
 const DDBLTFAST_SRCCOLORKEY = 1, DDBLTFAST_DESTCOLORKEY = 2;
+const DDLOCK_READONLY = 0x10;
 const DDCKEY_DESTBLT = 2, DDCKEY_SRCBLT = 8;
 const DDFLIP_WAIT = 0x1, DDFLIP_NOVSYNC = 0x8, DDFLIP_DONOTWAIT = 0x20;
 const WAITS_BY_DEFAULT_VERSION = 7;
@@ -57,16 +58,24 @@ export function querySurface(ctx: Context, surface: Surface, current = 1): numbe
   return DD_OK;
 }
 
+/** Levels of a texture, itself included; undefined when it has no smaller ones */
+function mipLevels(surface: Surface): number | undefined {
+  let count = 0;
+  for (let level: Surface | undefined = surface; level && level.caps & DDSCAPS_MIPMAP; level = nextLevel(level)) count++;
+  return count || undefined;
+}
+export const nextLevel = (surface: Surface): Surface | undefined => surface.attached.find(s => s.caps & DDSCAPS_MIPMAP);
+
 export function presentSurface(ctx: Context, surface: Surface, area: Rect = boundsOf(surface)): void {
-  if (surface.isPrimary) ctx.display.present(surface, area, paletteOf(ctx, surface));
+  if (surface.isPrimary) ctx.display.present(surface, area, paletteOf(ctx, surface), (...to) => ctx.pictures?.show(surface, ...to) ?? false);
 }
 
 function flip(ctx: Context, front: Surface, target: Surface | undefined): void {
   const ring = [front];
   if (target) ring.push(target);
   else for (let next = front.attached[0]; next && next !== front; next = next.attached[0]) ring.push(next);
-  const first = front.pixels;
-  ring.forEach((surface, i) => { surface.pixels = i + 1 < ring.length ? ring[i + 1].pixels : first; surface.revision++; });
+  const contents = ring.map(({ pixels, picture }) => ({ pixels, picture }));
+  ring.forEach((surface, i) => { Object.assign(surface, contents[(i + 1) % ring.length]); surface.revision++; });
   ctx.display.noteFlip();
   presentSurface(ctx, front);
 }
@@ -90,9 +99,12 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
 
     const copy = (dst: Surface, to: Rect, src: Surface, from: Rect, clip: Rect[], options: { sourceKey?: number; destKey?: number; mirrorX?: boolean; mirrorY?: boolean }): number => {
       if (isEmpty(to) || isEmpty(from) || !contains(boundsOf(src), from)) return DDERR_INVALIDRECT;
-      const palettes = { sourcePalette: paletteOf(ctx, src), destPalette: paletteOf(ctx, dst) };
-      for (const area of clip) blit(emu.memory, dst, to, src, from, area, { ...options, ...palettes });
-      dst.revision++;
+      if (!ctx.pictures?.copy(dst, to, src, from, clip, options)) {
+        const palettes = { sourcePalette: paletteOf(ctx, src), destPalette: paletteOf(ctx, dst) };
+        for (const s of [src, dst]) beforeAccess(ctx, s);
+        for (const area of clip) blit(emu.memory, dst, to, src, from, area, { ...options, ...palettes });
+        pixelsChanged(dst);
+      }
       presentSurface(ctx, dst, to);
       return DD_OK;
     };
@@ -115,8 +127,12 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
         else if (rop !== SRCCOPY) return DDERR_NORASTEROPHW;
       }
       if (fill !== undefined) {
-        for (const area of clip.map(r => intersect(r, to))) if (!isEmpty(area)) fillRect(emu.memory, dst, area, fill);
-        dst.revision++;
+        const areas = clip.map(r => intersect(r, to)).filter(area => !isEmpty(area));
+        if (!ctx.pictures?.fill(dst, areas, fill)) {
+          beforeAccess(ctx, dst);
+          for (const area of areas) fillRect(emu.memory, dst, area, fill);
+          pixelsChanged(dst);
+        }
         presentSurface(ctx, dst, to);
         return DD_OK;
       }
@@ -155,13 +171,15 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
     };
 
     const describe = (address: number, s: Surface, pixels?: number): void =>
-      writeSurfaceDesc(emu.memory, address, get().version >= EXTENDED_DESC_VERSION, { ...s, pixels });
+      writeSurfaceDesc(emu.memory, address, get().version >= EXTENDED_DESC_VERSION, { ...s, pixels, mipLevels: mipLevels(s) });
 
     const lock = (): number => { // Lock(this, rect, desc, flags, event)
       const s = surface(), area = areaArg(1, s), desc = emu.readArg(2);
       if (!desc) return DDERR_INVALIDPARAMS;
       if (isEmpty(area) || !contains(boundsOf(s), area)) return DDERR_INVALIDRECT;
+      beforeAccess(ctx, s);
       s.lockedArea = area;
+      s.lockedForReading = (emu.readArg(3) & DDLOCK_READONLY) !== 0;
       describe(desc, s, s.pixels + area.top * s.pitch + area.left * bytesPerPixel(s.format));
       return DD_OK;
     };
@@ -169,6 +187,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
     const getDC = (): number => {
       const s = surface();
       if (s.dc) return DDERR_DCALREADYCREATED;
+      beforeAccess(ctx, s);
       const canvas = new OffscreenCanvas(s.width, s.height);
       const canvasCtx = canvas.getContext('2d', { willReadFrequently: true })!;
       canvasCtx.imageSmoothingEnabled = false;
@@ -192,7 +211,7 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
       const dc = emu.handles.get<DCInfo>(handle);
       if (dc) storeChanges(emu.memory, s, before, dc.ctx.getImageData(0, 0, s.width, s.height), paletteOf(ctx, s));
       emu.handles.free(handle);
-      s.revision++;
+      pixelsChanged(s);
       presentSurface(ctx, s);
       return DD_OK;
     };
@@ -302,7 +321,8 @@ export function surfaceMethods(context: () => Context, destroy: (surface: Surfac
         const s = surface(), area = s.lockedArea;
         if (!area) return DDERR_NOTLOCKED;
         s.lockedArea = null;
-        s.revision++;
+        if (s.lockedForReading) return DD_OK;
+        pixelsChanged(s);
         presentSurface(ctx, s, area);
         return DD_OK;
       },

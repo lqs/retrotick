@@ -26,6 +26,7 @@ import { EmulatorDialog } from './EmulatorDialog';
 import { PopupFrame } from './PopupFrame';
 import { browserActsToo, editLeavingKey, pressMessage, holdPointerAtEdge, keyboardTarget, pixelAt, pointerInMainWindow, postPointerMessage, postWheelMessage } from './surface-input';
 import { EXE_ICON_16 } from './DesktopIcon';
+import { shapeClip } from '../lib/emu/win32/user32/window-shape';
 import { useFullScreen } from './full-screen';
 import { mouseOnPage } from './locked-pointer';
 import { addFolderFonts } from '../lib/emu/win32/gdi32/folder-fonts';
@@ -432,8 +433,9 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const emuRef = useRef<Emulator | null>(null);
   const programMenus = useProgramMenus(emuRef);
-  // True when the main window is skinned/shaped (SetWindowRgn) → render borderless.
+  /** The main window paints its frame itself */
   const [shapedWindow, setShapedWindow] = useState(false);
+  const [windowClip, setWindowClip] = useState<string | undefined>(undefined);
   const detectedLang = langToHtmlLang(detectPELanguageId(peInfo.resources)) || undefined;
   const [windowTitle, setWindowTitle] = useState('');
   const [windowStyle, setWindowStyle] = useState(0x00CF0000); // WS_OVERLAPPEDWINDOW
@@ -472,7 +474,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const [mainWindowHidden, setMainWindowHidden] = useState(false);
   const [isConsole, setIsConsole] = useState(false);
   const [consoleZoom, setConsoleZoom] = useState<1 | 2>(1);
-  const [consoleSmooth, setConsoleSmooth] = useState(true);
+  /** What the user chose; until then text is smoothed and pictures keep their pixels */
+  const [smoothChoice, setSmoothChoice] = useState<boolean | null>(null);
   // Bumped whenever the DOS console's screen layout (graphics ↔ text mode,
   // text rows × charH) changes — triggers a re-render so consoleClientH
   // re-reads the up-to-date emu state.
@@ -521,6 +524,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
 
     // Reset all UI state on restart
     setShapedWindow(false);
+    setWindowClip(undefined);
     setControlOverlays([]);
     setPopups([]);
     setDialogInfo(null);
@@ -714,6 +718,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         if (emu.mainWindow && wnd.hwnd === emu.mainWindow) {
           programMenus.update();
           setShapedWindow(!!wnd.shaped);
+          setWindowClip(shapeClip(wnd));
         }
         // Use emulated window position only for initial mainWindow placement (cascade),
         // not for runtime MoveWindow/SetWindowPos or non-main windows
@@ -1422,6 +1427,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   // Console window is always 640×480 — text modes scale their natural 720×400
   // (or 640×400) surface up to fill the 4:3 client area, matching real CRTs.
   const consoleClientH = 480 * consoleZoom;
+  const consoleSmooth = smoothChoice ?? !emuRef.current?.isGraphicsMode;
   void consoleLayoutBump; // dependency: re-evaluate when the layout changes
 
   return (
@@ -1442,6 +1448,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         blocked={hasModalDialog}
         onBlockedClick={flashModal}
         borderless={shapedWindow}
+        clip={fullScreen.active ? undefined : windowClip}
         menus={fullScreen.active ? null :
           <MenuLayer emu={emuRef.current} width={canvasSize.w}>
             <MenuBar menus={displayMenus} onCommand={handleMenuCommand} onFocus={onFocus} onMenuOpen={handleMenuOpen} onOpenSubmenu={programMenus.openSubmenu}
@@ -1463,7 +1470,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         onResizeStart={onResizeStart}
         onZoomToggle={isConsole ? () => setConsoleZoom(z => z === 1 ? 2 : 1) : undefined}
         zoomActive={consoleZoom > 1}
-        onSmoothToggle={isConsole ? () => setConsoleSmooth(s => !s) : undefined}
+        onSmoothToggle={isConsole ? () => setSmoothChoice(!consoleSmooth) : undefined}
         smoothActive={consoleSmooth}
         onFullscreenToggle={isConsole || ownsScreen ? () => { onFocus?.(); fullScreen.toggle(); } : undefined}
         fullscreenActive={fullScreen.active}

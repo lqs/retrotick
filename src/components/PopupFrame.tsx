@@ -1,10 +1,11 @@
 import { invalidate } from '../lib/emu/update-area';
+import { fitWindowCanvas } from '../lib/emu/emu-window';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Emulator, PopupWindow } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import {
   SC_CLOSE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
-  WM_RBUTTONUP, WM_SYSCOMMAND, WS_BORDER, WS_DISABLED, WS_DLGFRAME, WS_THICKFRAME,
+  WM_RBUTTONUP, WM_SYSCOMMAND, WS_DISABLED,
 } from '../lib/emu/win32/types';
 import { renderControlOverlay } from './ControlOverlay';
 import { postPointerMessage, pressMessage, postWheelMessage } from './surface-input';
@@ -40,13 +41,17 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
     const wnd = emu?.handles.get<WindowInfo>(hwnd);
     const canvas = canvasRef.current;
     if (!emu || !wnd || !canvas) return;
-    canvas.width = clientW;
-    canvas.height = clientH;
+    const isNew = wnd.domCanvas !== canvas;
     wnd.domCanvas = canvas;
+    if (!fitWindowCanvas(emu, wnd, clientW, clientH) && !isNew) return; // it got its size along with the window
     invalidate(wnd, null, true);
     emu.postMessage(hwnd, WM_NULL, 0, 0); // wake GetMessage so it paints
-    return () => { if (wnd.domCanvas === canvas) wnd.domCanvas = undefined; };
   }, [emu, hwnd, clientW, clientH]);
+
+  useLayoutEffect(() => {
+    const wnd = emu?.handles.get<WindowInfo>(hwnd), canvas = canvasRef.current;
+    return () => { if (wnd && wnd.domCanvas === canvas) wnd.domCanvas = undefined; };
+  }, [emu, hwnd]);
 
   const post = useCallback((e: PointerEvent, msg: number) => {
     if (view.current && canvasRef.current) postPointerMessage(view.current, canvasRef.current, e, msg);
@@ -82,7 +87,10 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
         clientW={clientW}
         clientH={clientH}
         focused={focused && !disabled}
-        seeThrough={!(popup.style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME))}
+        seeThrough={popup.seeThrough}
+        clientBg={popup.borderless && !popup.seeThrough ? '#000' : undefined}
+        borderless={popup.borderless}
+        clip={popup.clip}
         lang={lang}
         onTitleBarMouseDown={startDrag}
         onClose={() => emu?.postMessage(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0)}

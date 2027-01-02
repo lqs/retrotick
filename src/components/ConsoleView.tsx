@@ -668,6 +668,7 @@ export function ConsoleView({ emu, focused = true, zoom = 1, smooth = false, onS
   });
 
   const isGfx = emu.isGraphicsMode;
+  useLayoutEffect(() => onScreenLayoutChange?.(), [isGfx]);
   const fb = emu.vga.framebuffer;
   const gfxWidth = fb ? fb.width : emu.vga.currentMode.width;
   const gfxHeight = fb ? fb.height : emu.vga.currentMode.height;

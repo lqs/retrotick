@@ -140,25 +140,6 @@ export function registerMisc(emu: Emulator): void {
     if (ptr) emu.memory.writeU32(ptr, 0); // LTR
     return 1;
   });
-  user32.register('GetWindowRgn', 2, () => 0); // ERROR
-  user32.register('SetWindowRgn', 3, () => {
-    // A non-null region means the app defines its own window shape and paints
-    // its own frame (skinned apps like Winamp). Mark the window so the chrome
-    // renders borderless and the client area spans the whole window.
-    const hwnd = emu.readArg(0);
-    const hRgn = emu.readArg(1);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd) {
-      const was = wnd.shaped;
-      wnd.shaped = hRgn !== 0;
-      // The shape may arrive after the window was shown (Winamp sets it during
-      // init). Re-promote the main window so the canvas drops the non-client
-      // area and the chrome re-renders borderless.
-      if (wnd.shaped !== was && hwnd === emu.mainWindow) emu.promoteToMainWindow(hwnd, wnd);
-    }
-    return 1;
-  });
-
   // SetMessageQueue(cMessagesMax) → BOOL — obsolete Win16 holdover, just succeed
   user32.register('SetMessageQueue', 1, () => 1);
 

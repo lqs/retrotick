@@ -88,6 +88,11 @@ function drawInPixels(emu: Emulator, dc: DCInfo, hdc: number, text: string, rect
   const lineH = font.height < 0 ? Math.round(size * 1.2) : size;
   if (format & DT_EXPANDTABS) text = text.replace(/\t/g, TAB_SPACES);
   let lines = breakLines(ctx, text, width, format);
+  // The letters of the pixel font are a little wider than those that the text was laid out for
+  if (font.onBitmap && !(format & (DT_CALCRECT | DT_NOCLIP)) && lines.some(line => ctx.measureText(line.text).width > width)) {
+    applyFont(ctx, { ...font, onBitmap: false });
+    lines = breakLines(ctx, text, width, format);
+  }
   const height = lines.length * lineH;
 
   if (format & DT_CALCRECT) {

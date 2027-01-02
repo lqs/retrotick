@@ -72,9 +72,16 @@ function startLibrary(emu: Emulator, library: LoadedLibrary | null, then: Loaded
  * Load a DLL and run its DllMain, as the last step of a handler, whose answer is that of `then`: it gets the base,
  * or 0. Undefined when code has to run, or the file has to be fetched, first
  */
-export function loadLibrary(emu: Emulator, rawName: string, then: Loaded): number | undefined {
+export function loadLibrary(emu: Emulator, rawName: string, whenLoaded: Loaded): number | undefined {
   let basename = rawName.replace(/^.*[\\/]/, '').toLowerCase();
   if (!basename.includes('.')) basename += '.dll';
+  const wasThere = emu.loadedModules.has(basename);
+  const then = (base: number) => {
+    const count = emu.libraryCounts.get(base);
+    // What the program was linked to stays for good
+    if (base) emu.libraryCounts.set(base, count === undefined && wasThere ? Infinity : (count ?? 0) + 1);
+    return whenLoaded(base);
+  };
   const loaded = emu._kernelLoadLibrary!(rawName);
   if (loaded) return startLibrary(emu, loaded, then);
 
@@ -260,7 +267,14 @@ export function registerModule(emu: Emulator): void {
     return hModule ? 1 : 0;
   });
 
-  kernel32.register('FreeLibrary', 1, () => 1);
+  // Libraries stay in memory, but a program may free one until that fails
+  kernel32.register('FreeLibrary', 1, () => {
+    const base = emu.readArg(0), count = emu.libraryCounts.get(base);
+    const isLinked = count === undefined && (base === emu.pe.imageBase || !!builtinModuleName(emu, base) || [...emu.loadedModules.values()].some(module => module.base === base));
+    if (!count && !isLinked) { emu.lastError = ERROR_MOD_NOT_FOUND; return 0; }
+    if (count) emu.libraryCounts.set(base, count - 1);
+    return 1;
+  });
 
   kernel32.register('InitializeSListHead', 1, () => {
     const listHead = emu.readArg(0);

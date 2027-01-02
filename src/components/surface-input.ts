@@ -1,4 +1,5 @@
 import { activateMdiChildAt } from '../lib/emu/win32/user32/mdi-client';
+import { followPointer } from '../lib/emu/win32/user32/caption-move';
 import type { Emulator } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import { CS_DBLCLKS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WS_DISABLED } from '../lib/emu/win32/types';
@@ -15,7 +16,7 @@ const MK_LBUTTON = 0x0001, MK_RBUTTON = 0x0002, MK_SHIFT = 0x0004, MK_CONTROL = 
 const VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_MBUTTON = 0x04;
 const MOUSE_BUTTON_KEYS = [[MK_LBUTTON, VK_LBUTTON], [MK_RBUTTON, VK_RBUTTON], [MK_MBUTTON, VK_MBUTTON]];
 
-function mouseKeys(e: MouseEvent): number {
+export function mouseKeys(e: MouseEvent): number {
   let flags = 0;
   if (e.buttons & 1) flags |= MK_LBUTTON;
   if (e.buttons & 2) flags |= MK_RBUTTON;
@@ -90,6 +91,10 @@ export function postPointerMessage(emu: Emulator, canvas: HTMLCanvasElement, e: 
   // A modal dialog or message box takes all input; so does a window's own modal loop
   if (!root || emu.messageBoxes.length > 0 || emu.dialogState || isDisabled(emu, root)) return;
   if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
+
+  const scale = canvas.getBoundingClientRect().width / canvas.width || 1;
+  emu.pagePointer = { x: e.clientX / scale, y: e.clientY / scale };
+  if (emu.moving) { followPointer(emu, emu.pagePointer.x, emu.pagePointer.y, (e.buttons & 1) !== 0); return; }
 
   const { pointerHold } = emu, pixel = pixelAt(canvas, e);
   // A button that is reported later than it was released says nothing about where the pointer is now

@@ -4,6 +4,7 @@ import {
   COLOR_BTNFACE, SYS_COLORS, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WS_DISABLED,
 } from '../types';
 import { fetchNewTexts } from './list-view';
+import { isPaintedArea, paintArea } from './plain-areas';
 import type { WindowInfo } from './types';
 
 /** Colors that the program chose for a control which the page shows */
@@ -97,6 +98,7 @@ export function programPainted(emu: Emulator, wnd: WindowInfo): void {
 
 /** A control paints itself, as the last step of a handler: only its colors are still unknown to the page */
 export function paintControl(emu: Emulator, wnd: WindowInfo): number | undefined {
+  if (isPaintedArea(emu, wnd)) { paintArea(emu, wnd); return 0; }
   if (isStatic(wnd)) {
     wnd.ownPaint = false;
     setSelfPainted(emu, wnd, false);
@@ -108,6 +110,7 @@ export function paintControl(emu: Emulator, wnd: WindowInfo): number | undefined
 
 /** The same for a control without a procedure of the program in front of it, while messages are looked for */
 export function paintPlainControl(emu: Emulator, wnd: WindowInfo): void {
+  if (isPaintedArea(emu, wnd)) return paintArea(emu, wnd);
   if (!emu.isNE) fetchNewTexts(emu, wnd);
   if (!emu.isNE && colorMessage(wnd)) settle(emu, wnd, controlColors(emu, wnd));
 }

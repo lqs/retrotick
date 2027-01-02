@@ -1,4 +1,5 @@
 import { dialogPlace, templatePos } from './dialog-place';
+import { makeFont } from '../../../gdi';
 import { invalidate } from '../../update-area';
 import { type Emulator, type DialogControlInfo, type ControlOverlay, getNextCascadePos } from '../../emulator';
 import { announceDialogWindow, sendControlCreate } from './create-messages';
@@ -18,6 +19,10 @@ import { getNonClientMetrics } from './_helpers';
 const RT_DIALOG = 5;
 
 const SW_SHOWNORMAL = 1;
+
+/** The font that a template names, in points */
+const templateFont = (emu: Emulator, { pointSize, typeface, weight, italic }: NonNullable<DialogTemplate['font']>): number =>
+  emu.handles.alloc('font', makeFont({ height: -Math.round(pointSize * 96 / 72), faceName: typeface, weight: weight || undefined, italic }));
 
 export function registerDialog(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
@@ -326,9 +331,9 @@ export function registerDialog(emu: Emulator): void {
 
     // If no main window exists, this is a dialog-based app: give it the main canvas,
     // needed for apps that do custom drawing via WM_PAINT
-    const isPromoted = !emu.mainWindow;
+    const isPromoted = !emu.mainWindow || emu.mainWindow === hwnd; // it may have shown itself in WM_INITDIALOG
     if (isPromoted) {
-      emu.promoteToMainWindow(hwnd, wnd);
+      if (!emu.mainWindow) emu.promoteToMainWindow(hwnd, wnd);
       // Paint at once so the canvas has content
       emu.callWndProc(wnd.wndProc, hwnd, WM_ERASEBKGND, emu.getWindowDC(hwnd), 0);
       emu.callWndProc(wnd.wndProc, hwnd, WM_PAINT, 0, 0);
@@ -539,8 +544,7 @@ export function registerDialog(emu: Emulator): void {
 
     // Create font from dialog template and send WM_SETFONT to all controls
     if (dlg.font) {
-      const fontHeight = Math.round(dlg.font.pointSize * 96 / 72); // pt → px at 96 DPI
-      const hFont = emu.handles.alloc('font', { height: fontHeight });
+      const hFont = templateFont(emu, dlg.font);
       wnd.hFont = hFont;
       for (const [, childHwnd] of (wnd.children ?? new Map())) {
         const childWnd = emu.handles.get<WindowInfo>(childHwnd);
@@ -569,7 +573,7 @@ export function registerDialog(emu: Emulator): void {
     const parentIsWindow = hwndParent ? !!(emu.handles.get<WindowInfo>(hwndParent)?.classInfo) : false;
     const isTopLevel = width > 0 && height > 0 && (!(dlg.style & WS_CHILD) || !parentIsWindow);
     const currentMain = emu.mainWindow ? emu.handles.get(emu.mainWindow) as WindowInfo | undefined : null;
-    const shouldPromote = isTopLevel && (!currentMain?.wndProc || (width > currentMain.width || height > currentMain.height));
+    const shouldPromote = isTopLevel && (!currentMain?.wndProc || (!(currentMain.visible && currentMain.width && currentMain.height) && (width > currentMain.width || height > currentMain.height)));
     // If promoting a WS_CHILD dialog whose parent isn't a real window, clear WS_CHILD
     // so it behaves as a top-level window (prevents SetWindowPos from shrinking it)
     if (shouldPromote && (dlg.style & WS_CHILD) && !parentIsWindow) {
@@ -952,8 +956,7 @@ export function registerDialog(emu: Emulator): void {
 
     // Font
     if (dlg.font) {
-      const fontHeight = Math.round(dlg.font.pointSize * 96 / 72);
-      const hFont = emu.handles.alloc('font', { height: fontHeight });
+      const hFont = templateFont(emu, dlg.font);
       wnd.hFont = hFont;
       for (const [, childHwnd] of (wnd.children ?? new Map())) {
         const childWnd = emu.handles.get<WindowInfo>(childHwnd);

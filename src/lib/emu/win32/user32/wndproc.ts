@@ -1,5 +1,6 @@
 import { startPaint } from './update-region';
-import { destroyWindow } from './destroy-window';
+import { isMoveCommand, startMove } from './caption-move';
+import { destroyWindowThen } from './destroy-window';
 import { cursorParent, setClassCursor } from './cursor';
 import { reportPlace, shrinkToClient } from './window-position';
 import { systemStateCommand } from './show-window';
@@ -10,7 +11,7 @@ import { isInside, setFocus } from './activation';
 import { focusControl, nextTabStop } from './dialog-keys';
 import {
   WM_CLOSE, WM_DESTROY, WM_PAINT, WM_ERASEBKGND, WM_SYSCOMMAND,
-  WM_NCCREATE, WM_NCDESTROY, WM_NCCALCSIZE, WM_NCPAINT, WM_NCACTIVATE,
+  HTCAPTION, WM_NCLBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_NCCALCSIZE, WM_NCPAINT, WM_NCACTIVATE,
   WM_GETMINMAXINFO, WM_SHOWWINDOW, WM_ACTIVATE, WM_SETCURSOR, WM_NCHITTEST,
   WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED, WM_ACTIVATEAPP, WM_SIZE,
   SC_CLOSE, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE,
@@ -49,13 +50,16 @@ export function registerWndProc(emu: Emulator): void {
         if (scCmd === SC_CLOSE) {
           // The program may ask whether to save, so this has to be a call that can wait
           if (scWnd?.wndProc) return emu.tailCallWndProc(scWnd.wndProc, hwnd, WM_CLOSE, 0, 0, () => 0);
-        } else if (scWnd && [SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE].includes(scCmd)) systemStateCommand(emu, scWnd, scCmd);
+        } else if (isMoveCommand(wParam)) startMove(emu, hwnd);
+        else if (scWnd && [SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE].includes(scCmd)) systemStateCommand(emu, scWnd, scCmd);
         return 0;
       }
       case WM_CLOSE: {
-        destroyWindow(emu, hwnd);
-        return 0;
+        return destroyWindowThen(emu, hwnd, () => 0);
       }
+      case WM_NCLBUTTONDOWN:
+        if (wParam === HTCAPTION) startMove(emu, hwnd);
+        return 0;
       case WM_NCCREATE:
         return 1;
       case WM_NCDESTROY:

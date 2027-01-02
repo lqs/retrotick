@@ -1,4 +1,6 @@
 import { paintControl } from './control-colors';
+import { pressOnFrame } from './caption-move';
+import { treeViewMessage } from './tree-view-messages';
 import { statusBarMessage } from './status-bar';
 import { mdiClientMessage } from './mdi-client';
 import { listViewMessage } from './list-view';
@@ -17,7 +19,7 @@ import { canPaintInto, paintInto } from './paint-into';
 import { characterAt, placeOfCharacter } from './edit-positions';
 import type { Emulator, WinMsg } from '../../emulator';
 import { sendTextMessage } from './window-text';
-import type { WindowInfo, TreeViewItem } from './types';
+import type { WindowInfo } from './types';
 import { builtinDialogCode } from './dialog-code';
 import { writeMsgStruct, getClientSize, selectComboItem } from './_helpers';
 import { WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_SETCURSOR } from '../types';
@@ -94,6 +96,9 @@ export function registerMessage(emu: Emulator): void {
       setClassCursor(emu, hwnd, param);
     }
 
+    const call = () => emu.tailCallWndProc(wnd.wndProc, hwnd, message, wParam, lParam, after), frame = pressOnFrame(emu, wnd, message, lParam, call, after);
+    if (frame) return frame.answer;
+
     // For built-in controls (wndProc=0), handle the message internally
     if (!wnd.wndProc) return after(handleBuiltinMessage(hwnd, message, wParam, lParam) ?? 0);
 
@@ -143,6 +148,10 @@ export function registerMessage(emu: Emulator): void {
     }
     if (cls === 'SYSLISTVIEW32') {
       const answer = listViewMessage(emu, hwnd, wnd, message, wParam, lParam, !!wide);
+      if (answer !== null) return answer;
+    }
+    if (cls === 'SYSTREEVIEW32') {
+      const answer = treeViewMessage(emu, wnd, message, wParam, lParam, !!wide);
       if (answer !== null) return answer;
     }
     if (isRichEdit(cls)) {
@@ -883,110 +892,6 @@ export function registerMessage(emu: Emulator): void {
       }
       if (message === CB_SETITEMHEIGHT || message === CB_GETITEMHEIGHT) return 16;
       if (message === CB_INITSTORAGE) return 0;
-    }
-
-    // TreeView messages
-    if (cn === 'SYSTREEVIEW32') {
-      const TVM_INSERTITEMA = 0x1100;
-      const TVM_INSERTITEMW = 0x1132;
-      const TVM_SETIMAGELIST = 0x1109;
-      const TVM_SETBKCOLOR = 0x111D;
-      const TVM_SETTEXTCOLOR = 0x111E;
-      const TVM_EXPAND = 0x1102;
-      const TVM_SELECTITEM = 0x110B;
-      const TVM_DELETEITEM = 0x1101;
-      const TVM_GETITEMA = 0x110C;
-      const TVM_GETITEMW = 0x113E;
-      const TVM_SETITEMA = 0x110D;
-      const TVM_SETITEMW = 0x113F;
-      const TVM_GETNEXTITEM = 0x110A;
-      const TVM_GETCOUNT = 0x1105;
-      const TVI_ROOT = 0xFFFF0000 >>> 0;
-      const TVI_FIRST = 0xFFFF0001 >>> 0;
-      const TVI_LAST = 0xFFFF0002 >>> 0;
-
-      if (!wnd.treeItems) { wnd.treeItems = new Map(); wnd.treeNextId = 1; }
-
-      if (message === TVM_SETIMAGELIST) {
-        // wParam = TVSIL_NORMAL(0) or TVSIL_STATE(2), lParam = HIMAGELIST
-        const prev = wnd.treeImageList ?? 0;
-        if (wParam === 0) wnd.treeImageList = lParam;
-        return prev;
-      }
-      if (message === TVM_INSERTITEMA || message === TVM_INSERTITEMW) {
-        // lParam points to TVINSERTSTRUCT: hParent(4) hInsertAfter(4) then TVITEM
-        const hParent = emu.memory.readU32(lParam) >>> 0;
-        const _hInsertAfter = emu.memory.readU32(lParam + 4) >>> 0;
-        // TVITEM: mask(4) hItem(4) state(4) stateMask(4) pszText(4) cchTextMax(4) iImage(4) iSelectedImage(4) cChildren(4) lParam(4)
-        const mask = emu.memory.readU32(lParam + 8);
-        const pszText = emu.memory.readU32(lParam + 24);   // offset 8+16
-        const TVIF_TEXT = 0x0001;
-        const TVIF_IMAGE = 0x0002;
-        const TVIF_PARAM = 0x0004;
-        const TVIF_SELECTEDIMAGE = 0x0020;
-        const iImage = (mask & TVIF_IMAGE) ? emu.memory.readU32(lParam + 32) : -1;
-        const iSelImage = (mask & TVIF_SELECTEDIMAGE) ? emu.memory.readU32(lParam + 36) : -1;
-        const itemLParam = (mask & TVIF_PARAM) ? emu.memory.readU32(lParam + 44) : 0;
-        let text = '';
-        if ((mask & TVIF_TEXT) && pszText && pszText !== 0xFFFFFFFF) {
-          text = message === TVM_INSERTITEMA
-            ? emu.memory.readCString(pszText)
-            : emu.memory.readUTF16String(pszText);
-        }
-        const id = wnd.treeNextId!++;
-        const parentId = (hParent === TVI_ROOT || hParent === 0) ? 0 : hParent;
-        const item: TreeViewItem = { id, parent: parentId, text, children: [], imageIndex: iImage, selectedImageIndex: iSelImage, lParam: itemLParam };
-        wnd.treeItems!.set(id, item);
-        if (parentId !== 0) {
-          const parentItem = wnd.treeItems!.get(parentId);
-          if (parentItem) parentItem.children.push(id);
-        }
-        // console.log(`[TV] InsertItem id=${id} parent=${parentId} text="${text}"`);
-        return id;
-      }
-      if (message === TVM_SETIMAGELIST) return 0;
-      if (message === TVM_SETBKCOLOR) return 0;
-      if (message === TVM_SETTEXTCOLOR) return 0;
-      if (message === TVM_EXPAND) {
-        const item = wnd.treeItems!.get(lParam);
-        if (item) item.expanded = !!(wParam & 2); // TVE_EXPAND=2
-        return 1;
-      }
-      if (message === TVM_SELECTITEM) {
-        wnd.treeSelectedItem = lParam;
-        return 1;
-      }
-      if (message === TVM_DELETEITEM) {
-        if (lParam === (TVI_ROOT >>> 0) || lParam === 0) {
-          wnd.treeItems!.clear();
-        } else {
-          wnd.treeItems!.delete(lParam);
-        }
-        return 1;
-      }
-      if (message === TVM_GETCOUNT) {
-        return wnd.treeItems!.size;
-      }
-      if (message === TVM_GETNEXTITEM) {
-        // wParam = flag, lParam = hItem
-        const TVGN_ROOT = 0x0000;
-        const TVGN_CHILD = 0x0004;
-        const TVGN_CARET = 0x0009;
-        if (wParam === TVGN_ROOT) {
-          for (const [id, item] of wnd.treeItems!) {
-            if (item.parent === 0) return id;
-          }
-          return 0;
-        }
-        if (wParam === TVGN_CHILD) {
-          const parent = wnd.treeItems!.get(lParam);
-          return parent && parent.children.length > 0 ? parent.children[0] : 0;
-        }
-        if (wParam === TVGN_CARET) return wnd.treeSelectedItem ?? 0;
-        return 0;
-      }
-      // Default: return 0 for unhandled TreeView messages
-      if (message >= 0x1100 && message < 0x1200) return 0;
     }
 
     // TabControl messages

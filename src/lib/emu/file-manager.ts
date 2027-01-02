@@ -249,6 +249,8 @@ export class DefaultFileManager implements FileManager {
       const base = this.currentDirs.get(this.currentDrive) || (this.currentDrive + ':\\');
       resolved = base.endsWith('\\') ? base + p : base + '\\' + p;
     }
+    // Spaces and dots at the end of a name do not count
+    if (/[ .]$/.test(resolved) && !/[*?]/.test(resolved) && !/(^|\\)\.{1,2}$/.test(resolved)) resolved = resolved.replace(/(?<=[^\\:])[ .]+$/, '');
     if (resolved.includes('\\.') || resolved.includes('..')) {
       resolved = this.normalizePath(resolved);
     }

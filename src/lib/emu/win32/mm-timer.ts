@@ -16,6 +16,7 @@ interface MmTimer { id: number; callback: number; user: number; delay: number; f
 export class MmTimers {
   private readonly timers = new Map<number, MmTimer>();
   private nextId = 1;
+  private readonly calls: { callback: number; args: number[] }[] = [];
   private threadRunning = false;
   private wake: (() => void) | null = null;
   private timeout: ReturnType<typeof setTimeout> | null = null;
@@ -28,6 +29,12 @@ export class MmTimers {
     this.timers.set(id, { id, callback, user, delay: period, flags, due: performance.now() + period });
     if (!this.threadRunning) this.startThread(); else this.schedule();
     return id;
+  }
+
+  /** Call the program back from the same thread, as drivers do */
+  call(callback: number, args: number[]): void {
+    this.calls.push({ callback, args });
+    if (!this.threadRunning) this.startThread(); else this.schedule();
   }
 
   kill(id: number): boolean { return this.timers.delete(id); }
@@ -51,6 +58,9 @@ export class MmTimers {
   private next(): number | undefined {
     const { emu } = this;
     const now = performance.now();
+    for (let call = this.calls.shift(); call; call = this.calls.shift()) {
+      if ((emu._v86Runtime as KernelRuntime).redirectToCallback(call.callback, call.args, emu, () => this.next())) return undefined;
+    }
     for (let timer = this.earliest(); timer && timer.due <= now; timer = this.earliest()) {
       if (timer.flags & TIME_PERIODIC) {
         timer.due = now - timer.due > MAX_LAG_MS ? now + timer.delay : timer.due + timer.delay;
@@ -75,11 +85,11 @@ export class MmTimers {
     if (this.timeout !== null) clearTimeout(this.timeout);
     this.timeout = null;
     const timer = this.earliest();
-    if (!timer) return;
+    if (!timer && !this.calls.length) return;
     this.timeout = setTimeout(() => {
       const wake = this.wake;
       this.wake = this.timeout = null;
       wake?.();
-    }, Math.max(0, timer.due - performance.now()));
+    }, timer && !this.calls.length ? Math.max(0, timer.due - performance.now()) : 0);
   }
 }

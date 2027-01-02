@@ -6,30 +6,30 @@ import { promoteRemaining } from './top-level';
 import { releaseActivation } from './activation';
 import type { WindowInfo } from './types';
 
-/** Destroy a window with everything that belongs to it: its children, and the windows it owns */
-export function destroyWindow(emu: Emulator, hwnd: number): boolean {
+type Next = () => number | undefined;
+type Send = (target: WindowInfo, message: number, next: Next) => number | undefined;
+
+/** Does something with one after the other, which may take its time, and goes on then */
+const each = <T>(all: T[], act: (one: T, next: Next) => number | undefined, next: Next): number | undefined => {
+  const [one, ...rest] = all;
+  return all.length ? act(one, () => each(rest, act, next)) : next();
+};
+
+function destroy(emu: Emulator, hwnd: number, sendTo: Send, then: (destroyed: boolean) => number | undefined): number | undefined {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
-  if (!wnd) return false;
-  if (!(wnd.style & WS_CHILD)) {
-    for (const [owned, info] of emu.handles.findByType<WindowInfo>('window')) {
-      if (info.parent === hwnd && !(info.style & WS_CHILD)) destroyWindow(emu, owned);
-    }
-  }
-  const send = (target: WindowInfo, message: number) => { if (target.wndProc) emu.callWndProc(target.wndProc, target.hwnd, message, 0, 0); };
+  if (!wnd) return then(false);
+  const send: Send = (target, message, next) => (target.wndProc ? sendTo(target, message, next) : next());
+  const owned = wnd.style & WS_CHILD ? [] : [...emu.handles.findByType<WindowInfo>('window')].filter(([, info]) => info.parent === hwnd && !(info.style & WS_CHILD)).map(([handle]) => handle);
   const children = (parent: WindowInfo): WindowInfo[] =>
     [...parent.childList ?? [], ...(parent.comboList ? [parent.comboList] : [])].map(child => emu.handles.get<WindowInfo>(child)).filter(child => !!child);
 
   // Every window hears of it from the top down, and is gone from the bottom up
-  const announce = (target: WindowInfo) => {
-    send(target, WM_DESTROY);
-    for (const child of children(target)) if (emu.handles.get(child.hwnd)) announce(child);
-  };
-  const remove = (target: WindowInfo) => {
-    for (const child of children(target)) remove(child);
-    if (!emu.handles.get(target.hwnd)) return;
-    send(target, WM_NCDESTROY);
-    unlink(target);
-  };
+  const announce = (target: WindowInfo, next: Next): number | undefined => send(target, WM_DESTROY, () =>
+    each(children(target), (child, goOn) => (emu.handles.get(child.hwnd) ? announce(child, goOn) : goOn()), next));
+  const remove = (target: WindowInfo, next: Next): number | undefined => each(children(target), remove, () => {
+    if (!emu.handles.get(target.hwnd)) return next();
+    return send(target, WM_NCDESTROY, () => { unlink(target); return next(); });
+  });
   const unlink = (target: WindowInfo) => {
     if (emu.capturedWindow === target.hwnd) emu.capturedWindow = 0;
     if (emu.lockedWindow === target.hwnd) emu.lockedWindow = 0;
@@ -48,13 +48,26 @@ export function destroyWindow(emu: Emulator, hwnd: number): boolean {
     if (hdc) { emu.handles.free(hdc); emu.windowDCs.delete(target.hwnd); }
     emu.handles.free(target.hwnd);
   };
-  const place = placeOf(wnd), wasMain = hwnd === emu.mainWindow && wnd.visible;
-  // Another window is active, and has the focus, before this one hears that it ends
-  releaseActivation(emu, hwnd, wnd);
-  announce(wnd);
-  remove(wnd);
-  uncover(emu, wnd, place);
-  if (wasMain && !emu.mainWindow) promoteRemaining(emu);
-  if (wnd.visible && emu.mainWindow) emu.notifyControlOverlays();
-  return true;
+  return each(owned, (one, next) => destroy(emu, one, sendTo, next), () => {
+    const place = placeOf(wnd), wasMain = hwnd === emu.mainWindow && wnd.visible;
+    // Another window is active, and has the focus, before this one hears that it ends
+    releaseActivation(emu, hwnd, wnd);
+    return announce(wnd, () => remove(wnd, () => {
+      uncover(emu, wnd, place);
+      if (wasMain && !emu.mainWindow) promoteRemaining(emu);
+      if (wnd.visible && emu.mainWindow) emu.notifyControlOverlays();
+      return then(true);
+    }));
+  });
 }
+
+/** Destroy a window with everything that belongs to it: its children, and the windows it owns */
+export function destroyWindow(emu: Emulator, hwnd: number): boolean {
+  let result = false;
+  destroy(emu, hwnd, (target, message, next) => { emu.callWndProc(target.wndProc, target.hwnd, message, 0, 0); return next(); }, destroyed => { result = destroyed; return 0; });
+  return result;
+}
+
+/** The same as the last step of an API: programs wait for their threads when a window ends */
+export const destroyWindowThen = (emu: Emulator, hwnd: number, then: (destroyed: boolean) => number | undefined): number | undefined =>
+  destroy(emu, hwnd, (target, message, next) => emu.tailCallWndProc(target.wndProc, target.hwnd, message, 0, 0, next), then);

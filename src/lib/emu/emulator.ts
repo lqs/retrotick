@@ -19,7 +19,8 @@ import type { LoadedNE, NEResourceEntry } from './ne-loader';
 import { HandleTable } from './win32/handles';
 import type { DCInfo, BitmapInfo, PenInfo, BrushInfo } from './win32/gdi32/index';
 import type { WindowInfo, WndClassInfo } from './win32/user32/index';
-import type { AnimationState, TreeViewItem, ListViewColumn, ListViewItem } from './win32/user32/types';
+import type { TreeView } from './win32/user32/tree-view-input';
+import type { AnimationState, ListViewColumn, ListViewItem } from './win32/user32/types';
 import type { PEInfo, MenuItem } from '../pe/types';
 import type { GLContext } from './win32/opengl/context';
 import type { RegistryStore } from '../registry-store';
@@ -107,9 +108,7 @@ export interface ControlOverlay {
   trackPos: number;
   trackMin: number;
   trackMax: number;
-  treeItems?: TreeViewItem[];
-  treeSelectedItem?: number;
-  treeImageUrls?: (string | undefined)[];
+  tree?: TreeView;
   listImageUrls?: (string | undefined)[];
   lbItems?: string[];
   lbSelectedIndex?: number;
@@ -163,6 +162,12 @@ export interface PopupWindow {
   clientW: number;
   clientH: number;
   style: number;
+  /** The program paints the frame too */
+  borderless: boolean;
+  /** What the program did not paint shows the windows below, as in splash screens */
+  seeThrough: boolean;
+  /** What shows of a window that is not rectangular, as CSS */
+  clip?: string;
   controls: ControlOverlay[];
 }
 
@@ -504,6 +509,8 @@ export class Emulator {
   ]);
   // Loaded DLL modules: dllName → module info
   /** `path` is relative to the program's folder */
+  /** How often the program loaded a library and did not free it yet */
+  libraryCounts = new Map<number, number>();
   loadedModules = new Map<string, { path?: string; base: number; resourceRva: number; imageBase: number; sizeOfImage?: number }>();
   // Loaded DLL exports: dllName (lowercase) → { base, exports[] }
   // Shared between startup pre-loading (emu-load.ts) and runtime LoadLibrary (kernel32/module.ts)
@@ -779,15 +786,8 @@ export class Emulator {
   destroyAudio(): void {
     // DOS audio: OPL2 worklet + PC speaker + SB DMA
     this.dosAudio.destroy();
-    // Win32 waveOut: stop all active AudioBufferSourceNodes
-    for (const [, device] of this.handles.findByType<{ nodes?: AudioBufferSourceNode[] }>('waveout')) {
-      if (device.nodes) {
-        for (const node of device.nodes) {
-          try { node.stop(); } catch { /* already stopped */ }
-          node.disconnect();
-        }
-        device.nodes.length = 0;
-      }
+    for (const type of ['waveout', 'wavein', 'midiout']) {
+      for (const [, device] of this.handles.findByType<{ close(): void }>(type)) device.close();
     }
   }
 
@@ -804,6 +804,9 @@ export class Emulator {
   onControlsChanged?: (controls: ControlOverlay[]) => void;
   /** Top-level windows other than the main one, bottom to top */
   /** Move the pointer that the user sees by so many pixels; false when that is the pointer of the browser, which cannot be moved */
+  /** Where the pointer is on the page, and the window that follows it */
+  pagePointer = { x: 0, y: 0 };
+  moving?: { hwnd: number; x: number; y: number };
   onMovePointer?: (dx: number, dy: number) => boolean;
   /** Where the mouse is in the client area of the main window, for as long as it has not moved since the program was started */
   restingMouse?: () => { x: number; y: number } | null;

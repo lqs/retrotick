@@ -5,7 +5,7 @@ import { childFromPoint, windowFromPoint } from './window-from-point';
 import { activateWindow, releaseActivation } from './activation';
 import { type Emulator, getNextCascadePos } from '../../emulator';
 import { restack, SWP_NOZORDER } from './stacking';
-import { destroyWindow } from './destroy-window';
+import { destroyWindowThen } from './destroy-window';
 import type { WindowInfo, WndClassInfo } from './types';
 import { getClientSize, getNonClientMetrics, clampToMinTrackSize } from './_helpers';
 import { loadMenu } from './menu-data';
@@ -232,7 +232,7 @@ export function registerCreateWindow(emu: Emulator): void {
     return sendCreateMessages(emu, hwnd, wnd, createStruct);
   });
 
-  user32.register('DestroyWindow', 1, () => (destroyWindow(emu, emu.readArg(0)) ? 1 : 0));
+  user32.register('DestroyWindow', 1, () => destroyWindowThen(emu, emu.readArg(0), destroyed => (destroyed ? 1 : 0)));
 
   user32.register('UpdateWindow', 1, () => {
     const hwnd = emu.readArg(0);
@@ -276,7 +276,8 @@ export function registerCreateWindow(emu: Emulator): void {
   user32.register('GetParent', 1, () => {
     const hwnd = emu.readArg(0);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
-    return wnd ? (wnd.parent || 0) : 0;
+    // An overlapped window does not tell its owner; GetWindow does
+    return wnd && wnd.style & (WS_CHILD | WS_POPUP) ? wnd.parent || 0 : 0;
   });
   user32.register('SetParent', 2, () => {
     const hwndChild = emu.readArg(0);

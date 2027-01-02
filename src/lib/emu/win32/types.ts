@@ -383,6 +383,8 @@ export const IDNO = 7;
 
 // HTCLIENT for WM_NCHITTEST
 export const HTCLIENT = 1;
+export const WM_EXITSIZEMOVE = 0x0232;
+export const HTCAPTION = 2;
 
 // GDI object types (GetObjectType, GetCurrentObject)
 export const OBJ_PEN = 1;
@@ -428,6 +430,12 @@ export const HCBT_CREATEWND = 3;
 /** Kind of a static control, in its style */
 export const SS_TYPEMASK = 0x1F;
 export const SS_ICON = 0x03;
+export const SS_BLACKRECT = 0x04;
+export const SS_GRAYRECT = 0x05;
+export const SS_WHITERECT = 0x06;
+export const SS_BLACKFRAME = 0x07;
+export const SS_GRAYFRAME = 0x08;
+export const SS_WHITEFRAME = 0x09;
 export const SS_BITMAP = 0x0E;
 export const SS_REALSIZECONTROL = 0x40;
 export const SS_CENTERIMAGE = 0x200;
@@ -571,12 +579,29 @@ export const BI_BITFIELDS = 3;
 export const DIB_PAL_COLORS = 1;
 
 // Virtual keys
+export const WM_CONTEXTMENU = 0x007B;
+export const CCM_SETUNICODEFORMAT = 0x2005;
+export const CCM_GETUNICODEFORMAT = 0x2006;
+export const WM_SETFONT = 0x0030;
 export const VK_CANCEL = 0x03;
 export const VK_BACK = 0x08;
 export const VK_TAB = 0x09;
 export const VK_RETURN = 0x0D;
 export const VK_SHIFT = 0x10;
 export const VK_ESCAPE = 0x1B;
+export const VK_SPACE = 0x20;
+export const VK_PRIOR = 0x21;
+export const VK_NEXT = 0x22;
+export const VK_END = 0x23;
+export const VK_HOME = 0x24;
+export const VK_LEFT = 0x25;
+export const VK_UP = 0x26;
+export const VK_RIGHT = 0x27;
+export const VK_DOWN = 0x28;
+export const VK_MULTIPLY = 0x6A;
+export const VK_ADD = 0x6B;
+export const VK_SUBTRACT = 0x6D;
+export const VK_F2 = 0x71;
 export const VK_CONTROL = 0x11;
 export const VK_MENU = 0x12;
 export const VK_F4 = 0x73;

@@ -127,6 +127,7 @@ export function fontFamilyFallback(faceName: string): string {
       || lc === 'meiryo' || lc === 'malgun gothic' || lc === 'dotum' || lc === 'gulim') {
     return `${wrap(f)}, ${cjkFallback}, sans-serif`;
   }
+  if (/^(ms shell dlg( 2)?|ms sans serif|helv)$/.test(lc)) return `${wrap(f)}, Tahoma, ${cjkFallback}, "Segoe UI", "Helvetica Neue", Arial, "Liberation Sans", "DejaVu Sans", sans-serif`;
   // Default to a sans chain. Win-only sans names (MS Sans Serif, Helv,
   // System, Small Fonts) and any unknown name end up here.
   return `${wrap(f)}, ${cjkFallback}, Tahoma, "Segoe UI", "Helvetica Neue", Arial, "Liberation Sans", "DejaVu Sans", sans-serif`;

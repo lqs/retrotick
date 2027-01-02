@@ -157,10 +157,10 @@ interface WindowProps {
   onSystemMove?: () => void;
   /** System-menu Size command (mouse-driven resize mode). Grayed if absent. */
   onSystemSize?: () => void;
-  /** Skinned/shaped window (SetWindowRgn): suppress the standard caption and
-   *  frame so the app's own painted titlebar shows. A thin top strip stays
-   *  draggable so the window can still be moved. */
+  /** The program paints the frame and moves the window */
   borderless?: boolean;
+  /** The part that shows, as a CSS clip path */
+  clip?: string;
   children?: ComponentChildren;
 }
 
@@ -172,7 +172,7 @@ export function Window({
   hasHelp, draggable, initialPos, blocked, onBlockedClick, flashTrigger, clientBg, seeThrough, lang,
   onZoomToggle, zoomActive, fullscreenActive, onFullscreenToggle,
   onSmoothToggle, smoothActive,
-  onSystemMove, onSystemSize, borderless, children,
+  onSystemMove, onSystemSize, borderless, clip, children,
 }: WindowProps) {
   const hasCaption = !borderless && (wStyle & WS_CAPTION) === WS_CAPTION;
   const hasThickFrame = !borderless && !!(wStyle & WS_THICKFRAME);
@@ -325,21 +325,12 @@ export function Window({
     : undefined;
 
   return (
-    <div ref={draggable ? boxRef : undefined} lang={lang} style={{ position: 'relative', ...wrapStyle }}>
+    <div ref={draggable ? boxRef : undefined} lang={lang} style={{ position: 'relative', clipPath: clip, ...wrapStyle }}>
       {/* Modal blocking overlay — covers entire window including title bar */}
       {blocked && (
         <div
           style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, cursor: 'var(--win2k-cursor)' }}
           onPointerDown={(e) => { e.preventDefault(); onBlockedClick?.(); }}
-        />
-      )}
-      {/* Borderless (skinned) window: a thin drag strip over the painted titlebar,
-          leaving the top-right corner free for the app's own min/close buttons. */}
-      {borderless && !minimized && handleDragTitleMouseDown && (
-        <div
-          onPointerDown={handleDragTitleMouseDown}
-          onDblClick={onTitleBarDblClick}
-          style={{ position: 'absolute', top: 0, left: 0, right: '52px', height: '14px', zIndex: 40, cursor: 'var(--win2k-cursor)' }}
         />
       )}
       {/* Resize handles */}

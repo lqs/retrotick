@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { ERROR_NO_MORE_ITEMS, HEAP_ZERO_MEMORY } from '../types';
 
-const HEAP_HANDLE = 0x10000;
+const HEAP_HANDLE = 0x10000, LARGEST_FREE_BLOCK = 0x100000;
 
 function heapAlloc(emu: Emulator, size: number, flags: number): number {
   const addr = emu.allocHeap(size);
@@ -51,6 +51,11 @@ export function registerHeap(emu: Emulator): void {
 
   // HeapWalk(heap, entry): the blocks of a heap are not listed
   kernel32.register('HeapWalk', 2, () => { emu.lastError = ERROR_NO_MORE_ITEMS; return 0; });
+
+  // HeapCompact(heap, flags): the size of the largest free block
+  kernel32.register('HeapCompact', 2, () => LARGEST_FREE_BLOCK);
+  kernel32.register('HeapLock', 1, () => 1);
+  kernel32.register('HeapUnlock', 1, () => 1);
 
   kernel32.register('HeapValidate', 3, () => 1); // always valid
 

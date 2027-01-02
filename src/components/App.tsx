@@ -520,8 +520,11 @@ export function App() {
       };
   }, [handleRunExe]);
 
+  // Phones show the page's own color around the notch and behind the address bar
+  useEffect(() => { document.body.style.backgroundColor = bgSettings.color; }, [bgSettings.color]);
+
   return (
-    <div class="w-full h-screen" style={{ display: 'flex', flexDirection: 'column', cursor: loadingAppIds.size > 0 ? 'progress' : undefined }}>
+    <div class="w-full h-dvh" style={{ display: 'flex', flexDirection: 'column', cursor: loadingAppIds.size > 0 ? 'progress' : undefined }}>
       <div style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
         <div style={{
           position: 'absolute', inset: 0, overflow: 'auto',

@@ -1,4 +1,5 @@
 import { invalidate } from '../lib/emu/update-area';
+import { TreeViewControl } from './TreeViewControl';
 import type { ComponentChildren } from 'preact';
 import { useCallback } from 'preact/hooks';
 import type { Emulator, ControlOverlay } from '../lib/emu/emulator';
@@ -6,8 +7,8 @@ import { selectComboItem } from '../lib/emu/win32/user32/_helpers';
 import { scrollByUser } from '../lib/emu/win32/user32/scroll-bars';
 import { COMBO_BOX_HEIGHT } from '../lib/emu/win32/user32/_helpers';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
-import type { TreeViewItem, ListViewItem, ListViewColumn } from '../lib/emu/win32/user32/types';
-import { PBS_SMOOTH, SS_BITMAP, SS_ICON, SS_REALSIZECONTROL, SS_TYPEMASK, WM_COMMAND, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
+import type { ListViewItem, ListViewColumn } from '../lib/emu/win32/user32/types';
+import { PBS_SMOOTH, SS_BITMAP, SS_BLACKRECT, SS_ICON, SS_REALSIZECONTROL, SS_TYPEMASK, SS_WHITEFRAME, WM_COMMAND, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
 import { boxesPath } from '../lib/emu/rect-list';
 import { encodeMBCS } from '../lib/emu/memory';
 import { Button } from './win2k/Button';
@@ -91,6 +92,10 @@ function CompanionCanvas({ ctrl, emuRef }: { ctrl: ControlOverlay; emuRef: { cur
 }
 
 // --- Control Overlay Rendering ---
+
+/** Plain rectangles and frames, which programs use as places for pictures of their own */
+const isPlainArea = (ctrl: ControlOverlay): boolean =>
+  effectiveClass(ctrl) === 'STATIC' && (ctrl.style & SS_TYPEMASK) >= SS_BLACKRECT && (ctrl.style & SS_TYPEMASK) <= SS_WHITEFRAME;
 
 export function renderControlOverlay(
   ctrl: ControlOverlay,
@@ -353,6 +358,7 @@ export function renderControlOverlay(
     return (
       <div key={ctrl.childHwnd} style={{ ...posStyle, color: ctrl.textColor }}>
         <Static style={ctrl.style} text={ctrl.title} fontCSS={ctrlFont(ctrl)} bgColor={ctrl.bgColor} imageContent={imageContent} />
+        {isPlainArea(ctrl) && <CompanionCanvas ctrl={ctrl} emuRef={emuRef} />}
       </div>
     );
   }
@@ -640,173 +646,10 @@ export function renderControlOverlay(
     );
   }
 
-  if (effectiveClass(ctrl) === 'SYSTREEVIEW32') {
-    const items = ctrl.treeItems || [];
-    const rootItems = items.filter((i: TreeViewItem) => i.parent === 0);
-    const TVS_HASBUTTONS = 0x0001, TVS_HASLINES = 0x0002, TVS_LINESATROOT = 0x0004;
-    const hasButtons = !!(ctrl.style & TVS_HASBUTTONS);
-    const hasLines = !!(ctrl.style & TVS_HASLINES);
-    const linesAtRoot = !!(ctrl.style & TVS_LINESATROOT);
-    const lineColor = '#808080';
-    const dotBg = `url("data:image/svg+xml,${encodeURIComponent(
-      `<svg width='2' height='2' xmlns='http://www.w3.org/2000/svg'><rect x='0' y='0' width='1' height='1' fill='${lineColor}'/></svg>`
-    )}")`;
-    const indent = 15;
-    const btnSize = 9;
-
-    const toggleExpand = (item: TreeViewItem) => {
-      const emu = emuRef.current;
-      if (!emu) return;
-      const wnd = emu.handles.get<WindowInfo>(ctrl.childHwnd);
-      if (!wnd?.treeItems) return;
-      const treeItem = wnd.treeItems.get(item.id);
-      if (treeItem) treeItem.expanded = !treeItem.expanded;
-      // Send TVN_ITEMEXPANDEDA notification to parent: WM_NOTIFY with NMTREEVIEW
-      const WM_NOTIFY = 0x004E;
-      const TVN_ITEMEXPANDEDA = -406;
-      const nmhdr = emu.allocHeap(104); // NMTREEVIEWA
-      emu.memory.writeU32(nmhdr, ctrl.childHwnd);    // hwndFrom
-      emu.memory.writeU32(nmhdr + 4, ctrl.controlId); // idFrom
-      emu.memory.writeU32(nmhdr + 8, TVN_ITEMEXPANDEDA & 0xFFFFFFFF); // code
-      emu.memory.writeU32(nmhdr + 12, treeItem?.expanded ? 2 : 1); // action: TVE_EXPAND/TVE_COLLAPSE
-      // itemNew at offset 56
-      emu.memory.writeU32(nmhdr + 56, 0x4); // mask: TVIF_PARAM
-      emu.memory.writeU32(nmhdr + 60, item.id); // hItem
-      emu.memory.writeU32(nmhdr + 92, item.lParam ?? 0); // lParam
-      emu.postMessage(emu.mainWindow!, WM_NOTIFY, ctrl.controlId, nmhdr);
-      // Trigger repaint
-      const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow!);
-      if (mainWnd) invalidate(mainWnd);
-    };
-
-    const selectItem = (item: TreeViewItem) => {
-      const emu = emuRef.current;
-      if (!emu) return;
-      const wnd = emu.handles.get<WindowInfo>(ctrl.childHwnd);
-      if (!wnd?.treeItems) return;
-      const oldSelected = wnd.treeSelectedItem;
-      wnd.treeSelectedItem = item.id;
-      // Send TVN_SELCHANGINGA then TVN_SELCHANGEDA notifications
-      const WM_NOTIFY = 0x004E;
-      const TVN_SELCHANGINGA = -401;
-      const TVN_SELCHANGEDA = -402;
-      // NMTREEVIEWA: NMHDR(12)+action(4)+itemOld(40)+itemNew(40)+ptDrag(8) = 104 bytes
-      const nmhdr = emu.allocHeap(104);
-      emu.memory.writeU32(nmhdr, ctrl.childHwnd);
-      emu.memory.writeU32(nmhdr + 4, ctrl.controlId);
-      // Send TVN_SELCHANGING first
-      emu.memory.writeU32(nmhdr + 8, TVN_SELCHANGINGA & 0xFFFFFFFF);
-      emu.memory.writeU32(nmhdr + 12, 1); // action: TVC_BYMOUSE
-      // itemOld at offset 16: mask(4) hItem(4) state(4) stateMask(4) pszText(4) cchTextMax(4) iImage(4) iSelectedImage(4) cChildren(4) lParam(4)
-      if (oldSelected) {
-        const oldItem = wnd.treeItems?.get(oldSelected);
-        emu.memory.writeU32(nmhdr + 16, 0x4); // mask: TVIF_PARAM
-        emu.memory.writeU32(nmhdr + 20, oldSelected); // hItem
-        emu.memory.writeU32(nmhdr + 52, oldItem?.lParam ?? 0); // lParam (offset 16+36)
-      }
-      // itemNew at offset 56
-      emu.memory.writeU32(nmhdr + 56, 0x4); // mask: TVIF_PARAM
-      emu.memory.writeU32(nmhdr + 60, item.id); // hItem
-      emu.memory.writeU32(nmhdr + 92, item.lParam ?? 0); // lParam (offset 56+36)
-      emu.postMessage(emu.mainWindow!, WM_NOTIFY, ctrl.controlId, nmhdr);
-      // Send TVN_SELCHANGED
-      const nmhdr2 = emu.allocHeap(104);
-      for (let i = 0; i < 104; i += 4) emu.memory.writeU32(nmhdr2 + i, emu.memory.readU32(nmhdr + i));
-      emu.memory.writeU32(nmhdr2 + 8, TVN_SELCHANGEDA & 0xFFFFFFFF);
-      emu.postMessage(emu.mainWindow!, WM_NOTIFY, ctrl.controlId, nmhdr2);
-      const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow!);
-      if (mainWnd) invalidate(mainWnd);
-    };
-
-    const imageUrls = ctrl.treeImageUrls || [];
-
-    const renderTreeItem = (item: TreeViewItem, depth: number, isLast: boolean, parentLineDepths: number[]): ComponentChildren => {
-      const hasChild = item.children && item.children.length > 0;
-      const childItems = hasChild ? items.filter((i: TreeViewItem) => item.children.includes(i.id)) : [];
-      const effectiveDepth = linesAtRoot ? depth : depth - 1;
-      const lineX = (linesAtRoot ? 0 : -indent) + depth * indent + 7;
-      const btnLeft = lineX - 4;
-      const iconLeft = (linesAtRoot ? 0 : -indent) + depth * indent + indent + 1;
-      const selected = item.id === ctrl.treeSelectedItem;
-      const imgIdx = selected ? (item.selectedImageIndex ?? item.imageIndex ?? -1) : (item.imageIndex ?? -1);
-      const iconUrl = imgIdx >= 0 && imgIdx < imageUrls.length ? imageUrls[imgIdx] : undefined;
-      const textLeft = iconUrl ? iconLeft + 18 : iconLeft;
-
-      return (
-        <div key={item.id}>
-          <div style={{
-            position: 'relative', height: '17px',
-            display: 'flex', alignItems: 'center',
-            whiteSpace: 'nowrap', overflow: 'visible', cursor: 'var(--win2k-cursor)',
-          }} onClick={(e) => { e.stopPropagation(); selectItem(item); }}>
-            {/* Vertical continuation lines for ancestors */}
-            {hasLines && parentLineDepths.map((d) => {
-              const lx = (linesAtRoot ? 0 : -indent) + d * indent + 7;
-              return <div key={`vl${d}`} style={{
-                position: 'absolute', left: `${lx}px`, top: 0,
-                width: '1px', height: '100%',
-                backgroundImage: dotBg, backgroundRepeat: 'repeat-y',
-              }} />;
-            })}
-            {/* Vertical line from top to center */}
-            {hasLines && (effectiveDepth >= 0) && (
-              <div style={{
-                position: 'absolute', left: `${lineX}px`, top: 0,
-                width: '1px', height: isLast ? '9px' : '100%',
-                backgroundImage: dotBg, backgroundRepeat: 'repeat-y',
-              }} />
-            )}
-            {/* Horizontal line to icon */}
-            {hasLines && (effectiveDepth >= 0) && (
-              <div style={{
-                position: 'absolute', left: `${lineX}px`, top: '8px',
-                width: `${iconLeft - lineX}px`, height: '1px',
-                backgroundImage: dotBg, backgroundRepeat: 'repeat-x',
-              }} />
-            )}
-            {/* Expand/collapse button */}
-            {hasButtons && hasChild && (
-              <div onClick={(e) => { e.stopPropagation(); toggleExpand(item); }} style={{
-                position: 'absolute', left: `${btnLeft}px`, top: '4px',
-                width: `${btnSize}px`, height: `${btnSize}px`, boxSizing: 'border-box',
-                border: '1px solid #808080', background: '#FFF', zIndex: 2,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: '9px', lineHeight: '1', color: '#000', fontFamily: 'monospace',
-                cursor: 'pointer',
-              }}>
-                {item.expanded ? '\u2212' : '+'}
-              </div>
-            )}
-            {/* Item icon from ImageList */}
-            {iconUrl && <img src={iconUrl} style={{
-              position: 'absolute', left: `${iconLeft}px`, top: '1px',
-              width: '16px', height: '16px', imageRendering: 'pixelated',
-            }} />}
-            {/* Selection highlight + text */}
-            <span style={{
-              marginLeft: `${textLeft}px`, fontSize: '11px', padding: '0 2px',
-              background: selected ? '#0A246A' : 'transparent',
-              color: selected ? '#FFF' : '#000',
-            }}>{item.text}</span>
-          </div>
-          {item.expanded && childItems.map((c: TreeViewItem, ci: number) =>
-            renderTreeItem(c, depth + 1, ci === childItems.length - 1,
-              isLast ? parentLineDepths : [...parentLineDepths, depth])
-          )}
-        </div>
-      );
-    };
-    return (
-      <div key={ctrl.childHwnd} style={{
-        ...posStyle, background: ctrl.bgColor ?? '#FFF', color: ctrl.textColor, boxSizing: 'border-box',
-        border: '1px solid', borderColor: '#808080 #FFF #FFF #808080',
-        boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8',
-        overflow: 'hidden', font: '11px/1 "Tahoma", "MS Sans Serif", sans-serif',
-        padding: '2px 0',
-      }}>
-        {rootItems.map((item: TreeViewItem, i: number) => renderTreeItem(item, 0, i === rootItems.length - 1, []))}
-      </div>
-    );
+  if (ctrl.tree) {
+    const border = ctrl.exStyle & WS_EX_CLIENTEDGE ? { border: '2px solid', borderColor: '#808080 #FFF #FFF #808080', boxShadow: 'inset 1px 1px 0 #404040' }
+      : ctrl.style & WS_BORDER ? { border: '1px solid', borderColor: '#808080 #FFF #FFF #808080' } : {};
+    return <TreeViewControl key={ctrl.childHwnd} view={ctrl.tree} hwnd={ctrl.childHwnd} style={ctrl.style} width={ctrl.width} emuRef={emuRef} place={{ ...posStyle, ...border }} background={ctrl.bgColor} color={ctrl.textColor} />;
   }
 
   if (effectiveClass(ctrl) === 'SYSLISTVIEW32') {

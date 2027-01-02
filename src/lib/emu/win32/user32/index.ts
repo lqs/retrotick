@@ -32,6 +32,7 @@ import { registerTextOutput } from './text-output';
 import { registerScroll } from './scroll';
 import { registerFocus } from './focus';
 import { registerMisc } from './misc';
+import { registerWindowShape } from './window-shape';
 import { registerDesktops } from './desktops';
 import { registerDisplaySettings } from './display-settings';
 import { registerSystemParameters } from './system-parameters';
@@ -79,6 +80,7 @@ export function registerUser32(emu: Emulator): void {
   registerScroll(emu);
   registerFocus(emu);
   registerMisc(emu);
+  registerWindowShape(emu);
   registerDesktops(emu);
   registerSystemParameters(emu);
   registerSystemMetrics(emu);

@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { FittedText } from './FittedText';
 import { disabledTextStyle } from './styles';
 
 interface CheckboxProps {
@@ -17,7 +18,7 @@ export function Checkbox({ children, fontCSS, checked, disabled }: CheckboxProps
         readOnly
         style={{ margin: '0 4px 0 0', flexShrink: 0, pointerEvents: 'none' }}
       />
-      <span style={{ font: fontCSS, ...(disabled ? disabledTextStyle : {}) }}>{children}</span>
+      <FittedText style={{ font: fontCSS, ...(disabled ? disabledTextStyle : {}) }}>{children}</FittedText>
     </div>
   );
 }

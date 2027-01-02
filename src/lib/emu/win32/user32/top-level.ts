@@ -77,6 +77,12 @@ export function isModalDialog(emu: Emulator, hwnd: number): boolean {
   return emu.dialogState?.hwnd === hwnd || emu._dialogStack.some(d => d.dialogState.hwnd === hwnd);
 }
 
+/** Whether a window is a modal dialog or a control somewhere in one */
+export function isInModalDialog(emu: Emulator, wnd: WindowInfo): boolean {
+  for (let at: WindowInfo | null | undefined = wnd; at; at = at.style & WS_CHILD ? emu.handles.get<WindowInfo>(at.parent) : null) if (isModalDialog(emu, at.hwnd)) return true;
+  return false;
+}
+
 /** The secondary top-level windows in creation order (the last one is on top). */
 export function secondaryWindows(emu: Emulator): WindowInfo[] {
   const out: WindowInfo[] = [];

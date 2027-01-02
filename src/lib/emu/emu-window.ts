@@ -5,12 +5,13 @@ import { decodeDibRow, encodeDibRow, strideOf } from './win32/gdi32/dib-pixels';
 import type { Emulator } from './emulator';
 import type { DCInfo, BitmapInfo, BrushInfo, PenInfo } from './win32/gdi32/index';
 import type { WindowInfo } from './win32/user32/index';
-import { SYS_COLORS, COLOR_BTNFACE } from './win32/types';
+import { WS_CHILD, SYS_COLORS, COLOR_BTNFACE } from './win32/types';
 import { decodeDib } from '../pe/decode-dib';
 import { rvaToFileOffset } from '../pe/read';
 import { renderChildControls } from './emu-render';
 import { getClientSize, takesScreen } from './win32/user32/_helpers';
 import { emuFindResourceEntryForModule } from './emu-load';
+import { invalidateAreas } from './win32/user32/plain-areas';
 import { getWin32WindowDC, releaseWin32DC, updateWindowDC } from './win32/gdi32/window-dc';
 import { resetSurface } from './window-surface';
 import { topLevelOf } from './win32/user32/top-level';
@@ -55,32 +56,44 @@ export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo
   emu.onWindowChange?.(wnd);
 }
 
+/** Gives the canvas of a window a new size without losing the picture, which setting the size clears */
+function resizeKeeping(emu: Emulator, canvas: HTMLCanvasElement, cw: number, ch: number): CanvasRenderingContext2D {
+  const ctx = windowContext(emu, canvas)!, { width, height } = canvas;
+  resetSurface(ctx);
+  let saved: OffscreenCanvas | null = null;
+  if (width > 0 && height > 0) { // in the same kind of memory as the canvas
+    saved = new OffscreenCanvas(width, height);
+    saved.getContext('2d', { willReadFrequently: ctx.getContextAttributes?.()?.willReadFrequently })!.drawImage(canvas, 0, 0);
+  }
+  canvas.width = cw;
+  canvas.height = ch;
+  const resized = windowContext(emu, canvas)!;
+  if (saved) resized.drawImage(saved, 0, 0); // the new part stays transparent, and the page shows through
+  return resized;
+}
+
+/** The canvas of a window other than the main one follows its size at once, so that the program paints on all of it */
+export function fitWindowCanvas(emu: Emulator, wnd: WindowInfo, cw: number, ch: number): boolean {
+  const canvas = wnd.domCanvas;
+  if (!canvas || wnd.style & WS_CHILD || (canvas.width === cw && canvas.height === ch)) return false;
+  resizeKeeping(emu, canvas, cw, ch);
+  return true;
+}
+
 export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   if (!emu.canvas) return;
   // Whatever size a full-screen window has, the screen is what can be seen of it
   const main = emu.handles.get<WindowInfo>(emu.mainWindow);
   if (main?.fullscreen) { cw = emu.screenWidth; ch = emu.screenHeight; }
   else if (main && takesScreen(emu, main)) { cw = Math.min(cw, emu.screenWidth); ch = Math.min(ch, emu.screenHeight); }
-  // Preserve existing content across resize (canvas.width= clears it)
   const oldW = emu.canvas.width;
   const oldH = emu.canvas.height;
   resetSurface(emu.canvasCtx);
   if (oldW === cw && oldH === ch) return;
-  let saved: OffscreenCanvas | null = null;
-  if (oldW > 0 && oldH > 0 && emu.canvasCtx) { // in the same kind of memory as the canvas
-    saved = new OffscreenCanvas(oldW, oldH);
-    saved.getContext('2d', { willReadFrequently: emu.canvasCtx.getContextAttributes?.()?.willReadFrequently })!.drawImage(emu.canvas, 0, 0);
-  }
-  emu.canvas.width = cw;
-  emu.canvas.height = ch;
+  emu.canvasCtx = resizeKeeping(emu, emu.canvas, cw, ch);
   if (emu.canvas.style) {
     emu.canvas.style.width = `${cw}px`;
     emu.canvas.style.height = `${ch}px`;
-  }
-  emu.canvasCtx = windowContext(emu, emu.canvas)!;
-  // Restore preserved content (new area stays transparent → DOM background shows through)
-  if (saved) {
-    emu.canvasCtx.drawImage(saved, 0, 0);
   }
   // Update existing cached DC to use the new context (don't free — programs may cache the handle)
   const oldDC = emu.windowDCs.get(emu.mainWindow);
@@ -138,7 +151,10 @@ export function endPaint(emu: Emulator, hwnd: number, _hdc: number): void {
   // After paint completes, render child controls on top
   renderChildControls(emu, hwnd);
   // Clear painting flag
-  if (wnd) wnd.painting = false;
+  if (wnd) {
+    wnd.painting = false;
+    invalidateAreas(emu, wnd);
+  }
 
   // After the main window paints, mark all visible popup windows for repaint
   // so they draw on top of the main window's content

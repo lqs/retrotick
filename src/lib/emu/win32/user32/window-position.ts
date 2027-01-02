@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { fitWindowCanvas } from '../../emu-window';
 import { invalidateTree, placeOf, uncover } from '../../update-area';
 import {
   SIZEOF_WINDOWPOS, WM_MOVE, WM_NCCALCSIZE, WM_SIZE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CHILD,
@@ -36,12 +37,14 @@ function withValues<T>(emu: Emulator, values: number[], use: (at: number) => T):
 const hasOwnArea = (wnd: WindowInfo): boolean => hasPaintedFrame(wnd) || isToolbar(wnd);
 
 /** Ask a window for its client area; the procedure shrinks the rectangle of the window to it.
- *  Top-level windows always have the standard frame, which the page draws. */
+ *  Top-level windows have either the standard frame, which the page draws, or none. */
 export function updateClientArea(emu: Emulator, wnd: WindowInfo): void {
   if (!wnd.wndProc) return;
-  const corners = [wnd.x, wnd.y, wnd.x + wnd.width, wnd.y + wnd.height];
+  const corners = [wnd.x, wnd.y, wnd.x + wnd.width, wnd.y + wnd.height], topLevel = !(wnd.style & WS_CHILD) && !wnd.win16;
+  if (topLevel) wnd.shaped = false;
   withValues(emu, corners, at => {
     emu.callWndProc(wnd.wndProc, wnd.hwnd, WM_NCCALCSIZE, 0, at);
+    if (topLevel && wnd.width > 0 && wnd.height > 0) wnd.shaped = corners.every((corner, i) => (emu.memory.readU32(at + i * 4) | 0) === corner) && Object.values(standardInset(wnd)).some(space => space > 0);
     if (!(wnd.style & WS_CHILD) || wnd.win16 || wnd.mdiChild || !hasOwnArea(wnd)) return;
     const [left, top, right, bottom] = corners.map((corner, i) => Math.abs((emu.memory.readU32(at + i * 4) | 0) - corner));
     const standard = standardInset(wnd);
@@ -108,6 +111,7 @@ export function setWindowPosition(emu: Emulator, wanted: WindowPosition): boolea
   if (!clientResized) flags |= SWP_NOCLIENTSIZE;
 
   if (isMain && (resized || frameChanged)) emu.setupCanvasSize(size.cw, size.ch);
+  else if (clientResized) fitWindowCanvas(emu, wnd, size.cw, size.ch);
   if (isMain && (resized || frameChanged || moved)) emu.onWindowChange?.(wnd);
   if (shownOrHidden && wnd.visible) promoteShownWindow(emu, hwnd, wnd);
   if (!(flags & SWP_NOREDRAW)) {

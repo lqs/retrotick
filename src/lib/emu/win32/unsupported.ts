@@ -7,7 +7,7 @@ const ERROR_CALL_NOT_IMPLEMENTED = 120;
 
 /** Calls whose part of Windows is not emulated, with their number of arguments and the answer that says so */
 const CALLS: Record<string, Record<string, [number, number]>> = {
-  'ADVAPI32.DLL': { GetFileSecurityA: [5, 0], SetFileSecurityA: [3, 0] },
+  'ADVAPI32.DLL': { ImpersonateLoggedOnUser: [1, 1] },
   'DWMAPI.DLL': {
     DwmExtendFrameIntoClientArea: [2, DWM_E_COMPOSITIONDISABLED], DwmGetColorizationColor: [2, DWM_E_COMPOSITIONDISABLED],
     DwmGetWindowAttribute: [4, DWM_E_COMPOSITIONDISABLED], DwmSetWindowAttribute: [4, DWM_E_COMPOSITIONDISABLED],
@@ -17,7 +17,7 @@ const CALLS: Record<string, Record<string, [number, number]>> = {
     ExtEscape: [6, 0], ResetDCA: [2, 0], GetKerningPairsA: [3, 0], CreateScalableFontResourceA: [4, 0], EnumObjects: [4, FAILED],
   },
   'IMM32.DLL': { ImmCreateContext: [0, 0], ImmDestroyContext: [1, 0], ImmGetDescriptionA: [3, 0], ImmGetVirtualKey: [1, 0xE5], ImmSetStatusWindowPos: [2, 0] },
-  'KERNEL32.DLL': { GetLogicalProcessorInformationEx: [3, 0], CreateDirectoryExA: [3, 0], FindFirstChangeNotificationA: [3, INVALID_HANDLE_VALUE], ReadConsoleA: [5, 0], SetProcessWorkingSetSize: [3, 1], SetThreadContext: [2, 0] },
+  'KERNEL32.DLL': { GetCommConfig: [3, 0], SetCommConfig: [3, 0], GetDefaultCommConfigA: [3, 0], GetDefaultCommConfigW: [3, 0], SetDefaultCommConfigA: [3, 0], SetDefaultCommConfigW: [3, 0], GetLogicalProcessorInformationEx: [3, 0], CreateDirectoryExA: [3, 0], FindFirstChangeNotificationA: [3, INVALID_HANDLE_VALUE], ReadConsoleA: [5, 0], SetProcessWorkingSetSize: [3, 1], SetThreadContext: [2, 0] },
   'MPR.DLL': {
     WNetAddConnectionA: [3, ERROR_NO_NETWORK], WNetAddConnection2A: [4, ERROR_NO_NETWORK], WNetCancelConnectionA: [2, ERROR_NO_NETWORK],
     WNetCancelConnection2A: [3, ERROR_NO_NETWORK], WNetGetLastErrorA: [5, ERROR_INVALID_FUNCTION],

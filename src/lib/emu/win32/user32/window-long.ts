@@ -65,7 +65,7 @@ export function registerWindowLong(emu: Emulator): void {
       wnd.style = value;
       wnd.visible = !!(value & WS_VISIBLE);
       if (hwnd === emu.mainWindow) {
-        const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
+        const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, wnd.win16, wnd.shaped);
         emu.setupCanvasSize(cw, ch);
         emu.onWindowChange?.(wnd);
       } else {

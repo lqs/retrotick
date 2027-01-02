@@ -1,3 +1,4 @@
+import type { Tree } from './tree-view';
 import type { ControlColors } from './control-colors';
 import type { ToolbarState } from './toolbar';
 import type { InternalMenuItem } from './menu-data';
@@ -55,10 +56,10 @@ export interface WindowInfo {
   title: string;
   visible: boolean;
   hMenu: number;
-  /** Set when the app gave the window a custom shape via SetWindowRgn — it then
-   *  paints its own frame/titlebar (skinned apps like Winamp). We drop the
-   *  standard non-client area: client = whole window, no chrome caption/border. */
+  /** The client area is the whole window, as the program answered to WM_NCCALCSIZE: it paints a frame of its own */
   shaped?: boolean;
+  /** Set by SetWindowRgn: the part of the window that shows */
+  region?: Shape;
   fullscreen?: boolean; // covers the screen of a DirectDraw display mode
   extraBytes: Uint8Array;
   userData: number;
@@ -118,11 +119,7 @@ export interface WindowInfo {
   animation?: AnimationState;
   /** Draws the content of a window that is made here, when DefWindowProc handles WM_PAINT */
   repaint?: (hdc: number) => void;
-  // TreeView state
-  treeItems?: Map<number, TreeViewItem>;
-  treeNextId?: number;
-  treeSelectedItem?: number;
-  treeImageList?: number;  // HIMAGELIST handle
+  tree?: Tree;
   // ListBox state
   lbItems?: string[];
   lbItemData?: number[];
@@ -195,17 +192,6 @@ export interface WindowInfo {
   domInput?: HTMLTextAreaElement | HTMLInputElement;
   // Scroll bar state (SB_HORZ=0, SB_VERT=1)
   scrollInfo?: ScrollBarState[];
-}
-
-export interface TreeViewItem {
-  id: number;
-  parent: number;   // HTREEITEM of parent (0 = root)
-  text: string;
-  children: number[]; // child HTREEITEM ids
-  expanded?: boolean;
-  imageIndex?: number;
-  selectedImageIndex?: number;
-  lParam?: number;
 }
 
 export interface ListViewColumn {

@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { formatMnemonic } from '../../lib/format';
+import { FittedText } from './FittedText';
 
 interface StaticProps {
   style: number;
@@ -60,7 +61,7 @@ export function Static({ style, text, fontCSS, bgColor, imageContent, iconUrl, b
         ...(bgColor ? { backgroundColor: bgColor } : {}),
         ...(sunken ? { borderTop: '1px solid #808080', borderLeft: '1px solid #808080', borderBottom: '1px solid #FFF', borderRight: '1px solid #FFF' } : {}),
       }}>
-        <div style={{ textAlign: align }}>{formatMnemonic((text || '').replace(/\r\n?/g, '\n'))}</div>
+        <FittedText style={{ textAlign: align }}>{formatMnemonic((text || '').replace(/\r\n?/g, '\n'))}</FittedText>
       </div>
     );
   }

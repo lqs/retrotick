@@ -767,15 +767,6 @@ export function registerAdvapi32(emu: Emulator): void {
   advapi32.register('RevertToSelf', 0, () => 1);
   advapi32.register('SetThreadToken', 2, () => 1); // no-op, always succeed
 
-  advapi32.register('InitializeSecurityDescriptor', 2, () => 1);
-  advapi32.register('SetSecurityDescriptorDacl', 4, () => 1);
-  advapi32.register('SetSecurityDescriptorOwner', 3, () => 1);
-  advapi32.register('SetSecurityDescriptorGroup', 3, () => 1);
-  advapi32.register('IsValidSecurityDescriptor', 1, () => 1);
-
-  advapi32.register('InitializeAcl', 3, () => 1);
-  advapi32.register('AddAccessAllowedAce', 4, () => 1);
-
   advapi32.register('AccessCheck', 8, () => {
     const grantedPtr = emu.readArg(6);
     const statusPtr = emu.readArg(7);
@@ -807,42 +798,33 @@ export function registerAdvapi32(emu: Emulator): void {
   advapi32.register('GetSiteSidFromToken', 2, () => 1);
   advapi32.register('IsTokenRestricted', 1, () => 0);
 
-  advapi32.register('LookupAccountSidW', 7, () => {
-    const namePtr = emu.readArg(2);
-    const cchNamePtr = emu.readArg(3);
-    const domainPtr = emu.readArg(4);
-    const cchDomainPtr = emu.readArg(5);
-    const peUse = emu.readArg(6);
-    const name = 'User';
-    if (cchNamePtr) {
-      const cch = emu.memory.readU32(cchNamePtr);
-      if (namePtr && cch > name.length) {
-        for (let i = 0; i < name.length; i++) emu.memory.writeU16(namePtr + i * 2, name.charCodeAt(i));
-        emu.memory.writeU16(namePtr + name.length * 2, 0);
-      }
-      emu.memory.writeU32(cchNamePtr, name.length + 1);
+  for (const wide of [false, true]) advapi32.register(`LookupAccountSid${wide ? 'W' : 'A'}`, 7, () => { // (system, sid, name, name size, domain, domain size, use)
+    const [, sid, name, nameSize, domain, domainSize, use] = [0, 1, 2, 3, 4, 5, 6].map(i => emu.readArg(i)), { memory } = emu;
+    const ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122, SidTypeUser = 1;
+    if (!sid || !nameSize || !domainSize) { emu.lastError = ERROR_INVALID_PARAMETER; return 0; }
+    const texts = [{ text: 'User', at: name, size: nameSize }, { text: 'DESKTOP', at: domain, size: domainSize }];
+    const fits = texts.every(({ text, at, size }) => at && memory.readU32(size) > text.length);
+    for (const { text, at, size } of texts) {
+      if (fits && wide) memory.writeUTF16String(at, text); else if (fits) memory.writeCString(at, text);
+      memory.writeU32(size, fits ? text.length : text.length + 1);
     }
-    const domain = 'DESKTOP';
-    if (cchDomainPtr) {
-      const cch = emu.memory.readU32(cchDomainPtr);
-      if (domainPtr && cch > domain.length) {
-        for (let i = 0; i < domain.length; i++) emu.memory.writeU16(domainPtr + i * 2, domain.charCodeAt(i));
-        emu.memory.writeU16(domainPtr + domain.length * 2, 0);
-      }
-      emu.memory.writeU32(cchDomainPtr, domain.length + 1);
-    }
-    const SidTypeUser = 1;
-    if (peUse) emu.memory.writeU32(peUse, SidTypeUser);
+    if (!fits) { emu.lastError = ERROR_INSUFFICIENT_BUFFER; return 0; }
+    if (use) memory.writeU32(use, SidTypeUser);
     return 1;
   });
 
-  // Registry stubs for remote/backup operations
-  advapi32.register('RegConnectRegistryW', 3, () => ERROR_FILE_NOT_FOUND);
-  advapi32.register('RegLoadKeyW', 3, () => ERROR_FILE_NOT_FOUND);
-  advapi32.register('RegUnLoadKeyW', 2, () => ERROR_SUCCESS);
-  advapi32.register('RegSaveKeyW', 3, () => ERROR_SUCCESS);
-  advapi32.register('RegReplaceKeyW', 4, () => ERROR_SUCCESS);
-  advapi32.register('RegRestoreKeyW', 3, () => ERROR_SUCCESS);
+  // Hives in files are for users with the privilege to back up and restore; other computers are out of reach
+  const ERROR_BAD_NETPATH = 53, ERROR_PRIVILEGE_NOT_HELD = 1314;
+  for (const suffix of ['A', 'W']) {
+    advapi32.register(`RegConnectRegistry${suffix}`, 3, () => { // (computer, key, result)
+      if (emu.readArg(0)) return ERROR_BAD_NETPATH;
+      emu.memory.writeU32(emu.readArg(2), emu.readArg(1));
+      return ERROR_SUCCESS;
+    });
+    for (const [name, args] of [['RegLoadKey', 3], ['RegUnLoadKey', 2], ['RegSaveKey', 3], ['RegReplaceKey', 4], ['RegRestoreKey', 3]] as const) {
+      advapi32.register(name + suffix, args, () => ERROR_PRIVILEGE_NOT_HELD);
+    }
+  }
 
   // Succeeds, but the change is never reported
   advapi32.register('RegNotifyChangeKeyValue', 5, () => ERROR_SUCCESS);

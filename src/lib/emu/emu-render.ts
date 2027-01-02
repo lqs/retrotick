@@ -1,6 +1,7 @@
 import { windowContext } from './window-canvas';
 import { intersect, isEmpty, subtract, type Box } from './rect-list';
 import { isToolbar } from './win32/user32/toolbar';
+import { isPaintedArea } from './win32/user32/plain-areas';
 import { isPaintedStatusBar, isStatusBar, statusEdges, statusTexts } from './win32/user32/status-bar';
 import { invalidate } from './update-area';
 import { caretOverlay } from './win32/user32/caret';
@@ -13,10 +14,13 @@ import type { WindowInfo } from './win32/user32/index';
 import type { BrushInfo } from './win32/gdi32/types';
 import { SB_CTL, SB_HORZ, SB_VERT, SCROLL_BAR_SIZE, SCROLL_CORNER_CLASS, isPaintedListView, scrollBarView, windowBars } from './win32/user32/scroll-bars';
 import { clientInset, clientSize, getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
+import { shapeClip } from './win32/user32/window-shape';
+import { isTreeView } from './win32/user32/tree-view';
+import { viewTree } from './win32/user32/tree-view-input';
 import { secondaryWindows, isSecondaryWindow } from './win32/user32/top-level';
 import {
   WM_ERASEBKGND, WM_CTLCOLORBTN, SYS_COLORS, COLOR_BTNFACE, COLOR_BTNTEXT,
-  WS_CLIPCHILDREN, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED, SS_TYPEMASK,
+  WS_CLIPCHILDREN, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED, ODS_DISABLED, SS_TYPEMASK, WS_BORDER, WS_DLGFRAME, WS_THICKFRAME,
 } from './win32/types';
 
 /** Coverage from which a pixel belongs to a glyph that is drawn without smoothing */
@@ -102,12 +106,12 @@ export function notifyControlOverlays(emu: Emulator): void {
 function notifyPopups(emu: Emulator): void {
   if (!emu.onPopupsChanged) return;
   emu.onPopupsChanged(secondaryWindows(emu).map(wnd => {
-    const { cw, ch } = getClientSize(wnd.style, !!wnd.hMenu, wnd.width, wnd.height, emu.isNE);
+    const { cw, ch } = getClientSize(wnd.style, !!wnd.hMenu, wnd.width, wnd.height, emu.isNE, wnd.shaped);
     const children: CollectedChild[] = [];
     collectChildren(emu, wnd, 0, 0, children);
     return {
       hwnd: wnd.hwnd, title: wnd.title, x: wnd.x, y: wnd.y,
-      clientW: cw, clientH: ch, style: wnd.style,
+      clientW: cw, clientH: ch, style: wnd.style, borderless: !!wnd.shaped, seeThrough: !wnd.childList?.length && (wnd.shaped || !(wnd.style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME))), clip: shapeClip(wnd),
       controls: buildOverlays(emu, children, wnd),
     };
   }));
@@ -173,6 +177,7 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
       if (parent) bars.forEach(bar => nest(bar, parent)); else overlays.push(...bars);
       if ((isStatusBar(child) && isPaintedStatusBar(child)) || isPaintedListView(child) || isToolbar(child)) continue;
     }
+    if (isPaintedArea(emu, child)) continue;
     // MDI children bypass the custom-wndProc filter (they need a DOM overlay for title bar/frame)
     if (!isMdiChild) {
       if (child.wndProc && !DOM_CLASSES.includes(cn) && !child.classInfo.baseClassName) continue;
@@ -200,12 +205,7 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
     const colors = isDrawn ? undefined : cn === 'STATIC' ? controlColors(emu, child) : child.colors;
     if (colors?.background) overlay.bgColor = colors.background;
     if (colors?.text) overlay.textColor = colors.text;
-    if (child.treeItems) overlay.treeItems = Array.from(child.treeItems.values());
-    if (child.treeSelectedItem !== undefined) overlay.treeSelectedItem = child.treeSelectedItem;
-    if (child.treeImageList) {
-      const il = emu.handles.get<{ images: (string | undefined)[] }>(child.treeImageList);
-      if (il?.images) overlay.treeImageUrls = il.images;
-    }
+    if (isTreeView(child)) overlay.tree = viewTree(emu, child);
     if (child.lbItems) overlay.lbItems = child.lbItems;
     if (child.lbSelectedIndex !== undefined) overlay.lbSelectedIndex = child.lbSelectedIndex;
     if (child.lbSelectedIndices) overlay.lbSelectedIndices = Array.from(child.lbSelectedIndices);
@@ -429,6 +429,7 @@ function sendDrawItem(emu: Emulator, parentHwnd: number, parentWnd: WindowInfo, 
   // the default (DefWindowProc) sets bk=COLOR_BTNFACE, text=COLOR_BTNTEXT,
   // then the parent may override with its own SetBkColor/SetTextColor.
   if (dc) {
+    if (!emu.isNE && child.hFont) emu.callApi('GDI32.DLL:SelectObject', hdc, child.hFont);
     dc.bkColor = SYS_COLORS[COLOR_BTNFACE];
     dc.textColor = SYS_COLORS[COLOR_BTNTEXT];
     if (!emu.isNE && parentWnd.wndProc) {

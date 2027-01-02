@@ -27,8 +27,6 @@ export function writeMsgStruct(emu: Emulator, pMsg: number, msg: WinMsg): void {
 
 // Compute client area from total window dimensions
 export function getNonClientMetrics(style: number, hasMenu: boolean, win16 = false, shaped = false) {
-  // A shaped (SetWindowRgn) window paints its own frame; it has no standard
-  // non-client area — the whole window is client.
   if (shaped) return { bw: 0, captionH: 0, menuH: 0 };
   let bw = 0, captionH = 0, menuH = 0;
   if (win16) {

@@ -1,7 +1,9 @@
 import type { Emulator } from '../emulator';
+import { registerAcl } from './acl';
+import { registerSecurityDescriptor } from './security-descriptor';
 import { ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER } from './types';
 
-const SID_REVISION = 1, SID_HEADER_SIZE = 8, SID_MAX_SUB_AUTHORITIES = 15;
+const SID_REVISION = 1, SID_HEADER_SIZE = 8, SID_MAX_SUB_AUTHORITIES = 15, SID_AUTHORITY = 2;
 const NT_AUTHORITY = 5, WORLD_AUTHORITY = 1;
 const SECURITY_BUILTIN_DOMAIN_RID = 32, DOMAIN_ALIAS_RID_ADMINS = 544, DOMAIN_ALIAS_RID_USERS = 545;
 const SECURITY_NT_NON_UNIQUE = 21, FIRST_USER_RID = 1000;
@@ -20,9 +22,10 @@ const sid = (authority: number, ...subAuthorities: number[]): Uint8Array => {
 };
 
 const USER = sid(NT_AUTHORITY, SECURITY_NT_NON_UNIQUE, 0, 0, 0, FIRST_USER_RID);
+const EVERYONE = sid(WORLD_AUTHORITY, 0);
 /** The user of the emulated PC administers it */
 const GROUPS = [
-  sid(WORLD_AUTHORITY, 0),
+  EVERYONE,
   sid(NT_AUTHORITY, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS),
   sid(NT_AUTHORITY, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS),
 ];
@@ -47,21 +50,38 @@ export function registerSid(emu: Emulator): void {
   });
   advapi32.register('FreeSid', 1, () => 0);
   advapi32.register('GetLengthSid', 1, () => lengthOf(emu.readArg(0)));
-  advapi32.register('IsValidSid', 1, () => {
-    const at = emu.readArg(0);
-    return at && memory.readU8(at) === SID_REVISION && memory.readU8(at + 1) <= SID_MAX_SUB_AUTHORITIES ? 1 : 0;
-  });
-  advapi32.register('EqualSid', 2, () => {
-    const a = emu.readArg(0), b = emu.readArg(1), length = lengthOf(a);
-    for (let i = 0; i < length; i++) if (memory.readU8(a + i) !== memory.readU8(b + i)) return 0;
+  const isSid = (at: number) => !!at && memory.readU8(at) === SID_REVISION && memory.readU8(at + 1) <= SID_MAX_SUB_AUTHORITIES;
+  advapi32.register('IsValidSid', 1, () => (isSid(emu.readArg(0)) ? 1 : 0));
+  advapi32.register('GetSidLengthRequired', 1, () => SID_HEADER_SIZE + (emu.readArg(0) & 0xFF) * 4);
+  advapi32.register('InitializeSid', 3, () => { // (sid, authority, count)
+    const at = emu.readArg(0), count = emu.readArg(2) & 0xFF;
+    if (count > SID_MAX_SUB_AUTHORITIES) return fail(ERROR_INVALID_PARAMETER);
+    memory.writeU8(at, SID_REVISION);
+    memory.writeU8(at + 1, count);
+    memory.copyFrom(at + SID_AUTHORITY, memory.slice(emu.readArg(1), SID_HEADER_SIZE - SID_AUTHORITY).slice());
     return 1;
   });
+  // These return where the part of the SID is
+  advapi32.register('GetSidIdentifierAuthority', 1, () => emu.readArg(0) + SID_AUTHORITY);
+  advapi32.register('GetSidSubAuthorityCount', 1, () => emu.readArg(0) + 1);
+  advapi32.register('GetSidSubAuthority', 2, () => emu.readArg(0) + SID_HEADER_SIZE + emu.readArg(1) * 4);
+  /** Equal as far as the number of sub-authorities, without the last when only the prefix counts */
+  const equal = (a: number, b: number, without: number) => {
+    const length = lengthOf(a) - without;
+    for (let i = 0; i < length; i++) if (memory.readU8(a + i) !== memory.readU8(b + i)) return 0;
+    return 1;
+  };
+  advapi32.register('EqualSid', 2, () => equal(emu.readArg(0), emu.readArg(1), 0));
+  advapi32.register('EqualPrefixSid', 2, () => equal(emu.readArg(0), emu.readArg(1), memory.readU8(emu.readArg(0) + 1) ? 4 : 0));
   advapi32.register('CopySid', 3, () => { // (size, destination, source)
     const source = emu.readArg(2), length = lengthOf(source);
     if (emu.readArg(0) < length) return fail(ERROR_INSUFFICIENT_BUFFER);
     memory.copyFrom(emu.readArg(1), memory.slice(source, length).slice());
     return 1;
   });
+
+  registerAcl(emu, lengthOf, isSid);
+  registerSecurityDescriptor(emu, lengthOf, EVERYONE);
 
   // GetTokenInformation(token, class, buffer, size, needed)
   advapi32.register('GetTokenInformation', 5, () => {

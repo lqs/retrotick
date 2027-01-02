@@ -96,10 +96,13 @@ export function showCursor(emu: Emulator, show: boolean): number {
 
 /** Mouse position on the screen, given where the client area of a window begins */
 export function cursorPosition(emu: Emulator, originOf: (hwnd: number) => { x: number; y: number }): { x: number; y: number } {
+  const resting = emu.restingMouse?.();
+  if (resting) emu.pointer = { hwnd: emu.mainWindow, ...resting };
   const origin = originOf(emu.pointer.hwnd);
   const position = { x: origin.x + emu.pointer.x, y: origin.y + emu.pointer.y };
   const clip = emu.cursorClip;
-  if (!clip) return position;
+  // A program that puts the pointer back wants to know all of the movement, however long its last picture took
+  if (!clip || emu.pointerHold.held) return position;
   return {
     x: Math.max(clip.left, Math.min(clip.right - 1, position.x)),
     y: Math.max(clip.top, Math.min(clip.bottom - 1, position.y)),
@@ -108,7 +111,11 @@ export function cursorPosition(emu: Emulator, originOf: (hwnd: number) => { x: n
 
 /** SetCursorPos, in coordinates of the screen */
 export function movePointerTo(emu: Emulator, x: number, y: number, from: { x: number; y: number }): void {
-  if (emu.onMovePointer?.(x - from.x, y - from.y)) emu.rawInput.placeAt(x, y);
+  const real = emu.onMovePointer?.(x - from.x, y - from.y) ?? false;
+  if (real) emu.rawInput.placeAt(x, y);
+  const origin = clientOrigin(emu, emu.handles.get<WindowInfo>(emu.mainWindow));
+  emu.pointerHold.put(x - origin.x, y - origin.y, real);
+  emu.restingMouse = undefined;
   emu.pointer = { hwnd: 0, x, y };
 }
 

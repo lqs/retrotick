@@ -1,6 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { decodeMBCS, encodingOfCodePage } from '../../memory';
 import { applyFont, fontPixelSize, getTextMetrics, lineAscent } from '../../../gdi';
+import { isSymbolFont, textInFont } from './symbol-fonts';
 import { codePageOfCharset, getDCFont } from './_helpers';
 
 const GDI_ERROR = 0xFFFFFFFF;
@@ -46,9 +47,10 @@ export function registerGlyphs(emu: Emulator): void {
   const measurer = (): OffscreenCanvasRenderingContext2D => (context ??= new OffscreenCanvas(1, 1).getContext('2d')!);
 
   const charOf = (hdc: number, code: number, wide: boolean): string => {
-    if (wide) return String.fromCharCode(code);
+    const { faceName, charset } = getDCFont(emu, hdc);
+    if (wide || isSymbolFont(faceName)) return textInFont(String.fromCharCode(code), faceName);
     const bytes = code > 0xFF ? [(code >> 8) & 0xFF, code & 0xFF] : [code];
-    return decodeMBCS(Uint8Array.from(bytes), encodingOfCodePage(codePageOfCharset(getDCFont(emu, hdc).charset)));
+    return decodeMBCS(Uint8Array.from(bytes), encodingOfCodePage(codePageOfCharset(charset)));
   };
 
   /** Call `store` with each character from the second argument to the third */

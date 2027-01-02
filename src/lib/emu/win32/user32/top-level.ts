@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { invalidateTree } from '../../update-area';
 import type { WindowInfo } from './types';
 import { WS_CHILD, WS_POPUP } from '../types';
 
@@ -37,6 +38,17 @@ export function promoteShownWindow(emu: Emulator, hwnd: number, wnd: WindowInfo)
   if (!main || !main.visible || main.width === 0 || main.height === 0) {
     emu.promoteToMainWindow(hwnd, wnd);
   }
+}
+
+/** When the main window, such as a splash screen, is gone, the topmost of those that were shown beside it takes its place */
+export function promoteRemaining(emu: Emulator): void {
+  let topmost: WindowInfo | null = null;
+  for (const [, wnd] of emu.handles.findByType<WindowInfo>('window')) {
+    if (wnd && wnd.wndProc && canBeMain(emu, wnd) && !isModalDialog(emu, wnd.hwnd) && (!topmost || !(wnd.style & WS_POPUP) || topmost.style & WS_POPUP)) topmost = wnd;
+  }
+  if (!topmost) return;
+  emu.promoteToMainWindow(topmost.hwnd, topmost);
+  invalidateTree(emu, topmost); // it was drawn elsewhere before
 }
 
 /** The windows a window owns stay on the screen when it is hidden: the topmost of them becomes the main window */

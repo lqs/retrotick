@@ -1,3 +1,4 @@
+import { closeFindDialog } from '../../win32/comdlg/find-text16';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from '../../win32/user32/types';
 import { WM_DESTROY, WM_NCDESTROY, WS_CHILD } from '../../win32/types';
@@ -16,6 +17,7 @@ export function destroyWindow16(emu: Emulator, hwnd: number): void {
   if (emu.focusedWindow === hwnd) emu.focusedWindow = 0;
   if (emu.capturedWindow === hwnd) emu.capturedWindow = 0;
   if (emu.mainWindow === hwnd) emu.mainWindow = 0;
+  closeFindDialog(emu, hwnd);
   emu.handles.free(hwnd);
   if (!(wnd.style & WS_CHILD)) emu.notifyControlOverlays();
 }

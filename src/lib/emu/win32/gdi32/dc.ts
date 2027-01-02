@@ -1,9 +1,9 @@
 import type { Emulator } from '../../emulator';
 import type { DCInfo } from './types';
-import type { BitmapInfo } from './types';
 import { deviceCaps } from '../../device-caps';
 import { BLACK_PEN, OPAQUE, SYSTEM_FONT, WHITE_BRUSH } from '../types';
-import { STOCK_BASE, disableSmoothing } from './_helpers';
+import { STOCK_BASE, bitmapCanvas, disableSmoothing } from './_helpers';
+import { leaveBitmap } from './dc-state';
 
 /** Version of the display driver, 4.0 */
 const WINDOWS_NT = 0x4000;
@@ -13,16 +13,8 @@ export function registerDC(emu: Emulator): void {
 
   gdi32.register('CreateCompatibleDC', 1, () => {
     const _hdcRef = emu.readArg(0);
-    // Create an OffscreenCanvas with initial 1x1 size
-    const canvas = new OffscreenCanvas(1, 1);
-    const ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
-    // Allocate a default 1x1 monochrome bitmap (Windows compat DCs always have one)
-    const defBmpCanvas = new OffscreenCanvas(1, 1);
-    const defBmp = emu.handles.alloc('bitmap', {
-      width: 1, height: 1, canvas: defBmpCanvas,
-      ctx: defBmpCanvas.getContext('2d')!, monochrome: true,
-    });
+    // Until another one is selected there is a monochrome bitmap of one pixel
+    const { canvas, ctx } = bitmapCanvas(1, 1), defBmp = emu.handles.alloc('bitmap', { width: 1, height: 1, canvas, ctx, monochrome: true });
     const dc: DCInfo = {
       canvas, ctx, hwnd: 0, monochrome: true,
       selectedBitmap: defBmp, selectedPen: STOCK_BASE + BLACK_PEN, selectedBrush: STOCK_BASE + WHITE_BRUSH, selectedFont: STOCK_BASE + SYSTEM_FONT, selectedPalette: 0,
@@ -34,17 +26,8 @@ export function registerDC(emu: Emulator): void {
 
   gdi32.register('DeleteDC', 1, () => {
     const hdc = emu.readArg(0);
-    // In Windows, drawing into a memory DC writes directly into the selected
-    // bitmap (shared storage). Our DC keeps a working copy, so flush it back
-    // to the bitmap before destroying the DC — the app may re-select the
-    // bitmap into another DC later and expects the drawn content to persist.
     const dc = emu.handles.get<DCInfo>(hdc);
-    if (dc && dc.selectedBitmap && dc.canvas !== emu.canvas) {
-      const bmp = emu.handles.get<BitmapInfo>(dc.selectedBitmap);
-      if (bmp && bmp.canvas && bmp.width === dc.canvas.width && bmp.height === dc.canvas.height) {
-        bmp.ctx.drawImage(dc.canvas, 0, 0);
-      }
-    }
+    if (dc?.selectedBitmap) leaveBitmap(emu, dc);
     emu.handles.free(hdc);
     return 1;
   });

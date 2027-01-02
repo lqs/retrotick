@@ -104,7 +104,7 @@ function bufferMethods(emu: Emulator, mixer: Mixer) {
         if (!(get().flags & DSBCAPS_PRIMARYBUFFER)) mixer.play(get(), (emu.readArg(3) & DSBPLAY_LOOPING) !== 0);
         return DS_OK;
       },
-      13: () => { get().position = Math.floor(emu.readArg(1) / blockAlign()) % Math.max(1, frameCount(get())); return DS_OK; },
+      13: () => { mixer.seek(get(), Math.floor(emu.readArg(1) / blockAlign()) % Math.max(1, frameCount(get()))); return DS_OK; },
       14: () => { // SetFormat(this, format)
         get().format = readFormat(emu, emu.readArg(1));
         get().frequency = get().format.sampleRate;
@@ -114,11 +114,11 @@ function bufferMethods(emu: Emulator, mixer: Mixer) {
       16: () => { get().pan = emu.readArg(1) | 0; return DS_OK; },
       17: () => {
         const frequency = emu.readArg(1);
-        get().frequency = frequency === DSBFREQUENCY_ORIGINAL ? get().format.sampleRate : frequency;
+        mixer.tune(get(), frequency === DSBFREQUENCY_ORIGINAL ? get().format.sampleRate : frequency);
         return DS_OK;
       },
       18: () => { mixer.stop(get()); return DS_OK; },
-      19: () => DS_OK, // Unlock
+      19: () => { mixer.written(get()); return DS_OK; }, // Unlock
       20: () => DS_OK, // Restore
     };
   };
@@ -146,7 +146,7 @@ function deviceMethods(emu: Emulator, buffers: ComClass<SoundBuffer>) {
         const format = formatAddress ? readFormat(emu, formatAddress) : DEFAULT_FORMAT;
         memory.writeU32(result, buffers.create({
           address: emu.allocHeap(size), size, format, frequency: format.sampleRate, flags, references: 1,
-          volume: 0, pan: 0, looping: false, position: 0, endsAt: 0,
+          volume: 0, pan: 0, looping: false, position: 0, since: 0,
         }));
         return DS_OK;
       },
@@ -159,7 +159,7 @@ function deviceMethods(emu: Emulator, buffers: ComClass<SoundBuffer>) {
       5: () => { // DuplicateSoundBuffer(this, source, out)
         const source = buffers.get(emu.readArg(1));
         if (!source) return DSERR_INVALIDPARAM;
-        memory.writeU32(emu.readArg(2), buffers.create({ ...source, references: 1, looping: false, position: 0, endsAt: 0 }));
+        memory.writeU32(emu.readArg(2), buffers.create({ ...source, references: 1, looping: false, position: 0, since: 0 }));
         return DS_OK;
       },
       6: () => DS_OK, // SetCooperativeLevel

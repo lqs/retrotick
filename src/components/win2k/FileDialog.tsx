@@ -3,20 +3,22 @@ import { useLayoutEffect } from 'preact/hooks';
 import { Window, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME } from './Window';
 import { Button } from './Button';
 import { ComboBox } from './ComboBox';
-import { MessageBox, MB_YESNO, MB_ICONWARNING, IDYES } from './MessageBox';
+import { MessageBox, MB_OK, MB_YESNO, MB_ICONWARNING, IDYES } from './MessageBox';
+import type { FileChoice, FileDialogOptions } from '../../lib/emu/common-dialogs';
+import { dialogStrings } from '../../lib/dialog-strings';
 import type { FileManager, DirEntry } from '../../lib/emu/file-manager';
 import { parsePE, extractIcons } from '../../lib/pe';
 import { t } from '../../lib/regional-settings';
 import { fileIcon16 } from './file-icons';
+import { DriveIcon, formatSize, matchesFilter, NewFolderIcon, parseFilters, ToolbarButton, UpIcon } from './file-dialog-parts';
 
 // --- Types ---
 
-export interface FileDialogProps {
+export type FileDialogResult = FileChoice;
+
+export interface FileDialogProps extends Omit<FileDialogOptions, 'defaultName'> {
   mode: 'open' | 'save';
-  filter?: string;       // Win32 format: "Text Files|*.txt|All Files|*.*"
-  initialDir?: string;
   initialFileName?: string;
-  title?: string;
   fileManager: FileManager;
   additionalFiles: Map<string, ArrayBuffer>;
   onResult: (result: FileDialogResult | null) => void;
@@ -25,114 +27,19 @@ export interface FileDialogProps {
   parentRef?: { current: HTMLDivElement | null };
 }
 
-export interface FileDialogResult {
-  /** Full path in virtual FS (e.g., "D:\\README.TXT" or "Z:\\imported.txt") */
-  path: string;
-  /** File data — only set for imported files (from PC) */
-  data?: ArrayBuffer;
-}
-
 // --- Constants ---
+const INVALID_ATTRIBUTES = 0xFFFFFFFF, FILE_ATTRIBUTE_DIRECTORY = 0x10;
 
 const FONT = '11px/1 "Tahoma", "MS Sans Serif", sans-serif';
 const DIALOG_W = 420;
 const DIALOG_H = 320;
 const DRIVES = ['C', 'D', 'Z'];
 
-// --- Helpers ---
-
-function parseFilters(filter: string | undefined): { label: string; pattern: string }[] {
-  if (!filter) return [{ label: 'All Files (*.*)', pattern: '*.*' }];
-  const parts = filter.split('|');
-  const result: { label: string; pattern: string }[] = [];
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    result.push({ label: `${parts[i]} (${parts[i + 1]})`, pattern: parts[i + 1] });
-  }
-  if (result.length === 0) result.push({ label: 'All Files (*.*)', pattern: '*.*' });
-  return result;
-}
-
-function matchesFilter(name: string, pattern: string): boolean {
-  const pats = pattern.split(';').map(p => p.trim());
-  const uName = name.toUpperCase();
-  for (const pat of pats) {
-    const uPat = pat.toUpperCase();
-    if (uPat === '*.*' || uPat === '*') return true;
-    const regexStr = uPat.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*/g, '.*')
-      .replace(/\?/g, '.');
-    if (new RegExp(`^${regexStr}$`).test(uName)) return true;
-  }
-  return false;
-}
-
-function formatSize(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${Math.ceil(size / 1024)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-// --- Icons ---
-
-function DriveIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
-      <rect x="2" y="4" width="12" height="8" rx="1" fill="#C0C0C0" stroke="#808080" stroke-width="0.5" />
-      <rect x="4" y="6" width="3" height="4" fill="#4040A0" />
-      <circle cx="12" cy="8" r="1" fill="#00FF00" />
-    </svg>
-  );
-}
-
-// --- Up button icon ---
-function UpIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16">
-      <path d="M3 10h3v3h4v-3h3L8 4z" fill="#808080" />
-      <rect x="2" y="13" width="12" height="1" fill="#FFD700" stroke="#996600" stroke-width="0.3" />
-    </svg>
-  );
-}
-
-// --- New Folder icon ---
-function NewFolderIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16">
-      <path d="M1 3h5l1-1h5v1H7L6 4H1v8h12V5H7z" fill="#FFD700" stroke="#996600" stroke-width="0.3" />
-      <rect x="1" y="4" width="12" height="8" fill="#FFD700" stroke="#996600" stroke-width="0.3" />
-      <path d="M10 2v5M7.5 4.5h5" stroke="#FF0000" stroke-width="1.5" />
-    </svg>
-  );
-}
-
-// --- Toolbar button ---
-function ToolbarButton({ onClick, disabled, children }: {
-  onClick: () => void; disabled?: boolean; children: any;
-}) {
-  const [pressed, setPressed] = useState(false);
-  return (
-    <div
-      onPointerDown={() => !disabled && setPressed(true)}
-      onPointerUp={() => { setPressed(false); if (!disabled) onClick(); }}
-      onPointerLeave={() => setPressed(false)}
-      style={{
-        width: '24px', height: '22px', display: 'flex', alignItems: 'center',
-        justifyContent: 'center', cursor: disabled ? 'default' : 'var(--win2k-cursor)',
-        background: '#D4D0C8', opacity: disabled ? 0.5 : 1,
-        border: pressed ? '1px solid #808080' : '1px solid transparent',
-        boxSizing: 'border-box',
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
 // --- Main FileDialog component ---
 
 export function FileDialog({
-  mode, filter, initialDir, initialFileName, title, fileManager, additionalFiles,
-  onResult, focused = true, flashTrigger, parentRef,
+  mode, filter, filterIndex = 0, initialDir, initialFileName, title, extension, multiple, mustExist, createPrompt, overwritePrompt = true, readOnly,
+  fileManager, additionalFiles, onResult, focused = true, flashTrigger, parentRef,
 }: FileDialogProps) {
   const s = t();
   const defaultTitle = mode === 'open' ? s.open : s.saveAs;
@@ -151,15 +58,20 @@ export function FileDialog({
   const [entries, setEntries] = useState<DirEntry[]>([]);
   const [iconUrls, setIconUrls] = useState<Map<string, string>>(new Map());
   const iconUrlsRef = useRef<string[]>([]);
-  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [asReadOnly, setAsReadOnly] = useState(!!readOnly);
+  /** A pattern that was entered as the name */
+  const [typedPattern, setTypedPattern] = useState<string | null>(initialFileName && /[*?]/.test(initialFileName) ? initialFileName : null);
+  const [problem, setProblem] = useState<{ text: string; create?: string } | null>(null);
   const [fileName, setFileName] = useState(initialFileName || '');
-  const [filterIdx, setFilterIdx] = useState(0);
+  const [filterIdx, setFilterIdx] = useState(filterIndex < filters.length ? filterIndex : 0);
   const [initialPos, setInitialPos] = useState<{ x: number; y: number } | undefined>();
   const [visible, setVisible] = useState(false);
   const [overwriteConfirm, setOverwriteConfirm] = useState<string | null>(null);
   const [clientSize, setClientSize] = useState({ w: DIALOG_W - 8, h: DIALOG_H });
   const resizeDrag = useRef<{ edge: string; startX: number; startY: number; startW: number; startH: number } | null>(null);
   const measureRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Center dialog on mount
@@ -175,6 +87,7 @@ export function FileDialog({
   }, []);
 
   useEffect(() => { if (initialPos) setVisible(true); }, [initialPos]);
+  useLayoutEffect(() => { if (visible) nameRef.current?.select(); }, [visible]);
 
   // Resize handling
   const onResizeStart = useCallback((edge: string, e: PointerEvent) => {
@@ -205,7 +118,7 @@ export function FileDialog({
   const refreshEntries = useCallback(() => {
     const pattern = currentDir + '*.*';
     const raw = fileManager.getVirtualDirListing(pattern, additionalFiles);
-    const activePattern = filters[filterIdx]?.pattern || '*.*';
+    const activePattern = typedPattern ?? (filters[filterIdx]?.pattern || '*.*');
     const filtered = raw.filter(e => {
       if (e.name === '.' || e.name === '..') return false;
       if (e.isDir) return true;
@@ -216,10 +129,10 @@ export function FileDialog({
       return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
     });
     setEntries(filtered);
-  }, [currentDir, filterIdx, fileManager, additionalFiles, filters]);
+  }, [currentDir, filterIdx, fileManager, additionalFiles, filters, typedPattern]);
 
   // Clear selection when directory or filter changes
-  useEffect(() => { setSelectedName(null); }, [currentDir, filterIdx]);
+  useEffect(() => { setSelected([]); }, [currentDir, filterIdx]);
 
   useEffect(() => {
     refreshEntries();
@@ -282,63 +195,83 @@ export function FileDialog({
     if (lastSlash >= 2) navigateTo(trimmed.substring(0, lastSlash + 1));
   }, [currentDir, navigateTo]);
 
-  // Pre-fetch virtual file data (IndexedDB) into cache before returning result
-  const confirmOpen = useCallback((path: string) => {
+  const choose = (choice: FileChoice) => onResult({ ...choice, filterIndex: filterIdx, readOnly: asReadOnly });
+
+  /** A name without an extension gets that of the filter, or the one the program gives */
+  const withExtension = (path: string): string => {
+    if (extension === undefined || /\.[^\\.]*$/.test(path)) return path;
+    const fromFilter = /^\*\.([^*?.;]+)/.exec(filters[filterIdx]?.pattern ?? '')?.[1];
+    return extension || fromFilter ? `${path}.${fromFilter ?? extension}` : path;
+  };
+
+  const isFolderAt = (path: string): boolean => {
+    const attributes = fileManager.getFileAttributes(path.replace(/\\$/, ''), additionalFiles);
+    return attributes !== INVALID_ATTRIBUTES && !!(attributes & FILE_ATTRIBUTE_DIRECTORY);
+  };
+  const fileAt = (path: string) => fileManager.findFile(path, additionalFiles);
+
+  /** Take the files with their contents, which the program is going to read */
+  const open = async (paths: string[]) => {
+    const found = await Promise.all(paths.map(async path => {
+      const file = fileAt(path), data = file && await fileManager.fetchFileData(file, additionalFiles, path);
+      return { path, data: data ?? undefined };
+    }));
+    choose({ ...found[0], others: found.slice(1) });
+  };
+
+  const confirmOpen = (paths: string[]) => {
+    const names = paths.map(path => (fileAt(path) ? path : withExtension(path))), nameOf = (path: string) => path.slice(path.lastIndexOf('\\') + 1);
     if (mode === 'save') {
-      // Check if file already exists — prompt for overwrite confirmation
-      const existing = fileManager.findFile(path, additionalFiles);
-      if (existing) {
-        setOverwriteConfirm(path);
-        return;
-      }
-      onResult({ path });
+      if (overwritePrompt && fileAt(names[0])) setOverwriteConfirm(names[0]);
+      else choose({ path: names[0] });
       return;
     }
-    const fileInfo = fileManager.findFile(path, additionalFiles);
-    if (fileInfo) {
-      fileManager.fetchFileData(fileInfo, additionalFiles, path).then(buf => {
-        onResult({ path, data: buf ?? undefined });
-      });
-    } else {
-      onResult({ path });
-    }
-  }, [mode, fileManager, additionalFiles, onResult]);
+    const missing = names.find(path => !fileAt(path));
+    if (missing && mustExist) setProblem({ text: dialogStrings().fileNotFound.replace('{0}', nameOf(missing)) });
+    else if (missing && createPrompt) setProblem({ text: dialogStrings().createFile.replace('{0}', nameOf(missing)), create: missing });
+    else void open(names);
+  };
 
-  // Double-click entry
-  const onDoubleClick = useCallback((entry: DirEntry) => {
-    if (entry.isDir) {
-      navigateTo(currentDir + entry.name);
-    } else {
-      confirmOpen(currentDir + entry.name);
-    }
-  }, [currentDir, navigateTo, confirmOpen]);
+  const onDoubleClick = (entry: DirEntry) => {
+    if (entry.isDir) navigateTo(currentDir + entry.name);
+    else confirmOpen([currentDir + entry.name]);
+  };
 
   // Single-click entry
-  const onClickEntry = useCallback((entry: DirEntry) => {
-    setSelectedName(entry.name);
-    if (!entry.isDir) setFileName(entry.name);
-  }, []);
+  const onClickEntry = (entry: DirEntry, e: MouseEvent) => {
+    let names = [entry.name];
+    if (multiple && !entry.isDir) {
+      if (e.ctrlKey || e.metaKey) names = selected.includes(entry.name) ? selected.filter(name => name !== entry.name) : [...selected, entry.name];
+      else if (e.shiftKey && selected.length) {
+        const [a, b] = [selected[0], entry.name].map(name => entries.findIndex(other => other.name === name)).sort((x, y) => x - y);
+        names = entries.slice(a, b + 1).filter(other => !other.isDir).map(other => other.name);
+        names.sort((x, y) => Number(y === selected[0]) - Number(x === selected[0]));
+      }
+    }
+    setSelected(names);
+    if (!entry.isDir) setFileName(names.length > 1 ? names.map(name => `"${name}"`).join(' ') : names[0] ?? '');
+  };
 
   // Confirm selection (Open/Save button)
-  const onConfirm = useCallback(() => {
+  const onConfirm = () => {
     const name = fileName.trim();
-    if (!name) return;
-
-    // If the user typed a full path, use it directly
-    if (/^[A-Za-z]:\\/.test(name)) {
-      confirmOpen(name);
+    const quoted = multiple ? [...name.matchAll(/"([^"]+)"/g)].map(match => match[1]) : [];
+    if (quoted.length) { confirmOpen(quoted.map(part => (/^[A-Za-z]:\\/.test(part) ? part : currentDir + part))); return; }
+    const only = name.replace(/"/g, '').replace(/\//g, '\\');
+    if (!only) return;
+    const path = /^[A-Za-z]:/.test(only) ? only : only.startsWith('\\') ? currentDir.slice(0, 2) + only : currentDir + only;
+    if (/[*?]/.test(path)) {
+      const at = path.lastIndexOf('\\') + 1;
+      if (at !== currentDir.length) setCurrentDir(path.slice(0, at).toUpperCase());
+      setTypedPattern(path.slice(at));
       return;
     }
-
-    // Check if it's a directory
-    const sel = entries.find(e => e.name.toUpperCase() === name.toUpperCase());
-    if (sel?.isDir) {
-      navigateTo(currentDir + sel.name);
-      return;
-    }
-
-    confirmOpen(currentDir + (sel?.name ?? name));
-  }, [fileName, currentDir, entries, navigateTo, confirmOpen]);
+    if (only === '..') { goUp(); return; }
+    const entry = entries.find(e => e.name.toUpperCase() === only.toUpperCase());
+    const isFolder = entry?.isDir || (!entry && !fileAt(path) && (/^[A-Za-z]:\\?$/.test(path) || isFolderAt(path)));
+    if (isFolder) navigateTo(path);
+    else confirmOpen([entry ? currentDir + entry.name : path]);
+  };
 
   // Import from PC
   const onImportFromPC = useCallback(() => {
@@ -359,12 +292,12 @@ export function FileDialog({
       if (!file) return;
       file.arrayBuffer().then(data => {
         const zPath = 'Z:\\' + file.name.toUpperCase();
-        onResult({ path: zPath, data });
+        choose({ path: zPath, data });
       });
     };
     input.addEventListener('cancel', () => { /* do nothing, dialog stays open */ });
     input.click();
-  }, [filterIdx, filters, onResult]);
+  }, [filterIdx, filters, onResult, asReadOnly]);
 
   // Create new folder
   const onNewFolder = useCallback(() => {
@@ -380,9 +313,20 @@ export function FileDialog({
   }, [currentDir, fileManager, navigateTo]);
 
   // Handle Enter key on filename input
-  const onFileNameKeyDown = useCallback((e: KeyboardEvent) => {
+  const onFileNameKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Enter') { e.preventDefault(); onConfirm(); }
-  }, [onConfirm]);
+  };
+
+  const onListKeyDown = (e: KeyboardEvent) => {
+    const at = entries.findIndex(entry => entry.name === selected[selected.length - 1]), entry = entries[at];
+    if (e.key === 'Enter') { e.preventDefault(); if (entry?.isDir) onDoubleClick(entry); else onConfirm(); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); if (canGoUp) goUp(); return; }
+    const to = { ArrowUp: Math.max(0, at - 1), ArrowDown: Math.min(entries.length - 1, at + 1), Home: 0, End: entries.length - 1 }[e.key];
+    if (to === undefined || !entries[to]) return;
+    e.preventDefault();
+    onClickEntry(entries[to], { ctrlKey: false, metaKey: false, shiftKey: false } as MouseEvent);
+    (e.currentTarget as HTMLElement).children[to]?.scrollIntoView({ block: 'nearest' });
+  };
 
   // Current drive letter
   const currentDriveLetter = currentDir.length >= 2 ? currentDir[0] : 'D';
@@ -397,7 +341,11 @@ export function FileDialog({
   };
 
   return (
-    <div ref={measureRef} style={{
+    <div ref={measureRef} tabIndex={-1} onKeyUp={e => e.stopPropagation()} onKeyDown={e => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); onResult(null); }
+    }} style={{
+      outline: 'none',
       visibility: visible ? 'visible' : 'hidden', position: 'absolute',
       font: FONT, zIndex: 300,
     }}>
@@ -436,8 +384,8 @@ export function FileDialog({
           </div>
 
           {/* --- File list area --- */}
-          <div style={{
-            flex: 1, background: '#FFF', boxSizing: 'border-box',
+          <div tabIndex={0} onKeyDown={e => onListKeyDown(e as unknown as KeyboardEvent)} style={{
+            flex: 1, background: '#FFF', boxSizing: 'border-box', outline: 'none',
             border: '1px solid', borderColor: '#808080 #FFF #FFF #808080',
             boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8',
             overflowY: 'auto', overflowX: 'hidden',
@@ -448,10 +396,10 @@ export function FileDialog({
               </div>
             )}
             {entries.map(entry => {
-              const isSelected = selectedName === entry.name;
+              const isSelected = selected.includes(entry.name);
               return (
                 <div key={entry.name}
-                  onClick={(e) => { e.stopPropagation(); onClickEntry(entry); }}
+                  onClick={(e) => { e.stopPropagation(); onClickEntry(entry, e as unknown as MouseEvent); }}
                   onDblClick={() => onDoubleClick(entry)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: '4px',
@@ -479,6 +427,7 @@ export function FileDialog({
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <span style={{ whiteSpace: 'nowrap', font: FONT, width: '76px' }}>{s.fileName}</span>
             <input
+              ref={nameRef}
               type="text"
               value={fileName}
               onInput={(e) => setFileName((e.target as HTMLInputElement).value)}
@@ -505,7 +454,7 @@ export function FileDialog({
               <ComboBox
                 items={filters.map(f => f.label)}
                 selectedIndex={filterIdx}
-                onSelect={(i) => setFilterIdx(i)}
+                onSelect={(i) => { setFilterIdx(i); setTypedPattern(null); }}
                 font={FONT}
               />
             </div>
@@ -516,25 +465,41 @@ export function FileDialog({
           </div>
 
           {/* --- Import from PC button --- */}
-          <div style={{ display: 'flex', justifyContent: 'flex-start', marginTop: '2px' }}>
-            <div style={{ height: '23px', cursor: 'var(--win2k-cursor)', paddingLeft: '76px' }}
-              onClick={onImportFromPC}>
-              <div style={{ width: 'auto', height: '100%', display: 'inline-block' }}>
-                <button
-                  style={{
-                    height: '100%', background: '#D4D0C8', cursor: 'var(--win2k-cursor)',
-                    border: '1px solid', borderColor: '#FFF #404040 #404040 #FFF',
-                    boxShadow: 'inset 1px 1px 0 #D4D0C8, inset -1px -1px 0 #808080',
-                    font: FONT, padding: '0 8px', whiteSpace: 'nowrap',
-                  }}
-                >
-                  {s.importFromPC}
-                </button>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: '12px', marginTop: '2px' }}>
+            {mode === 'open' && (
+              <div style={{ height: '23px', cursor: 'var(--win2k-cursor)', paddingLeft: '76px' }}
+                onClick={onImportFromPC}>
+                <div style={{ width: 'auto', height: '100%', display: 'inline-block' }}>
+                  <button
+                    style={{
+                      height: '100%', background: '#D4D0C8', cursor: 'var(--win2k-cursor)',
+                      border: '1px solid', borderColor: '#FFF #404040 #404040 #FFF',
+                      boxShadow: 'inset 1px 1px 0 #D4D0C8, inset -1px -1px 0 #808080',
+                      font: FONT, padding: '0 8px', whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {s.importFromPC}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
+            {readOnly !== undefined && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <input type="checkbox" checked={asReadOnly} style={{ margin: 0 }} onChange={e => setAsReadOnly((e.target as HTMLInputElement).checked)} />{dialogStrings().readOnly}
+              </label>
+            )}
           </div>
         </div>
       </Window>
+      {problem && (
+        <MessageBox
+          caption={dialogTitle} text={problem.text} type={(problem.create ? MB_YESNO : MB_OK) | MB_ICONWARNING} focused
+          onDismiss={(id) => {
+            if (id === IDYES && problem.create) void open([problem.create]);
+            setProblem(null);
+          }}
+        />
+      )}
       {overwriteConfirm && (
         <MessageBox
           caption={dialogTitle}
@@ -542,7 +507,7 @@ export function FileDialog({
           type={MB_YESNO | MB_ICONWARNING}
           focused
           onDismiss={(id) => {
-            if (id === IDYES) onResult({ path: overwriteConfirm });
+            if (id === IDYES) choose({ path: overwriteConfirm });
             setOverwriteConfirm(null);
           }}
         />

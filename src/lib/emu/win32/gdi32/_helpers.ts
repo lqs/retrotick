@@ -1,3 +1,4 @@
+import { isSymbolFont, textInFont } from './symbol-fonts';
 import { decodeMBCS, encodingOfCodePage, getAnsiCodePage } from '../../memory';
 import type { PaletteInfo, DCInfo } from './types';
 import { scaleOf } from './scaling';
@@ -81,6 +82,13 @@ export function refreshPalettePixels(dc: DCInfo, pal: PaletteInfo): void {
 // Stock object handles (fixed IDs)
 export const STOCK_BASE = 0x80000000;
 
+/** What a bitmap is drawn on. It stays in memory: reading pixels back from the graphics processor takes longer than to draw them */
+export function bitmapCanvas(width: number, height: number): { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } {
+  const canvas = new OffscreenCanvas(width, height), ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  disableSmoothing(ctx);
+  return { canvas, ctx };
+}
+
 /** Disable anti-aliasing on a 2D context for pixel-perfect GDI rendering */
 export function disableSmoothing(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D): void {
   ctx.imageSmoothingEnabled = false;
@@ -99,8 +107,16 @@ export const charsetOfCodePage = (codePage: number): number => Number(Object.key
 
 /** Read text for output with the ANSI functions: its bytes are in the code page of the selected font's character set */
 export function readTextA(emu: Emulator, hdc: number, address: number, count: number): string {
-  const font = emu.handles.get<{ charset?: number }>(emu.getDC(hdc)?.selectedFont ?? 0);
-  return decodeMBCS(emu.memory.slice(address, count), encodingOfCodePage(CHARSET_CODE_PAGES[font?.charset ?? 0]));
+  const font = emu.handles.get<{ charset?: number; faceName?: string }>(emu.getDC(hdc)?.selectedFont ?? 0), bytes = emu.memory.slice(address, count), face = font?.faceName ?? '';
+  if (isSymbolFont(face)) return textInFont(String.fromCharCode(...bytes), face);
+  return decodeMBCS(bytes, encodingOfCodePage(CHARSET_CODE_PAGES[font?.charset ?? 0]));
+}
+
+/** The same for the Unicode functions */
+export function readTextW(emu: Emulator, hdc: number, address: number, count: number): string {
+  let text = '';
+  for (let i = 0; i < count; i++) text += String.fromCharCode(emu.memory.readU16(address + i * 2));
+  return textInFont(text, emu.handles.get<{ faceName?: string }>(emu.getDC(hdc)?.selectedFont ?? 0)?.faceName ?? '');
 }
 
 /** Pull the GdiFont currently selected into the supplied HDC. Falls back to

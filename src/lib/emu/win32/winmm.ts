@@ -450,6 +450,7 @@ export function registerWinmm(emu: Emulator): void {
     const fuSound = emu.readArg(1);
     return playSoundImpl(pszSound, fuSound, false);
   });
+  winmm.register('sndPlaySoundW', 2, () => playSoundImpl(emu.readArg(0), emu.readArg(1), true));
   winmm.register('timeGetTime', 0, () => (Date.now() & 0xFFFFFFFF) >>> 0);
 
   // timeGetDevCaps(lpTimeCaps, uSize) → MMRESULT

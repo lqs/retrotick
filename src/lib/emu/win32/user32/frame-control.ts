@@ -1,3 +1,4 @@
+import { ellipseShape, polygonShape } from '../gdi32/region-shape';
 import type { DCInfo } from '../gdi32/types';
 import {
   COLOR_3DDKSHADOW, COLOR_3DLIGHT, COLOR_BTNFACE, COLOR_BTNHIGHLIGHT, COLOR_BTNSHADOW, COLOR_BTNTEXT, COLOR_WINDOW,
@@ -44,10 +45,8 @@ function fillGlyph(ctx: Context, r: Rect, glyph: Glyph, color: string, offset = 
   const { x, y, size } = squareIn(r);
   ctx.fillStyle = color;
   for (const polygon of glyph) {
-    ctx.beginPath();
-    for (const [px, py] of polygon) ctx.lineTo(x + offset + Math.round(px * size), y + offset + Math.round(py * size));
-    ctx.closePath();
-    ctx.fill();
+    const points = polygon.map(([px, py]) => ({ x: x + offset + Math.round(px * size), y: y + offset + Math.round(py * size) }));
+    for (const [l, t, r, b] of polygonShape([points], true)) ctx.fillRect(l, t, r - l, b - t);
   }
 }
 
@@ -79,17 +78,19 @@ function drawCheckBox(ctx: Context, r: Rect, state: number): void {
 function drawRadio(ctx: Context, r: Rect, state: number): void {
   const { x, y, size } = squareIn(r);
   const cx = x + size / 2, cy = y + size / 2;
-  const disc = (radius: number, color: number, from = 0, to = 2 * Math.PI): void => {
+  /** Whole pixels whose middles are in a disc, or in the half of it that faces the bottom right */
+  const disc = (radius: number, color: number, lit = false): void => {
     ctx.fillStyle = sysColorCss(color);
-    ctx.beginPath();
-    ctx.arc(cx, cy, Math.max(0, radius), from, to);
-    ctx.fill();
+    for (let row = Math.floor(cy - radius); row < cy + radius; row++) {
+      const half = Math.sqrt(radius * radius - (row + 0.5 - cy) ** 2);
+      const from = Math.max(Math.ceil(cx - half - 0.5), lit ? Math.ceil(cx + cy - row - 1) : -Infinity), to = Math.floor(cx + half - 0.5);
+      if (to >= from) ctx.fillRect(from, row, to - from + 1, 1);
+    }
   };
-  const LIT_FROM = -Math.PI / 4, LIT_TO = 3 * Math.PI / 4; // the half that faces the bottom right
   disc(size / 2, COLOR_BTNSHADOW);
-  disc(size / 2, COLOR_BTNHIGHLIGHT, LIT_FROM, LIT_TO);
+  disc(size / 2, COLOR_BTNHIGHLIGHT, true);
   disc(size / 2 - 1, COLOR_3DDKSHADOW);
-  disc(size / 2 - 1, COLOR_3DLIGHT, LIT_FROM, LIT_TO);
+  disc(size / 2 - 1, COLOR_3DLIGHT, true);
   disc(size / 2 - 2, state & (DFCS_INACTIVE | DFCS_PUSHED) ? COLOR_BTNFACE : COLOR_WINDOW);
   if (state & DFCS_CHECKED) disc(size / 6, state & DFCS_INACTIVE ? COLOR_BTNSHADOW : COLOR_BTNTEXT);
 }
@@ -101,9 +102,8 @@ function drawMenuGlyph(ctx: Context, r: Rect, kind: number): void {
   if (kind & DFCS_MENUBULLET) {
     const { x, y, size } = squareIn(r);
     ctx.fillStyle = '#000';
-    ctx.beginPath();
-    ctx.arc(x + size / 2, y + size / 2, size / 5, 0, 2 * Math.PI);
-    ctx.fill();
+    const part = Math.round(size * 0.4), left = x + ((size - part) >> 1), top = y + ((size - part) >> 1);
+    for (const [l, t, r, b] of ellipseShape(left, top, left + part - 1, top + part - 1, part, part)) ctx.fillRect(l, t, r - l, b - t);
   } else {
     fillGlyph(ctx, r, kind ? CHECK_MARK : ARROW_RIGHT, '#000');
   }

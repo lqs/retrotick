@@ -17,6 +17,7 @@ export interface ChildProcess {
   path: string;
   data: ArrayBuffer;
   args: string;
+  pid: number;
   currentDrive: string;
   currentDirs: Map<string, string>;
   /** Temporary files, which all programs share */
@@ -34,6 +35,7 @@ export interface ChildProcess {
 /** What a process handle refers to when the process runs on an emulator of its own */
 export interface ChildProcessHandle {
   name: string;
+  processId: number;
   childExited: boolean;
   childExitCode: number;
   subsystem: number;
@@ -162,9 +164,10 @@ export function startProgram(emu: Emulator, request: StartRequest, succeeded: nu
     }
     let settle = () => {};
     const ready = new Promise<void>(resolve => { settle = resolve; });
-    const handle: ChildProcessHandle = { ready, name: path, childExited: false, childExitCode: 0, subsystem, terminate: () => child.terminate?.() };
+    const pid = emu.processRegistry?.reserve() ?? (emu.nextChildPid += 4);
+    const handle: ChildProcessHandle = { ready, name: path, processId: pid, childExited: false, childExitCode: 0, subsystem, terminate: () => child.terminate?.() };
     const child: ChildProcess = {
-      path, data, args, currentDrive, currentDirs, envVars, libraries, memoryFiles: emu.fs.externalFiles, ready: settle,
+      path, data, args, pid, currentDrive, currentDirs, envVars, libraries, memoryFiles: emu.fs.externalFiles, ready: settle,
       exited: exitCode => {
         if (handle.childExited) return;
         handle.childExited = true;
@@ -176,7 +179,7 @@ export function startProgram(emu: Emulator, request: StartRequest, succeeded: nu
     run(child);
     // Only programs with windows get ready
     const hasWindows = subsystem === IMAGE_SUBSYSTEM_WINDOWS_GUI || isNewExecutable(data);
-    return { handle, pid: emu.nextChildPid += 4, ready: hasWindows ? ready : Promise.resolve() };
+    return { handle, pid, ready: hasWindows ? ready : Promise.resolve() };
   };
 
   const fillProcessInformation = (request: StartRequest, handle: object, pid: number) => {
@@ -199,7 +202,7 @@ export function startProgram(emu: Emulator, request: StartRequest, succeeded: nu
       if (data && emu.registryStore) importRegFile(emu.registryStore, data);
     };
     void files.reduce((before, name) => before.then(() => load(name)), Promise.resolve()).then(() => complete(() => {
-      fillProcessInformation(request, { name: 'regedit.exe', childExited: true, childExitCode: 0, subsystem: 0, ready: Promise.resolve(), terminate: () => {} }, emu.nextChildPid += 4);
+      fillProcessInformation(request, { name: 'regedit.exe', processId: 0, childExited: true, childExitCode: 0, subsystem: 0, ready: Promise.resolve(), terminate: () => {} }, emu.nextChildPid += 4);
       return succeeded;
     }));
   };

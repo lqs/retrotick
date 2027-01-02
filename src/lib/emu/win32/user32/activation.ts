@@ -11,6 +11,12 @@ function send(emu: Emulator, hwnd: number, msg: number, wParam: number, lParam: 
   if (wnd?.wndProc) emu.callWndProc(wnd.wndProc, hwnd, msg, wParam, lParam);
 }
 
+/** Is a window one of the children of another, or of those? */
+export function isInside(emu: Emulator, hwnd: number, ancestor: number): boolean {
+  for (let wnd = emu.handles.get<WindowInfo>(hwnd); wnd && wnd.style & WS_CHILD; wnd = emu.handles.get<WindowInfo>(wnd.parent)) if (wnd.parent === ancestor) return true;
+  return false;
+}
+
 /** Make a top-level window the active one; returns the previously active window */
 export function activateWindow(emu: Emulator, hwnd: number): number {
   const prev = emu.activeWindow;
@@ -52,7 +58,7 @@ export function setFocus(emu: Emulator, hwnd: number): number {
 /** A window was hidden or destroyed: hand its activation and focus on */
 export function releaseActivation(emu: Emulator, hwnd: number, wnd: WindowInfo): void {
   if (wnd.style & WS_CHILD) {
-    if (emu.focusedWindow === hwnd) setFocus(emu, wnd.parent);
+    if (emu.focusedWindow === hwnd || isInside(emu, emu.focusedWindow, hwnd)) setFocus(emu, wnd.parent);
     return;
   }
   if (emu.focusedWindow && topLevelOf(emu, emu.focusedWindow)?.hwnd === hwnd) emu.focusedWindow = 0;

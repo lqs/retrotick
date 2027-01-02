@@ -1,3 +1,4 @@
+import { windowContext } from './window-canvas';
 import { findNEResource } from './ne-resources';
 import { invalidate, updateArea, validate } from './update-area';
 import { decodeDibRow, encodeDibRow, strideOf } from './win32/gdi32/dib-pixels';
@@ -16,13 +17,14 @@ import { topLevelOf } from './win32/user32/top-level';
 
 export function getDC(emu: Emulator, hdc: number): DCInfo | null {
   const dc = emu.handles.get<DCInfo>(hdc);
-  if (dc && emu.windowDCs.get(dc.hwnd) === hdc) updateWindowDC(emu, dc);
+  if (dc && (dc.withFrame || emu.windowDCs.get(dc.hwnd) === hdc)) updateWindowDC(emu, dc);
   return dc;
 }
 
 export function promoteToMainWindow(emu: Emulator, hwnd: number, wnd: WindowInfo): void {
   const prevMain = emu.mainWindow;
   emu.mainWindow = hwnd;
+  wnd.domCanvas = undefined; // from now on it is drawn on the main canvas
   console.log(`[WND] Main window promoted to 0x${hwnd.toString(16)} class="${wnd.classInfo.className}" title="${wnd.title}" (prev=0x${prevMain.toString(16)})`);
 
   // Resize canvas
@@ -63,9 +65,11 @@ export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
   const oldW = emu.canvas.width;
   const oldH = emu.canvas.height;
   resetSurface(emu.canvasCtx);
-  let saved: ImageData | null = null;
-  if (oldW > 0 && oldH > 0 && emu.canvasCtx) {
-    try { saved = emu.canvasCtx.getImageData(0, 0, oldW, oldH); } catch {}
+  if (oldW === cw && oldH === ch) return;
+  let saved: OffscreenCanvas | null = null;
+  if (oldW > 0 && oldH > 0 && emu.canvasCtx) { // in the same kind of memory as the canvas
+    saved = new OffscreenCanvas(oldW, oldH);
+    saved.getContext('2d', { willReadFrequently: emu.canvasCtx.getContextAttributes?.()?.willReadFrequently })!.drawImage(emu.canvas, 0, 0);
   }
   emu.canvas.width = cw;
   emu.canvas.height = ch;
@@ -73,11 +77,10 @@ export function setupCanvasSize(emu: Emulator, cw: number, ch: number): void {
     emu.canvas.style.width = `${cw}px`;
     emu.canvas.style.height = `${ch}px`;
   }
-  emu.canvasCtx = emu.canvas.getContext('2d')!;
-  emu.canvasCtx.imageSmoothingEnabled = false;
+  emu.canvasCtx = windowContext(emu, emu.canvas)!;
   // Restore preserved content (new area stays transparent → DOM background shows through)
   if (saved) {
-    emu.canvasCtx.putImageData(saved, 0, 0);
+    emu.canvasCtx.drawImage(saved, 0, 0);
   }
   // Update existing cached DC to use the new context (don't free — programs may cache the handle)
   const oldDC = emu.windowDCs.get(emu.mainWindow);
@@ -167,7 +170,7 @@ export function dcGetImageData(dc: DCInfo, x: number, y: number, w: number, h: n
  */
 export function dcPutImageData(dc: DCInfo, imgData: ImageData, x: number, y: number): void {
   const tmp = new OffscreenCanvas(imgData.width, imgData.height);
-  tmp.getContext('2d')!.putImageData(imgData, 0, 0);
+  tmp.getContext('2d', { willReadFrequently: true })!.putImageData(imgData, 0, 0);
   dc.ctx.drawImage(tmp, x, y);
 }
 

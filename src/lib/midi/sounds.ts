@@ -1,11 +1,13 @@
-import { findDrum } from './drums';
-import type { Measurements } from './measured';
-import type { RealLayer } from './real-tones';
-import { TONES, type Layer } from './tones';
+import { findDrum } from './drum-sets';
+import { isReal } from './layer';
+import type { Models } from './models';
+import { TONES } from './tone-map';
+import { DRUM_VOICING, voicingOf, voiced } from './voicing';
 import type { Wave } from './waves';
 
 /** Names a sound: a layer of an instrument, or a drum when `layer` is null */
 export interface SoundKey {
+  /** The tone, or the drum set */
   program: number;
   layer: number | null;
   /** Key for which it is computed */
@@ -20,12 +22,11 @@ const KEYS_PER_SOUND = 3;
 const FORCES: [velocity: number, force: number][] = [[60, 0.25], [96, 0.6], [127, 0.95]];
 const forceOf = (velocity: number): number => FORCES.find(([up]) => velocity <= up)![1];
 
-export const isReal = (layer: Layer | RealLayer): layer is RealLayer => 'real' in layer;
 export const hzOf = (key: number): number => 440 * 2 ** ((key - 69) / 12);
 
-export function soundOfTone(program: number, index: number, pitch: number, velocity: number): SoundKey {
-  const force = isReal(TONES[program][index]) ? forceOf(velocity) : 1;
-  return { program, layer: index, key: Math.round(pitch / KEYS_PER_SOUND) * KEYS_PER_SOUND, force };
+export function soundOfTone(tone: number, index: number, pitch: number, velocity: number): SoundKey {
+  const force = isReal(TONES[tone][index]) ? forceOf(velocity) : 1;
+  return { program: tone, layer: index, key: Math.round(pitch / KEYS_PER_SOUND) * KEYS_PER_SOUND, force };
 }
 
 export const soundOfDrum = (program: number, key: number, velocity: number): SoundKey =>
@@ -34,8 +35,11 @@ export const soundOfDrum = (program: number, key: number, velocity: number): Sou
 export const nameOf = ({ program, layer, key, force }: SoundKey): string => [program, layer, key, force].join(' ');
 
 /** Null for a key without a drum */
-export function computeSound({ program, layer, key, force }: SoundKey, measurements: Measurements): Wave | null {
-  if (layer === null) return findDrum(program, key)?.wave(force, measurements) ?? null;
+export function computeSound({ program, layer, key, force }: SoundKey, models: Models): Wave | null {
+  if (layer === null) {
+    const wave = findDrum(program, key)?.wave(force, models);
+    return wave ? voiced(wave, DRUM_VOICING[key]) : null;
+  }
   const tone = TONES[program][layer], hz = hzOf(key);
-  return isReal(tone) ? tone.wave({ hz, key, force, measurements }) : tone.wave(hz);
+  return voiced(isReal(tone) ? tone.wave({ hz, key, force, models }) : tone.wave(hz), voicingOf(program));
 }

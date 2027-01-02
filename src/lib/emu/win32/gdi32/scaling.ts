@@ -148,14 +148,12 @@ export function scaled(emu: Emulator, kinds: string, handler: (emu: Emulator) =>
   };
 }
 
+/** Lines, curves and areas are not among them: these work with device coordinates from the start */
 const COORDINATES: Record<string, string> = {
-  Rectangle: '.ltrb', Ellipse: '.ltrb', RoundRect: '.ltrbwh', Arc: '.ltrbxyxy', Pie: '.ltrbxyxy', Chord: '.ltrbxyxy', ArcTo: '.ltrbxyxy', AngleArc: '.xyw..',
-  SetPixel: '.xy.', SetPixelV: '.xy.', GetPixel: '.xy', FloodFill: '.xy.', ExtFloodFill: '.xy..',
-  Polyline: '.P.', Polygon: '.P.', PolyBezier: '.P.', PolyPolygon: '.C..', PolyPolyline: '.C..',
+  SetPixel: '.xy.', SetPixelV: '.xy.', GetPixel: '.xy',
   TextOutA: '.xy..', TextOutW: '.xy..', ExtTextOutA: '.xy.R...', ExtTextOutW: '.xy.R...',
   PatBlt: '.awwh.', SetDIBitsToDevice: '.xy.........', StretchDIBits: '.swwh........',
 };
-const TO_LAST_POINT: Record<string, string> = { LineTo: '.xy', PolylineTo: '.P.', PolyBezierTo: '.P.', PolyDraw: '.D..' };
 
 /** TEXTMETRIC begins with these numbers: heights and widths, then the weight and the overhang */
 const TM_HEIGHTS = 5, TM_WIDTHS = [5, 6, 8];
@@ -165,11 +163,9 @@ const SIZEOF_ABC = 12;
 /** Makes the functions of GDI32 follow the scale of the mapping mode */
 export function registerScaling(emu: Emulator): void {
   const { memory } = emu, number = new DataView(new ArrayBuffer(4)), gdi = (name: string) => emu.apiDefs.get(`GDI32.DLL:${name}`)!;
-  for (const [table, endsThere] of [[COORDINATES, false], [TO_LAST_POINT, true]] as const) {
-    for (const [name, kinds] of Object.entries(table)) {
-      const def = gdi(name);
-      def.handler = scaled(emu, kinds, def.handler, endsThere);
-    }
+  for (const [name, kinds] of Object.entries(COORDINATES)) {
+    const def = gdi(name);
+    def.handler = scaled(emu, kinds, def.handler);
   }
 
   // Copying between two DCs, each with a scale of its own: (dc, x, y, width, height, source, x, y, [width, height,] operation)

@@ -1,4 +1,5 @@
 import type { Emulator } from '../emulator';
+import { programWithId, terminateProgram } from '../process-registry';
 
 // WINSTA.DLL — Terminal Services WinStation API.
 // taskmgr.exe loads this dynamically to query session info; we return "no
@@ -83,7 +84,10 @@ export function registerWinsta(emu: Emulator): void {
   winsta.register('WinStationFreeGAPMemory', 3, () => 1);
 
   // WinStationTerminateProcess(hServer, pid, exitCode) → BOOL
-  winsta.register('WinStationTerminateProcess', 3, () => 0);
+  winsta.register('WinStationTerminateProcess', 3, () => {
+    const program = programWithId(emu, emu.readArg(1));
+    return program && terminateProgram(program, emu.readArg(2)) ? 1 : 0;
+  });
 
   // WinStationNameFromLogonIdW(hServer, sessionId, pName) → BOOL
   winsta.register('WinStationNameFromLogonIdW', 3, () => 0);

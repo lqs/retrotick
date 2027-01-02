@@ -1,6 +1,6 @@
 import type { Emulator } from '../../emulator';
 import { parseMenuTemplate } from '../../../pe/extract-menu';
-import type { MenuItem } from '../../../pe/types';
+import type { MenuItem, MenuPicture } from '../../../pe/types';
 import { findResourceForModule } from '../kernel32/resource';
 import { MF_BYPOSITION, MF_CHECKED, MF_DEFAULT, MF_DISABLED, MF_GRAYED, MF_OWNERDRAW, MF_POPUP, MF_SEPARATOR } from '../types';
 
@@ -16,6 +16,9 @@ export interface InternalMenuItem {
   hSubMenu: number;
   itemData: number;
   hBmpItem: number;
+  /** Size of an owner-drawn item */
+  measured?: { width: number; height: number };
+  picture?: MenuPicture;
 }
 
 export interface MenuData { items: InternalMenuItem[] }
@@ -79,8 +82,8 @@ export function menuItems(emu: Emulator, handle: number, depth = 0): MenuItem[] 
   const MAX_DEPTH = 16; // a menu may contain itself
   return (depth < MAX_DEPTH ? getMenu(emu, handle)?.items ?? [] : []).map(item => ({
     id: item.id, text: item.text,
-    isSeparator: !!(item.flags & MF_SEPARATOR) || (!item.text && !(item.flags & (MF_OWNERDRAW | MF_POPUP)) && !item.id),
+    isSeparator: !!(item.flags & MF_SEPARATOR) || (!item.text && !(item.flags & (MF_OWNERDRAW | MF_POPUP)) && !item.id && !item.hBmpItem),
     isChecked: !!(item.flags & MF_CHECKED), isGrayed: !!(item.flags & (MF_GRAYED | MF_DISABLED)), isDefault: !!(item.flags & MF_DEFAULT),
-    children: item.hSubMenu ? menuItems(emu, item.hSubMenu, depth + 1) : null, handle: item.hSubMenu,
+    children: item.hSubMenu ? menuItems(emu, item.hSubMenu, depth + 1) : null, handle: item.hSubMenu, picture: item.picture,
   }));
 }

@@ -6,7 +6,7 @@ import { WS_CAPTION, WS_CHILD, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME } from '../
 export function registerRect(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
-  // GetDesktopWindow returns 0 here, and the desktop is as large as the screen
+  // The desktop is as large as the screen
   const writeScreenRect = (address: number): number => {
     [0, 0, emu.screenWidth, emu.screenHeight].forEach((edge, i) => emu.memory.writeU32(address + i * 4, edge));
     return 1;

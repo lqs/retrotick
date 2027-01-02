@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import type { DCInfo } from './types';
 import type { WindowInfo } from '../user32/types';
-import { getClientSize } from '../user32/_helpers';
+import { clientSize } from '../user32/_helpers';
 import {
   HORZSIZE_MM, MM_ANISOTROPIC, MM_HIENGLISH, MM_HIMETRIC, MM_ISOTROPIC, MM_LOENGLISH,
   MM_LOMETRIC, MM_TEXT, MM_TWIPS, SIZEOF_POINT, VERTSIZE_MM,
@@ -64,7 +64,7 @@ export function deviceToLogical(dc: DCInfo, x: number, y: number): { x: number; 
 /** Size in pixels of the surface a DC draws on */
 export function surfaceSize(emu: Emulator, dc: DCInfo): { cw: number; ch: number } {
   const wnd = dc.hwnd ? emu.handles.get<WindowInfo>(dc.hwnd) : null;
-  if (wnd) return getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, wnd.win16, wnd.shaped);
+  if (wnd) return clientSize(wnd);
   if (dc.canvas === emu.canvas) return { cw: emu.screenWidth, ch: emu.screenHeight };
   return { cw: dc.canvas.width, ch: dc.canvas.height };
 }

@@ -6,7 +6,11 @@ import { drawWithRop2, R2_NOT } from '../../gdi-rop2';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
 import { getFrameDC, releaseFrameDC } from '../../frame-dc';
-import { clientSize } from './_helpers';
+import { getClientDC, releaseChildFrameDC } from '../gdi32/window-dc';
+import { clientInset, clientOrigin, clientSize } from './_helpers';
+import { setClip } from '../gdi32/dc-state';
+import { combine, EVERYWHERE, inBoth, inFirstOnly, move } from '../gdi32/region-shape';
+import type { RegionInfo } from '../gdi32/types';
 import {
   WM_PAINT, WM_ERASEBKGND, SIZEOF_PAINTSTRUCT, SYS_COLORS,
 } from '../types';
@@ -15,6 +19,7 @@ import { drawFrameControl } from './frame-control';
 
 const BF_ADJUST = 0x2000, DFCS_ADJUSTRECT = 0x2000;
 const EDGE_WIDTH = 2;
+const DCX_WINDOW = 1, DCX_EXCLUDERGN = 0x40, DCX_INTERSECTRGN = 0x80, DCX_LOCKWINDOWUPDATE = 0x400;
 const PATCOPY = 0x00F00021;
 /** The numbers of the system colors plus one stand for brushes */
 const SYSTEM_BRUSHES = 30;
@@ -25,13 +30,17 @@ export function registerPaint(emu: Emulator): void {
   // DC operations
   user32.register('GetDC', 1, () => {
     const hwnd = emu.readArg(0);
-    const dc = emu.getWindowDC(hwnd);
-    return dc;
+    return getClientDC(emu, hwnd);
   });
 
   user32.register('GetDCEx', 3, () => {
-    const hwnd = emu.readArg(0);
-    return emu.getWindowDC(hwnd);
+    const hwnd = emu.readArg(0), flags = emu.readArg(2), region = emu.handles.get<RegionInfo>(emu.readArg(1))?.shape;
+    const hdc = flags & DCX_WINDOW ? getFrameDC(emu, hwnd) : getClientDC(emu, hwnd, !!(flags & DCX_LOCKWINDOWUPDATE)), dc = emu.getDC(hdc);
+    if (dc && region && flags & (DCX_INTERSECTRGN | DCX_EXCLUDERGN)) { // on the screen
+      const wnd = emu.handles.get<WindowInfo>(hwnd), origin = clientOrigin(emu, wnd), inset = wnd && flags & DCX_WINDOW ? clientInset(wnd) : { x: 0, y: 0 };
+      setClip(dc, combine(dc.clip ?? EVERYWHERE, move(region, inset.x - origin.x, inset.y - origin.y), flags & DCX_INTERSECTRGN ? inBoth : inFirstOnly));
+    }
+    return hdc;
   });
 
   user32.register('GetWindowDC', 1, () => {
@@ -43,7 +52,7 @@ export function registerPaint(emu: Emulator): void {
     const hwnd = emu.readArg(0);
     const hdc = emu.readArg(1);
     if (releaseFrameDC(emu, hdc)) return 1;
-    emu.releaseChildDC(hdc);
+    if (!releaseChildFrameDC(emu, hdc)) emu.releaseChildDC(hdc);
     return 1;
   });
 

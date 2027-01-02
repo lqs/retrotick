@@ -28,6 +28,8 @@ export interface ToolbarState {
   /** The button that the mouse holds down */
   held: number;
   tooltips?: number;
+  /** The window that hears of the buttons: the first parent, unless TB_SETPARENT names another */
+  notified: number;
 }
 
 const HINST_COMMCTRL = 0xFFFFFFFF, IMAGE_BITMAP = 0;
@@ -37,7 +39,7 @@ const SIZEOF_NMTOOLBAR = 44, NO_STRING = -1, FACE_IN_BITMAPS = 0xC0C0C0;
 type Box = [number, number, number, number];
 
 export const toolbarState = (wnd: WindowInfo): ToolbarState => wnd.toolbar ??= {
-  buttons: [], images: 0, strings: [], buttonWidth: DEFAULT_PICTURE + MARGIN_X, buttonHeight: DEFAULT_PICTURE + MARGIN_Y,
+  notified: wnd.parent, buttons: [], images: 0, strings: [], buttonWidth: DEFAULT_PICTURE + MARGIN_X, buttonHeight: DEFAULT_PICTURE + MARGIN_Y,
   bitmapWidth: DEFAULT_PICTURE, bitmapHeight: DEFAULT_PICTURE, structSize: TB.SIZEOF_TBBUTTON, held: -1,
 };
 
@@ -174,7 +176,7 @@ function mouse(emu: Emulator, hwnd: number, wnd: WindowInfo, message: number, x:
     if (button.style & TB.TBSTYLE_DROPDOWN) {
       const about = emu.allocHeap(SIZEOF_NMTOOLBAR);
       [hwnd, wnd.controlId ?? 0, TB.TBN_DROPDOWN, button.command].forEach((value, i) => emu.memory.writeU32(about + i * 4, value >>> 0));
-      return emu.tailCallWndProc(emu.handles.get<WindowInfo>(wnd.parent)?.wndProc ?? 0, wnd.parent, WM_NOTIFY, wnd.controlId ?? 0, about, () => 0);
+      return emu.tailCallWndProc(emu.handles.get<WindowInfo>(bar.notified)?.wndProc ?? 0, bar.notified, WM_NOTIFY, wnd.controlId ?? 0, about, () => 0);
     }
     bar.held = at;
     button.state |= TB.TBSTATE_PRESSED;
@@ -196,7 +198,7 @@ function mouse(emu: Emulator, hwnd: number, wnd: WindowInfo, message: number, x:
   invalidate(wnd);
   if (!inside) return 0;
   if (held.style & TB.TBSTYLE_CHECK && !(held.style & TB.TBSTYLE_GROUP && held.state & TB.TBSTATE_CHECKED)) check(bar, at, !(held.state & TB.TBSTATE_CHECKED));
-  return emu.tailCallWndProc(emu.handles.get<WindowInfo>(wnd.parent)?.wndProc ?? 0, wnd.parent, WM_COMMAND, held.command & 0xFFFF, hwnd, () => 0);
+  return emu.tailCallWndProc(emu.handles.get<WindowInfo>(bar.notified)?.wndProc ?? 0, bar.notified, WM_COMMAND, held.command & 0xFFFF, hwnd, () => 0);
 }
 
 const STATE_OF = new Map([
@@ -308,7 +310,7 @@ export function toolbarMessage(
     case TB.TB_GETROWS: return layout(wnd).rows;
     case TB.TB_GETTOOLTIPS: return bar.tooltips ?? 0;
     case TB.TB_SETTOOLTIPS: bar.tooltips = wParam; return 0;
-    case TB.TB_SETPARENT: { const before = wnd.parent; wnd.parent = wParam; return before; }
+    case TB.TB_SETPARENT: { const before = bar.notified; bar.notified = wParam; return before; }
     default: return message >= TB.TB_FIRST && message <= TB.TB_LAST ? 0 : null;
   }
 }

@@ -13,10 +13,13 @@ export const WM_ACTIVATE = 0x0006;
 export const WM_SETFOCUS = 0x0007;
 export const WM_KILLFOCUS = 0x0008;
 export const WM_ENABLE = 0x000A;
+export const WM_CANCELMODE = 0x001F;
 export const WM_SETTEXT = 0x000C;
 export const WM_GETTEXT = 0x000D;
 export const WM_GETTEXTLENGTH = 0x000E;
 export const WM_PAINT = 0x000F;
+export const WM_CAPTURECHANGED = 0x0215;
+export const WM_PRINTCLIENT = 0x0318;
 export const WM_CLOSE = 0x0010;
 export const WM_QUIT = 0x0012;
 export const WM_ERASEBKGND = 0x0014;
@@ -424,6 +427,15 @@ export const HCBT_CREATEWND = 3;
 // Misc
 /** Kind of a static control, in its style */
 export const SS_TYPEMASK = 0x1F;
+export const SS_ICON = 0x03;
+export const SS_BITMAP = 0x0E;
+export const SS_REALSIZECONTROL = 0x40;
+export const SS_CENTERIMAGE = 0x200;
+export const SS_RIGHTJUST = 0x400;
+export const STM_SETICON = 0x0170;
+export const STM_GETICON = 0x0171;
+export const STM_SETIMAGE = 0x0172;
+export const STM_GETIMAGE = 0x0173;
 export const CW_USEDEFAULT = 0x80000000;
 export const HWND_DESKTOP = 0;
 export const GWL_STYLE = -16;
@@ -470,6 +482,8 @@ export const HEAP_ZERO_MEMORY = 0x00000008;
 // sizeof
 export const SIZEOF_MSG = 28;
 export const SIZEOF_RECT = 16;
+export const ERROR_INVALID_WINDOW_HANDLE = 1400;
+export const SIZEOF_WINDOWPOS = 28;
 export const SIZEOF_POINT = 8;
 export const SIZEOF_BITMAPINFOHEADER = 40;
 export const SIZEOF_PAINTSTRUCT = 64;
@@ -591,3 +605,6 @@ export const ENUM_CURRENT_SETTINGS = -1, ENUM_REGISTRY_SETTINGS = -2;
 export const CDS_TEST = 0x00000002;
 export const DISP_CHANGE_SUCCESSFUL = 0, DISP_CHANGE_BADMODE = -2;
 export const DM_BITSPERPEL = 0x00040000, DM_PELSWIDTH = 0x00080000, DM_PELSHEIGHT = 0x00100000, DM_DISPLAYFREQUENCY = 0x00400000;
+
+/** What programs get as the handle of the desktop window: a number that no other argument is likely to have */
+export const DESKTOP_WINDOW = 0x00D5C010;

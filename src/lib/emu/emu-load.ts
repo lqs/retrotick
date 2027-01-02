@@ -65,8 +65,7 @@ export async function emuLoad(emu: Emulator, arrayBuffer: ArrayBuffer, peInfo: P
   }
 
   detectCodePage(peInfo, arrayBuffer);
-  emu.canvasCtx = canvas.getContext('2d')!;
-  emu.canvasCtx.imageSmoothingEnabled = false;
+  emu.canvasCtx = null;
 
   // COM (DOS) executable branch
   if (peInfo.isCOM) {

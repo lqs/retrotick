@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { decodeMBCS, encodeMBCS } from '../../memory';
 import type { OpenFile } from '../../file-manager';
 import { formatString, scanString, stackArgReader, vaListArgReader } from '../../format';
 import { CREATE_ALWAYS, CREATE_NEW, GENERIC_READ, GENERIC_WRITE, OPEN_ALWAYS, OPEN_EXISTING, TRUNCATE_EXISTING } from '../types';
@@ -416,6 +417,16 @@ export function registerCrtFiles(emu: Emulator, { setErrno, textByDefault, readS
     while (memory.readU8(from + length)) length++;
     return writeTo(streamAt(1), bytesAt(from, length), 0);
   });
+  // The same with Unicode strings; files hold text in the ANSI code page
+  crt.register('fgetws', 0, () => {
+    const to = emu.readArg(0), size = emu.readArg(1) | 0;
+    return readFrom(streamAt(2), size - 1, true, bytes => {
+      if (!bytes.length) return 0;
+      memory.writeUTF16String(to, decodeMBCS(Uint8Array.from(bytes)));
+      return to;
+    });
+  });
+  crt.register('fputws', 0, () => writeTo(streamAt(1), [...encodeMBCS(memory.readUTF16String(emu.readArg(0)))], 0));
   const print = (args: Parameters<typeof formatString>[1]) => {
     const line = formatString(memory.readCString(emu.readArg(1)), args, memory, false);
     const at = emu.allocHeap(line.length * 2 + 1), length = memory.writeCString(at, line);

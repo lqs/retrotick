@@ -1,5 +1,5 @@
 import type { Emulator } from '../../emulator';
-import { encodeMBCS } from '../../memory';
+import { encodeMBCS, getAnsiCodePage } from '../../memory';
 import { getLocalePreset, getLocalePresets, type LocalePreset } from '../../../regional-settings';
 
 /** Names of languages and countries in three letters; the first is for languages not listed */
@@ -19,6 +19,13 @@ export function localePreset(emu: Emulator, locale: number): LocalePreset {
   if (primary === LANG_NEUTRAL && SUBLANG_DEFAULTS.includes(language >> 10)) return getLocalePreset(emu.configuredLcid);
   const presets = getLocalePresets();
   return presets.find(preset => preset.localeId === language) ?? presets.find(preset => preset.langPrimary === primary) ?? getLocalePreset(emu.configuredLcid);
+}
+
+const WINDOWS_1252 = 1252;
+/** What GetACP returns: programs whose own code page is not known get that of the regional settings */
+export function systemCodePage(emu: Emulator): number {
+  const codePage = getAnsiCodePage();
+  return codePage === WINDOWS_1252 ? getLocalePreset(emu.configuredLcid).ansiCodePage : codePage;
 }
 
 const hex4 = (value: number) => value.toString(16).padStart(4, '0');

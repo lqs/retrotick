@@ -11,6 +11,8 @@ import { registerMaskBlt } from './mask-blt';
 import { registerBitmapBits } from './bitmap-bits';
 import { registerBitmap } from './bitmap';
 import { registerDraw } from './draw';
+import { registerFigures } from './draw-figures';
+import { registerFloodFill } from './flood-fill';
 import { registerText } from './text';
 import { registerTextOut } from './text-out';
 import { registerGlyphs } from './glyphs';
@@ -40,6 +42,8 @@ export function registerGdi32(emu: Emulator): void {
   registerGetObject(emu);
   registerTextMetrics(emu);
   registerDraw(emu);
+  registerFigures(emu);
+  registerFloodFill(emu);
   registerText(emu);
   registerTextOut(emu);
   registerGlyphs(emu);

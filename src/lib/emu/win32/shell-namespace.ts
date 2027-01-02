@@ -15,6 +15,11 @@ export const SPECIAL_FOLDERS: Record<number, string> = {
   0x17: 'C:\\WINDOWS\\START MENU\\PROGRAMS', 0x18: 'C:\\WINDOWS\\START MENU\\PROGRAMS\\STARTUP', 0x16: 'C:\\WINDOWS\\START MENU',
   0x19: 'D:\\', 0x2E: 'D:\\', // desktop and documents of all users
   0x06: 'C:\\WINDOWS\\FAVORITES', 0x08: 'C:\\WINDOWS\\RECENT', 0x09: 'C:\\WINDOWS\\SENDTO', 0x15: 'C:\\WINDOWS\\SHELLNEW',
+  // Pictures, music and films, of the user and of all users
+  0x27: 'D:\\', 0x0D: 'D:\\', 0x0E: 'D:\\', 0x36: 'D:\\', 0x35: 'D:\\', 0x37: 'D:\\',
+  0x28: 'D:\\', 0x29: 'C:\\WINDOWS\\SYSTEM32', 0x2A: 'C:\\PROGRAM FILES', 0x2C: 'C:\\PROGRAM FILES\\COMMON FILES', // profile, 32-bit system folders
+  0x1B: 'C:\\WINDOWS\\PRINTHOOD', 0x13: 'C:\\WINDOWS\\NETHOOD', 0x1F: 'C:\\WINDOWS\\FAVORITES', 0x20: 'C:\\WINDOWS\\TEMPORARY INTERNET FILES',
+  0x21: 'C:\\WINDOWS\\COOKIES', 0x22: 'C:\\WINDOWS\\HISTORY', 0x2D: 'C:\\WINDOWS\\TEMPLATES',
   0x26: 'C:\\PROGRAM FILES', 0x2B: 'C:\\PROGRAM FILES\\COMMON FILES',
 };
 export const specialFolderPath = (csidl: number): string | undefined => SPECIAL_FOLDERS[csidl & CSIDL_FOLDER_MASK];

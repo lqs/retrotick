@@ -1,9 +1,9 @@
 /** The pictures of windows and bitmaps that OpenGL draws on, and bringing them there */
 import type { Emulator } from '../../emulator';
-import { drawLater, resetSurface } from '../../window-surface';
+import { canvasOf, drawLater, resetSurface } from '../../window-surface';
 import type { DCInfo } from '../gdi32/types';
 import { updateWindowDC } from '../gdi32/window-dc';
-import { getClientSize } from '../user32/_helpers';
+import { clientSize } from '../user32/_helpers';
 import type { WindowInfo } from '../user32/types';
 import { GLSurface } from './surface';
 
@@ -38,7 +38,7 @@ function sizeOf(emu: Emulator, hdc: number): { width: number; height: number } {
   const canvas = !dc || (wnd && wnd.hwnd === emu.mainWindow) ? emu.canvas : wnd ? wnd.domCanvas : dc.canvas;
   if (canvas) return { width: Math.max(1, canvas.width), height: Math.max(1, canvas.height) };
   if (!wnd) return { width: 640, height: 480 };
-  const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height, emu.isNE, wnd.shaped);
+  const { cw, ch } = clientSize(wnd);
   return { width: cw, height: ch };
 }
 
@@ -74,7 +74,7 @@ export function presentGL(emu: Emulator, hdc: number, whole: boolean): void {
     if (surface.isDisposed) return;
     emu.glContext?.pipeline.flush();
     surface.show();
-    dc.ctx.drawImage(surface.canvas, 0, 0);
+    (dc.hwnd ? canvasOf(dc) : dc.ctx).drawImage(surface.canvas, 0, 0);
   };
   if (!dc.hwnd) {
     // Rendering to a bitmap: the program copies it to the window itself
@@ -83,7 +83,7 @@ export function presentGL(emu: Emulator, hdc: number, whole: boolean): void {
     return;
   }
   updateWindowDC(emu, dc);
-  const { ctx } = dc;
+  const ctx = canvasOf(dc);
   if (whole) {
     resetSurface(ctx);
     draw();

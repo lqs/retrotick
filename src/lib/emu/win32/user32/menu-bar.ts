@@ -2,6 +2,7 @@ import { invalidate } from '../../update-area';
 import type { Emulator } from '../../emulator';
 import { WM_INITMENU, WM_INITMENUPOPUP, WM_SIZE } from '../types';
 import { getClientSize } from './_helpers';
+import { drawMenuItems } from './menu-pictures';
 import type { WindowInfo } from './types';
 
 /** The menu bar appeared or went away, which changes the height of the client area */
@@ -22,6 +23,7 @@ export function initMenuPopup(emu: Emulator, hwnd: number, menu: number, index: 
   emu.waitingForMessage = false;
   if (bar) emu.callWndProc(proc, hwnd, WM_INITMENU, bar, 0);
   emu.callWndProc(proc, hwnd, WM_INITMENUPOPUP, menu, index);
+  drawMenuItems(emu, hwnd, menu);
   if (emu.cpu) { emu.cpu.reg[4] = esp; emu.cpu.eip = eip; }
   emu.waitingForMessage = waitingForMessage;
 }

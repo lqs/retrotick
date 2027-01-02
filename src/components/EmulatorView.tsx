@@ -6,14 +6,17 @@ import { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } fr
 import type { PEInfo, MenuResult } from '../lib/pe/types';
 import { parsePE, parseCOM, extractIcons } from '../lib/pe';
 import { Emulator } from '../lib/emu/emulator';
-import type { DialogInfo, ControlOverlay, PopupWindow, ProcessRegistry, CommonDialogRequest } from '../lib/emu/emulator';
+import type { FindRequest, FontChoice } from '../lib/emu/common-dialogs';
+import type { DialogInfo, ControlOverlay, PopupWindow, CommonDialogRequest } from '../lib/emu/emulator';
+import type { ProcessRegistry } from '../lib/emu/process-registry';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
-import { MB_ICONWARNING, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
+import { MB_ICONWARNING, WM_LBUTTONUP, WM_RBUTTONUP, WM_MOUSEMOVE, WM_COMMAND, WM_SYSCOMMAND, WM_SIZE, WM_MOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WS_DISABLED, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE } from '../lib/emu/win32/types';
 import { MessageBox, MsgBoxIcon, MB_ICONERROR } from './win2k/MessageBox';
 import { MenuBar } from './win2k/MenuBar';
 import { useProgramMenus } from './program-menus';
 import { MenuLayer } from './MenuLayer';
 import { Window, WS_DLGFRAME, WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, getBorderWidth, TITLE_BAR_HEIGHT } from './win2k/Window';
+import { maximizedClient } from '../lib/emu/win32/user32/show-window';
 import { getClientSize, getNonClientMetrics, takesScreen } from '../lib/emu/win32/user32/_helpers';
 import { AboutDialog } from './win2k/AboutDialog';
 import { ConsoleView } from './ConsoleView';
@@ -21,11 +24,14 @@ import { keyChar, keyLParam, reportKey } from './scan-codes';
 import { renderControlOverlay, effectiveClass } from './ControlOverlay';
 import { EmulatorDialog } from './EmulatorDialog';
 import { PopupFrame } from './PopupFrame';
-import { editLeavingKey, holdPointerAtEdge, keyboardTarget, postPointerMessage, postWheelMessage } from './surface-input';
+import { browserActsToo, editLeavingKey, pressMessage, holdPointerAtEdge, keyboardTarget, pixelAt, pointerInMainWindow, postPointerMessage, postWheelMessage } from './surface-input';
 import { EXE_ICON_16 } from './DesktopIcon';
 import { useFullScreen } from './full-screen';
+import { mouseOnPage } from './locked-pointer';
 import { addFolderFonts } from '../lib/emu/win32/gdi32/folder-fonts';
-import { FindDialog, FindReplaceDialog } from './FindDialog';
+import { ColorDialog } from './dialogs/ColorDialog';
+import { FindDialog } from './dialogs/FindDialog';
+import { FontDialog } from './dialogs/FontDialog';
 import { FileDialog } from './win2k/FileDialog';
 import { listFileMetadata, getFile, addFile, deleteFile, dispatchDesktopFilesChanged, type DesktopFilesChangedDetail } from '../lib/file-store';
 import { createDelayedSaver } from '../lib/delayed-saver';
@@ -398,6 +404,29 @@ function renderMdiChildOverlay(
 /** The message about libraries that were missing when the program started */
 const MISSING_DLLS_BOX = -99;
 
+/** The frame that a window gets here */
+const FRAME_WIDTH = 3, CAPTION_HEIGHT = 19;
+/** Where a main window appears */
+const placeOnPage = ({ x, y, width, height }: WindowInfo): { x: number; y: number } =>
+  ({ x: Math.max(0, Math.min(x, window.innerWidth - width)), y: Math.max(0, Math.min(y, window.innerHeight - height)) });
+
+/** The window follows its frame on the page */
+function shiftMainWindow(emu: Emulator | null, dx: number, dy: number): WindowInfo | null {
+  const wnd = emu?.handles.get<WindowInfo>(emu.mainWindow);
+  if (!emu || !wnd || (!dx && !dy)) return null;
+  wnd.x += dx;
+  wnd.y += dy;
+  emu.notifyControlOverlays();
+  return wnd;
+}
+
+function tellPlace(emu: Emulator | null): void {
+  const wnd = emu?.handles.get<WindowInfo>(emu.mainWindow);
+  if (!emu || !wnd) return;
+  const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, wnd.hMenu !== 0, emu.isNE, wnd.shaped);
+  emu.postMessage(wnd.hwnd, WM_MOVE, 0, makeLParam(wnd.x + bw, wnd.y + bw + captionH + menuH));
+}
+
 export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, additionalFiles, exeName, commandLine, onStop, onFocus, onReady, onRunExe, onOpenHelp, onSetupEmulator, audioContext: sharedAudioContext, onTitleChange, onIconChange, onMinimize, onRegisterCloseHandler, processRegistry, zIndex = 100, focused = true, minimized: minimizedProp }: EmulatorViewProps) {
   const exeBaseName = exeName.split(/[/\\]/).pop() || exeName;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -421,7 +450,19 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const moveDrag = useRef<{ startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
   const mdiDrag = useRef<{ hwnd: number; startX: number; startY: number; startWndX: number; startWndY: number } | null>(null);
   const mdiResize = useRef<{ hwnd: number; edge: string; startX: number; startY: number; startWndX: number; startWndY: number; startW: number; startH: number } | null>(null);
-  const windowPosInitialized = useRef(false);
+  /** The main window and its place when the page last heard of it */
+  const placed = useRef({ hwnd: 0, x: 0, y: 0 });
+  const maximizedRef = useRef(false);
+  const minimizedRef = useRef(false);
+  const shownPos = useRef({ x: 40, y: 10 });
+  /** Move the frame on the page without a word to the program */
+  const showAt = (to: { x: number; y: number }) => { shownPos.current = to; setWindowPos(to); };
+  /** The user moves the window */
+  const moveTo = (to: { x: number; y: number }) => {
+    const wnd = shiftMainWindow(emuRef.current, to.x - shownPos.current.x, to.y - shownPos.current.y);
+    if (wnd) placed.current = { hwnd: wnd.hwnd, x: wnd.x, y: wnd.y };
+    showAt(to);
+  };
   const preMaxState = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const mouseIsDown = useRef(false);
   const desktopRef = useRef<HTMLDivElement>(null);
@@ -444,15 +485,22 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const missingDllsBoxRef = useRef(false);
   const [messageBoxes, setMessageBoxes] = useState<{ id: number; caption: string; text: string; type: number; isExit?: boolean }[]>([]);
   const [commonDialog, setCommonDialog] = useState<CommonDialogRequest | null>(null);
-  const [findTerm, setFindTerm] = useState('');
-  const [replaceTerm, setReplaceTerm] = useState('');
+  const [findRequest, setFindRequest] = useState<FindRequest | null>(null);
   const [modalFlashTrigger, setModalFlashTrigger] = useState(0);
   const flashModal = useCallback(() => setModalFlashTrigger(c => c + 1), []);
 
+  const [pointerHeld, setPointerHeld] = useState(false);
+  const heldPointer = useCallback(() => (emuRef.current ? pointerInMainWindow(emuRef.current) : { x: 0, y: 0 }), []);
+  useEffect(() => {
+    const onChange = (): void => emuRef.current?.pointerHold.willJump();
+    document.addEventListener('pointerlockchange', onChange);
+    return () => document.removeEventListener('pointerlockchange', onChange);
+  }, []);
   const fullScreen = useFullScreen({
     root: desktopRef, picture: canvasRef, focused, takesScreen: ownsScreen && !minimizedProp,
     dialogOpen: messageBoxes.length > 0 || !!dialogInfo || !!commonDialog,
     onBeyond: (dx, dy) => emuRef.current?.rawInput.moveFurther(dx, dy),
+    held: pointerHeld ? heldPointer : null,
     width: isConsole ? 640 * consoleZoom : canvasSize.w, height: isConsole ? 480 * consoleZoom : canvasSize.h,
   });
 
@@ -477,7 +525,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     setPopups([]);
     setDialogInfo(null);
     setWindowTitle('');
-    setWindowPos({ x: 40, y: 10 });
+    showAt({ x: 40, y: 10 });
     setMinimized(false);
     setMaximized(false);
     setOwnsScreen(false);
@@ -647,7 +695,10 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.onWindowChange = (wnd: WindowInfo) => {
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
         setHasMainWindow(true);
-        shown ||= wnd.visible;
+        if (wnd.visible && !shown) {
+          shown = true;
+          requestAnimationFrame(() => requestAnimationFrame(() => { laidOut = true; }));
+        }
         if (emu.mainWindow && wnd.hwnd !== emu.mainWindow) return; // other windows have frames of their own
         setMainWindowHidden(!!emu.mainWindow && !wnd.visible);
         setWindowTitle(wnd.title);
@@ -657,6 +708,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         setOwnsScreen(whole);
         setWindowStyle(whole ? wnd.style | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX : wnd.style);
         setMinimized(!!wnd.minimized);
+        if (wnd.minimized && !minimizedRef.current) onMinimize?.();
+        minimizedRef.current = !!wnd.minimized;
         setMaximized(!!wnd.maximized);
         if (emu.mainWindow && wnd.hwnd === emu.mainWindow) {
           programMenus.update();
@@ -664,11 +717,15 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         }
         // Use emulated window position only for initial mainWindow placement (cascade),
         // not for runtime MoveWindow/SetWindowPos or non-main windows
-        if (!windowPosInitialized.current && emu.mainWindow && wnd.hwnd === emu.mainWindow) {
-          windowPosInitialized.current = true;
-          const x = Math.max(0, Math.min(wnd.x, window.innerWidth - wnd.width));
-          const y = Math.max(0, Math.min(wnd.y, window.innerHeight - wnd.height));
-          setWindowPos({ x, y });
+        if (emu.mainWindow && wnd.hwnd === emu.mainWindow && !wnd.minimized && (placed.current.hwnd !== wnd.hwnd || placed.current.x !== wnd.x || placed.current.y !== wnd.y || maximizedRef.current !== !!wnd.maximized)) {
+          placed.current = { hwnd: wnd.hwnd, x: wnd.x, y: wnd.y };
+          maximizedRef.current = !!wnd.maximized;
+          showAt(wnd.maximized ? { x: 0, y: 0 } : placeOnPage(wnd));
+          const normal = wnd._preMaxRect;
+          if (wnd.maximized && normal) {
+            const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, normal.w, normal.h, emu.isNE, wnd.shaped);
+            preMaxState.current = { x: normal.x, y: normal.y, w: cw, h: ch };
+          }
         }
         if (canvas && !wnd.minimized) {
           setCanvasSize({ w: canvas.width, h: canvas.height });
@@ -684,9 +741,24 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.onControlsChanged = (controls: ControlOverlay[]) => setControlOverlays(controls);
       emu.onPopupsChanged = setPopups;
       emu.onMovePointer = fullScreen.movePointer;
+      emu.pointerHold.onChange = setPointerHeld;
+      emu.restingMouse = () => {
+        const mouse = mouseOnPage();
+        if (!mouse || !canvasRef.current) return null;
+        if (laidOut) return pixelAt(canvasRef.current, mouse);
+        // Screen savers ask before their window is in its place on the page
+        const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
+        if (!wnd) return { x: mouse.clientX, y: mouse.clientY };
+        const framed = emu.displayModeSet || (wnd.style & WS_CAPTION) === WS_CAPTION, place = placeOnPage(wnd);
+        return { x: mouse.clientX - place.x - (framed ? FRAME_WIDTH : 0), y: mouse.clientY - place.y - (framed ? FRAME_WIDTH + CAPTION_HEIGHT : 0) };
+      };
       programMenus.attach(emu);
-      emu.onShowCommonDialog = (req) => {
-        setCommonDialog(req);
+      emu.onShowFind = setFindRequest;
+      emu.onShowCommonDialog = (request) => {
+        // It is gone as soon as it has a result
+        const close = () => setCommonDialog(null);
+        setCommonDialog(request.type === 'color' ? { ...request, onResult: (color: number | null) => { close(); request.onResult(color); } }
+          : request.type === 'font' ? { ...request, onResult: (font: FontChoice | null) => { close(); request.onResult(font); } } : request);
         setWindowReady(prev => { if (!prev) onReady?.(); return true; });
       };
       emu.onShowMessageBox = (id, caption, text, type) => {
@@ -698,7 +770,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       };
       emu.onCrash = (eip: string, description: string) => { setCrashInfo({ eip, description }); onReady?.(); };
       // Whether the program has got as far as showing something
-      let shown = false;
+      let shown = false, laidOut = false;
       const missingDllsBox = (names: string[], isExit = false) => {
         const s = t(), dlls = names.map(name => name.toUpperCase()).join(', ');
         missingDllsBoxRef.current = true;
@@ -717,7 +789,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.onExit = () => {
         emu.destroyAudio();
         emu.onProcessEnd?.(emu.exitCode);
-        if (emu.isConsole) {
+        if (emu.isConsole && !emu.endedFromOutside) {
           // Keep window open so user can see output, show a message box like cmd.exe
           const finishedTitle = `Finished - ${emu.consoleTitle || exeBaseName}`;
           emu.consoleTitle = finishedTitle;
@@ -727,12 +799,12 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
           return;
         }
         // The program may have ended because of the missing libraries: leave the message up
-        if (missingDllsBoxRef.current) {
+        if (missingDllsBoxRef.current && !emu.endedFromOutside) {
           setMessageBoxes(prev => prev.map(box => box.id === MISSING_DLLS_BOX ? { ...box, isExit: true } : box));
           return;
         }
         // One that ends at once may have looked for a library in vain
-        if (!shown && emu.librariesNotFound.size) missingDllsBox([...emu.librariesNotFound], true);
+        if (!shown && !emu.endedFromOutside && emu.librariesNotFound.size) missingDllsBox([...emu.librariesNotFound], true);
         else onStop();
       };
       if (onOpenHelp) {
@@ -745,6 +817,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         onReady?.();
         const childPe = /\.com$/i.test(child.path) ? parseCOM(child.data) : parsePE(child.data);
         onRunExe?.(child.data, childPe, child.libraries, child.path, child.args, childEmu => {
+          processRegistry?.renumber(childEmu, child.pid);
+          childEmu.parentPid = emu.pid;
           childEmu.currentDrive = child.currentDrive;
           childEmu.currentDirs = new Map(child.currentDirs);
           childEmu.fs.externalFiles = child.memoryFiles;
@@ -769,6 +843,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         if (processRegistry) {
           childEmu.processRegistry = processRegistry;
           processRegistry.register(childEmu, child.path);
+          processRegistry.renumber(childEmu, child.pid);
+          childEmu.parentPid = emu.pid;
         }
         childEmu.screenWidth = emu.screenWidth;
         childEmu.screenHeight = emu.screenHeight;
@@ -827,6 +903,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
 
         // When the child exits, give the console back to the parent
         childEmu.onExit = () => {
+          processRegistry?.unregister(childEmu.pid);
           emu.consoleCursorX = childEmu.consoleCursorX;
           emu.consoleCursorY = childEmu.consoleCursorY;
           emu.consoleAttr = childEmu.consoleAttr;
@@ -905,87 +982,6 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
 
   // File open/save dialogs are now rendered as FileDialog components (see JSX below)
 
-  // --- Find dialog: Find Next handler ---
-  const handleFindNext = useCallback(() => {
-    if (!commonDialog || (commonDialog.type !== 'find' && commonDialog.type !== 'find-replace') || !findTerm) return;
-    const emu = emuRef.current;
-    if (!emu) return;
-    const wnd = emu.handles.get<WindowInfo>(commonDialog.editHwnd);
-    if (!wnd) return;
-    const text = wnd.domInput?.value || wnd.title || '';
-    const startPos = (emu.findState?.term === findTerm) ? (emu.findState.lastIndex + 1) : 0;
-    const idx = text.toLowerCase().indexOf(findTerm.toLowerCase(), startPos);
-    if (idx >= 0) {
-      emu.findState = { term: findTerm, lastIndex: idx };
-      wnd.editSelStart = idx;
-      wnd.editSelEnd = idx + findTerm.length;
-      if (wnd.domInput) {
-        wnd.domInput.focus();
-        wnd.domInput.setSelectionRange(idx, idx + findTerm.length);
-      }
-      emu.notifyControlOverlays();
-    } else {
-      emu.findState = { term: findTerm, lastIndex: -1 };
-      alert('Cannot find "' + findTerm + '"');
-    }
-    // Sync search term to FINDREPLACEW struct so menu "Find Next" (F3) also works
-    if (emu.findReplacePtr) {
-      const lpBuf = emu.memory.readU32(emu.findReplacePtr + 0x10); // lpstrFindWhat
-      const bufLen = emu.memory.readU16(emu.findReplacePtr + 0x18); // wFindWhatLen
-      if (lpBuf && bufLen > 0) {
-        const maxChars = Math.min(findTerm.length, Math.floor(bufLen / 2) - 1);
-        for (let i = 0; i < maxChars; i++) {
-          emu.memory.writeU16(lpBuf + i * 2, findTerm.charCodeAt(i));
-        }
-        emu.memory.writeU16(lpBuf + maxChars * 2, 0);
-      }
-    }
-  }, [commonDialog, findTerm]);
-
-  // --- Find/Replace: Replace handler ---
-  const handleReplace = useCallback(() => {
-    if (!commonDialog || commonDialog.type !== 'find-replace' || !findTerm) return;
-    const emu = emuRef.current;
-    if (!emu) return;
-    const wnd = emu.handles.get<WindowInfo>(commonDialog.editHwnd);
-    if (!wnd) return;
-    const text = wnd.domInput?.value || wnd.title || '';
-    const selStart = wnd.editSelStart ?? 0;
-    const selEnd = wnd.editSelEnd ?? 0;
-    // If current selection matches the find term, replace it
-    const selected = text.substring(selStart, selEnd);
-    if (selected.toLowerCase() === findTerm.toLowerCase()) {
-      const newText = text.substring(0, selStart) + replaceTerm + text.substring(selEnd);
-      wnd.title = newText;
-      if (wnd.domInput) wnd.domInput.value = newText;
-      wnd.editSelStart = selStart;
-      wnd.editSelEnd = selStart + replaceTerm.length;
-      if (wnd.domInput) wnd.domInput.setSelectionRange(selStart, selStart + replaceTerm.length);
-      emu.notifyControlOverlays();
-    }
-    // Then find next
-    handleFindNext();
-  }, [commonDialog, findTerm, replaceTerm, handleFindNext]);
-
-  // --- Find/Replace: Replace All handler ---
-  const handleReplaceAll = useCallback(() => {
-    if (!commonDialog || commonDialog.type !== 'find-replace' || !findTerm) return;
-    const emu = emuRef.current;
-    if (!emu) return;
-    const wnd = emu.handles.get<WindowInfo>(commonDialog.editHwnd);
-    if (!wnd) return;
-    const text = wnd.domInput?.value || wnd.title || '';
-    // Case-insensitive replace all
-    const regex = new RegExp(findTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    const newText = text.replace(regex, replaceTerm);
-    const count = (text.match(regex) || []).length;
-    if (count > 0) {
-      wnd.title = newText;
-      if (wnd.domInput) wnd.domInput.value = newText;
-      emu.notifyControlOverlays();
-    }
-  }, [commonDialog, findTerm, replaceTerm]);
-
   // --- Resize drag handling ---
   const onResizeStart = useCallback((edge: string, e: PointerEvent) => {
     e.preventDefault();
@@ -1004,10 +1000,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
     if (!wnd) return;
     emu.setupCanvasSize(w, h);
-    const bw = getBorderWidth(wnd.style);
-    const hasCaption = (wnd.style & WS_CAPTION) === WS_CAPTION;
-    const captionH = hasCaption ? 19 : 0;
-    const menuH = wnd.hMenu ? 19 : 0;
+    const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, wnd.hMenu !== 0, emu.isNE, wnd.shaped);
     wnd.width = w + 2 * bw;
     wnd.height = h + 2 * bw + captionH + menuH;
     // Coalesce: remove any pending WM_SIZE for the main window from the queue
@@ -1091,7 +1084,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       // Move drag
       const m = moveDrag.current;
       if (m) {
-        setWindowPos({ x: m.startPosX + e.clientX - m.startX, y: m.startPosY + e.clientY - m.startY });
+        moveTo({ x: m.startPosX + e.clientX - m.startX, y: m.startPosY + e.clientY - m.startY });
         return;
       }
       // Resize drag
@@ -1123,7 +1116,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       if (w < minW) { if (d.edge.includes('w')) px -= minW - w; w = minW; }
       if (h < minH) { if (d.edge.includes('n')) py -= minH - h; h = minH; }
       setCanvasSize({ w, h });
-      setWindowPos({ x: px, y: py });
+      moveTo({ x: px, y: py });
       applyCanvasToEmu(w, h);
     };
     const onUp = () => {
@@ -1145,7 +1138,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
         }
         return;
       }
-      if (moveDrag.current) { moveDrag.current = null; return; }
+      if (moveDrag.current) { moveDrag.current = null; tellPlace(emuRef.current); return; }
       resizeDrag.current = null;
     };
     window.addEventListener('pointermove', onMove);
@@ -1153,6 +1146,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     return () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
   }, [canvasSize, applyCanvasToEmu]);
 
+  /** A button that was let go and that the program has not heard of */
+  const lateRelease = useRef<(() => void) | null>(null);
   const handlePointerEvent = useCallback((e: PointerEvent, msg: number) => {
     if (emuRef.current && canvasRef.current) postPointerMessage(emuRef.current, canvasRef.current, e, msg);
   }, []);
@@ -1169,11 +1164,15 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       mouseIsDown.current = false;
       const btn = e.button;
       const saved = { clientX: e.clientX, clientY: e.clientY, buttons: e.buttons } as PointerEvent;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
+      const report = () => {
+        if (lateRelease.current !== report) return;
+        lateRelease.current = null;
         handlePointerEvent(saved, WM_MOUSEMOVE);
         if (btn === 0) handlePointerEvent(saved, WM_LBUTTONUP);
         else if (btn === 2) handlePointerEvent(saved, WM_RBUTTONUP);
-      }));
+      };
+      lateRelease.current = report;
+      requestAnimationFrame(() => requestAnimationFrame(report));
     };
     document.addEventListener('pointermove', onDocMouseMove);
     document.addEventListener('pointerup', onDocMouseUp);
@@ -1197,14 +1196,14 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       const emu = emuRef.current;
       if (!emu || !emu.mainWindow) return;
       const tag = (e.target as HTMLElement)?.tagName;
-      const edit = editLeavingKey(emu, e.target, e.code);
+      const edit = editLeavingKey(emu, e);
       if (!edit && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return;
       // Don't intercept browser shortcuts (Ctrl+T, Ctrl+W, etc.)
       if (e.ctrlKey && !e.altKey && ['KeyT', 'KeyW', 'KeyN', 'KeyR', 'KeyL'].includes(e.code)) return;
       const keyToVK = getKeyToVK();
       const vk = keyToVK[e.code];
       if (vk === undefined) return;
-      e.preventDefault();
+      if (!edit || !browserActsToo(emu, edit, e.code)) e.preventDefault();
       emu.keyStates.add(vk);
       reportKey(emu.rawInput, e);
       if (emu.audioContext?.state === 'suspended') emu.audioContext.resume();
@@ -1214,6 +1213,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       // TranslateMessage makes the WM_CHAR
       const char = keyChar(e);
       if (char === undefined) emu.keyChars.delete(vk); else emu.keyChars.set(vk, char);
+      lateRelease.current?.();
       emu.postMessage(target, WM_KEYDOWN, vk, lParam);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1221,7 +1221,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       const emu = emuRef.current;
       if (!emu || !emu.mainWindow) return;
       const tag = (e.target as HTMLElement)?.tagName;
-      const edit = editLeavingKey(emu, e.target, e.code);
+      if (/^Control/.test(e.code)) emu.keyStates.delete(getKeyToVK()[e.code]); // also where a field has the key
+      const edit = editLeavingKey(emu, e);
       if (!edit && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return;
       const keyToVK = getKeyToVK();
       const vk = keyToVK[e.code];
@@ -1267,7 +1268,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     if (emu?.mainWindow) {
       emu.postMessage(emu.mainWindow, WM_SYSCOMMAND, SC_MINIMIZE, 0);
     }
-    // Don't set minimized on the window — let the taskbar handle hiding via minimizedProp
+    // The taskbar hides the window by minimizedProp
+    minimizedRef.current = true;
     onMinimize?.();
   }, [onMinimize]);
 
@@ -1279,7 +1281,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.postMessage(emu.mainWindow, WM_SYSCOMMAND, SC_RESTORE, 0);
       const saved = preMaxState.current;
       if (saved) {
-        setWindowPos({ x: saved.x, y: saved.y });
+        showAt({ x: saved.x, y: saved.y });
         setCanvasSize({ w: saved.w, h: saved.h });
         preMaxState.current = null;
         // Defer so state settles before applying to emu
@@ -1287,8 +1289,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       }
       const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
       if (wnd) {
-        if (saved) { wnd.x = saved.x; wnd.y = saved.y; }
-        wnd.minimized = false; wnd.maximized = false;
+        if (saved) { wnd.x = placed.current.x = saved.x; wnd.y = placed.current.y = saved.y; }
+        wnd.minimized = false; wnd.maximized = maximizedRef.current = false;
       }
       setMaximized(false);
       setMinimized(false);
@@ -1297,20 +1299,17 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       emu.postMessage(emu.mainWindow, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
       preMaxState.current = { x: windowPos.x, y: windowPos.y, w: canvasSize.w, h: canvasSize.h };
       const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-      const hasCaption = wnd ? (wnd.style & WS_CAPTION) === WS_CAPTION : true;
-      const captionH = hasCaption ? 21 : 0;
-      const menuH = (displayMenus.length > 0) ? 20 : 0;
-      const TASKBAR_HEIGHT = 30;
-      const dw = window.innerWidth;
-      const dh = window.innerHeight - captionH - menuH - TASKBAR_HEIGHT;
-      setWindowPos({ x: 0, y: 0 });
+      if (!wnd) return;
+      const { w: dw, h: dh } = maximizedClient(wnd, window.innerWidth, window.innerHeight);
+      showAt({ x: 0, y: 0 });
       setCanvasSize({ w: dw, h: dh });
       setTimeout(() => applyCanvasToEmu(dw, dh), 0);
-      if (wnd) { wnd.x = 0; wnd.y = 0; wnd.maximized = true; wnd.minimized = false; }
+      wnd._preMaxRect = { x: wnd.x, y: wnd.y, w: wnd.width, h: wnd.height };
+      wnd.x = placed.current.x = 0; wnd.y = placed.current.y = 0; wnd.maximized = maximizedRef.current = true; wnd.minimized = false;
       setMaximized(true);
       setMinimized(false);
     }
-  }, [maximized, windowPos, canvasSize, displayMenus.length, applyCanvasToEmu]);
+  }, [maximized, windowPos, canvasSize, applyCanvasToEmu]);
 
   const handleTitleBarDblClick = useCallback(() => {
     if (minimized) {
@@ -1333,10 +1332,10 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const handleSystemMove = useCallback(() => {
     if (maximized) return;
     const startW = isConsole ? 640 * consoleZoom : canvasSize.w;
-    const captionH = 21;
+    const captionH = 19;
     const startPos = { x: windowPos.x, y: windowPos.y };
     const onMove = (e: PointerEvent) => {
-      setWindowPos({ x: e.clientX - startW / 2, y: Math.max(0, e.clientY - captionH / 2) });
+      moveTo({ x: e.clientX - startW / 2, y: Math.max(0, e.clientY - captionH / 2) });
     };
     const cleanup = () => {
       document.removeEventListener('pointermove', onMove);
@@ -1344,9 +1343,9 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
       document.removeEventListener('keydown', onKey);
       document.body.style.cursor = '';
     };
-    const onCommit = (e: PointerEvent) => { e.preventDefault(); e.stopPropagation(); cleanup(); };
+    const onCommit = (e: PointerEvent) => { e.preventDefault(); e.stopPropagation(); cleanup(); tellPlace(emuRef.current); };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { setWindowPos(startPos); cleanup(); }
+      if (e.key === 'Escape') { moveTo(startPos); cleanup(); }
     };
     document.body.style.cursor = 'move';
     document.addEventListener('pointermove', onMove);
@@ -1360,10 +1359,11 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
   const handleSystemSize = useCallback(() => {
     if (maximized) return;
     const start = { x: windowPos.x, y: windowPos.y, w: canvasSize.w, h: canvasSize.h };
+    let size = { w: start.w, h: start.h };
     const onMove = (e: PointerEvent) => {
       const newW = Math.max(120, e.clientX - start.x);
       const newH = Math.max(60, e.clientY - start.y - 21);
-      setCanvasSize({ w: newW, h: newH });
+      setCanvasSize(size = { w: newW, h: newH });
     };
     const cleanup = () => {
       document.removeEventListener('pointermove', onMove);
@@ -1374,7 +1374,7 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
     const onCommit = (e: PointerEvent) => {
       e.preventDefault(); e.stopPropagation();
       cleanup();
-      applyCanvasToEmu(canvasSize.w, canvasSize.h);
+      applyCanvasToEmu(size.w, size.h);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { setCanvasSize({ w: start.w, h: start.h }); cleanup(); }
@@ -1477,8 +1477,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
             if (e.target !== e.currentTarget) return;
             e.preventDefault();
             mouseIsDown.current = true;
-            if (e.button === 0) handlePointerEvent(e, e.detail >= 2 ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN);
-            else if (e.button === 2) handlePointerEvent(e, e.detail >= 2 ? WM_RBUTTONDBLCLK : WM_RBUTTONDOWN);
+            lateRelease.current?.(); // before the next press
+            if (e.button === 0 || e.button === 2) handlePointerEvent(e, pressMessage(e));
           }}
           onContextMenu={(e) => e.preventDefault()}
           onWheel={(e) => { if (emuRef.current && canvasRef.current && !isConsole) postWheelMessage(emuRef.current, e.currentTarget, canvasRef.current, e); }}
@@ -1492,8 +1492,8 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
               onPointerDown={(e) => {
                 e.preventDefault();
                 mouseIsDown.current = true;
-                if (e.button === 0) handlePointerEvent(e, e.detail >= 2 ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN);
-                else if (e.button === 2) handlePointerEvent(e, e.detail >= 2 ? WM_RBUTTONDBLCLK : WM_RBUTTONDOWN);
+                lateRelease.current?.(); // before the next press
+                if (e.button === 0 || e.button === 2) handlePointerEvent(e, pressMessage(e));
               }}
               onPointerMove={(e) => {
                 if (mdiDrag.current || mdiResize.current) return;
@@ -1564,40 +1564,24 @@ export function EmulatorView({ onActivate, onUnseenChange, arrayBuffer, peInfo, 
           onDismiss={() => { commonDialog.onDismiss(); setCommonDialog(null); }}
         />
       )}
-      {commonDialog?.type === 'find' && (
-        <FindDialog
-          findTerm={findTerm}
-          onTermChange={setFindTerm}
-          onFindNext={handleFindNext}
-          onClose={() => { commonDialog.onClose(); setCommonDialog(null); setFindTerm(''); }}
-          focused={focused}
-          parentRef={dialogParent}
-        />
+      {commonDialog?.type === 'color' && (
+        <ColorDialog request={commonDialog} focused={focused} flashTrigger={modalFlashTrigger} parentRef={dialogParent} />
       )}
-      {commonDialog?.type === 'find-replace' && (
-        <FindReplaceDialog
-          findTerm={findTerm}
-          replaceTerm={replaceTerm}
-          onFindChange={setFindTerm}
-          onReplaceChange={setReplaceTerm}
-          onFindNext={handleFindNext}
-          onReplace={handleReplace}
-          onReplaceAll={handleReplaceAll}
-          onClose={() => { commonDialog.onClose(); setCommonDialog(null); setFindTerm(''); setReplaceTerm(''); }}
-          focused={focused}
-          parentRef={dialogParent}
-        />
+      {commonDialog?.type === 'font' && (
+        <FontDialog request={commonDialog} focused={focused} flashTrigger={modalFlashTrigger} parentRef={dialogParent} />
       )}
+      {findRequest && <FindDialog key={findRequest.hwnd} request={findRequest} focused={focused && messageBoxes.length === 0} parentRef={dialogParent} />}
       {(commonDialog?.type === 'file-open' || commonDialog?.type === 'file-save') && emuRef.current && (
         <FileDialog
+          key={commonDialog.type}
           mode={commonDialog.type === 'file-open' ? 'open' : 'save'}
-          filter={commonDialog.filter}
-          initialFileName={commonDialog.type === 'file-save' ? commonDialog.defaultName : undefined}
+          {...commonDialog}
+          initialFileName={commonDialog.defaultName}
           fileManager={emuRef.current.fs}
           additionalFiles={emuRef.current.additionalFiles}
           focused={focused}
           parentRef={dialogParent}
-          onResult={(result) => { commonDialog.onResult(result); setCommonDialog(null); }}
+          onResult={(result) => { setCommonDialog(null); commonDialog.onResult(result); }}
         />
       )}
     </div>

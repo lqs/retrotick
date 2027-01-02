@@ -1,69 +1,44 @@
+import { AtomTable } from '../../atom-table';
 import type { Emulator } from '../../emulator';
+import { ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE } from '../types';
 
+const FIRST_STRING_ATOM = 0xC000;
+
+/** Atoms: numbers for strings, in a table of the process and in one that all programs of the desktop share */
 export function registerAtom(emu: Emulator): void {
-  const kernel32 = emu.registerDll('KERNEL32.DLL');
+  const kernel32 = emu.registerDll('KERNEL32.DLL'), { memory } = emu;
 
-  let nextAtom = 0xC000;
-  // Map atom string to atom handle
-  const atomMap = new Map<string, number>();
+  const nameAt = (address: number, wide: boolean): string =>
+    (address < 0x10000 ? `#${address}` : wide ? memory.readUTF16String(address) : memory.readCString(address));
 
-  kernel32.register('GlobalAddAtomA', 1, () => {
-    return nextAtom++;
-  });
-
-  kernel32.register('GlobalAddAtomW', 1, () => {
-    return nextAtom++;
-  });
-
-  kernel32.register('GlobalDeleteAtom', 1, () => 0);
-  kernel32.register('GlobalFindAtomA', 1, () => 0);
-
-  kernel32.register('GlobalFindAtomW', 1, () => {
-    return 0;
-  });
-
-  kernel32.register('GlobalGetAtomNameA', 3, () => 0);
-
-  kernel32.register('GlobalGetAtomNameW', 3, () => {
-    return 0;
-  });
-
-  // Local atom table (not global)
-  // AddAtomA(LPCSTR lpString) — add atom to local table
-  kernel32.register('AddAtomA', 1, () => {
-    const strPtr = emu.readArg(0);
-    const str = emu.memory.readCString(strPtr);
-    if (!atomMap.has(str)) {
-      atomMap.set(str, nextAtom++);
+  const register = (prefix: string, table: () => AtomTable) => {
+    for (const wide of [false, true]) {
+      const suffix = wide ? 'W' : 'A';
+      kernel32.register(`${prefix}AddAtom${suffix}`, 1, () => table().add(nameAt(emu.readArg(0), wide)));
+      kernel32.register(`${prefix}FindAtom${suffix}`, 1, () => {
+        const atom = table().find(nameAt(emu.readArg(0), wide));
+        if (!atom) emu.lastError = ERROR_FILE_NOT_FOUND;
+        return atom;
+      });
+      kernel32.register(`${prefix}GetAtomName${suffix}`, 3, () => { // (atom, buffer, size)
+        const name = table().name(emu.readArg(0) & 0xFFFF), buffer = emu.readArg(1), size = emu.readArg(2);
+        if (!name || !size) { emu.lastError = ERROR_INVALID_HANDLE; return 0; }
+        if (!wide) return memory.writeAnsi(buffer, name, size);
+        const text = name.slice(0, size - 1);
+        memory.writeUTF16String(buffer, text);
+        return text.length;
+      });
     }
-    return atomMap.get(str)!;
-  });
-
-  // FindAtomA(LPCSTR lpString) — find atom in local table
-  kernel32.register('FindAtomA', 1, () => {
-    const strPtr = emu.readArg(0);
-    const str = emu.memory.readCString(strPtr);
-    return atomMap.get(str) || 0; // Return 0 if not found
-  });
-
-  // GetAtomNameA(ATOM nAtom, LPSTR lpBuffer, int nSize) — get atom name
-  kernel32.register('GetAtomNameA', 3, () => {
-    const atom = emu.readArg(0);
-    const bufPtr = emu.readArg(1);
-    const bufSize = emu.readArg(2);
-
-    // Find the string for this atom
-    let foundStr = '';
-    for (const [str, atomId] of atomMap.entries()) {
-      if (atomId === atom) {
-        foundStr = str;
-        break;
-      }
-    }
-
-    if (!foundStr) return 0; // Not found
-
-    // Write the string to the buffer
-    return emu.memory.writeAnsi(bufPtr, foundStr, bufSize);
-  });
+    kernel32.register(`${prefix}DeleteAtom`, 1, () => {
+      const atom = emu.readArg(0) & 0xFFFF;
+      if (atom < FIRST_STRING_ATOM) return 0;
+      const left = table().delete(atom);
+      if (left) emu.lastError = ERROR_INVALID_HANDLE;
+      return left;
+    });
+  };
+  const own = new AtomTable();
+  register('', () => own);
+  register('Global', () => emu.session.atoms);
+  kernel32.register('InitAtomTable', 1, () => 1);
 }

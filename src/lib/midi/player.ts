@@ -4,7 +4,7 @@ import type { MidiOutput } from './synth';
 const PUMP_MS = 25;
 /** How far ahead messages are handed to the output, which times them exactly */
 const LOOKAHEAD_MS = 120;
-const NOTE_OFF = 0x80, NOTE_ON = 0x90, KEY_PRESSURE = 0xA0, PROGRAM_CHANGE = 0xC0, CHANNEL_PRESSURE = 0xD0, PITCH_BEND = 0xE0;
+const NOTE_OFF = 0x80, NOTE_ON = 0x90, KEY_PRESSURE = 0xA0, CONTROL = 0xB0, BANKS = [0, 32], PROGRAM_CHANGE = 0xC0, SYSTEM = 0xF0, CHANNEL_PRESSURE = 0xD0, PITCH_BEND = 0xE0;
 const GS_RESET = [0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7];
 
 /** Plays a song; its clock also runs when there is no output */
@@ -53,13 +53,15 @@ export class MidiPlayer {
     });
   }
 
-  stop(): void {
+  stop(): void { this.halt(() => this.output?.silence()); }
+
+  private halt(quiet: () => void): void {
     if (!this.playing) return;
     this.stoppedAt = this.positionMs;
     this.playing = this.waiting = false;
     this.plays = null;
     clearInterval(this.timer);
-    this.output?.silence();
+    quiet();
   }
 
   seek(ms: number): void {
@@ -67,10 +69,10 @@ export class MidiPlayer {
     this.stoppedAt = Math.max(0, Math.min(ms, this.song.durationMs));
   }
 
-  /** The program changes that hold where the song goes on, and all that follows */
+  /** What chooses the instruments that hold where the song goes on, and all that follows */
   private eventsToCome(): Song['events'] {
     const { events } = this.song;
-    return events.filter(({ data }, i) => i >= this.next || (data[0] & 0xF0) === PROGRAM_CHANGE);
+    return events.filter(({ data }, i) => i >= this.next || [PROGRAM_CHANGE, SYSTEM].includes(data[0] & 0xF0) || ((data[0] & 0xF0) === CONTROL && BANKS.includes(data[1])));
   }
 
   /** Send the instruments, controllers and pitch bends that hold where the song goes on */
@@ -95,7 +97,7 @@ export class MidiPlayer {
       output?.send(events[this.next].data, events[this.next].ms - now);
     }
     if (now < this.endMs) return;
-    this.stop();
+    if (this.endMs >= this.song.durationMs && output?.letRing) this.halt(() => output.letRing?.()); else this.stop();
     this.onEnd();
   }
 }

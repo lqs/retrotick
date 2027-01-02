@@ -32,6 +32,8 @@ function addBand(shape: Shape, last: { from: number }, top: number, bottom: numb
   for (let i = 0; i < edges.length; i += 2) shape.push([edges[i], top, edges[i + 1], bottom]);
 }
 
+/** What calculations may be wrong by */
+const ROUNDING = 1e-6;
 const ascending = (a: number, b: number) => a - b;
 
 export function combine(a: Shape, b: Shape, keep: Keep): Shape {
@@ -95,15 +97,30 @@ export function roundedShape(x0: number, y0: number, x1: number, y1: number, cor
   return shape;
 }
 
-/** The inside of closed lines; `winding` as opposed to alternate filling */
+/** A box given by its first and last pixels, with corners of the given size; as large as the box for an ellipse */
+export function ellipseShape(left: number, top: number, right: number, bottom: number, cornerWidth: number, cornerHeight: number): Shape {
+  const rx = (cornerWidth - 1) / 2, ry = (cornerHeight - 1) / 2, shape: Shape = [], last = { from: 0 };
+  /** Half the width of the ellipse at a height */
+  const half = (y: number) => (y <= 0 ? rx : y >= ry ? (y > ry ? -Infinity : 0) : rx * Math.sqrt(1 - (y / ry) ** 2));
+  for (let y = top; y <= bottom; y++) {
+    const away = Math.max(top + ry - y, y - (bottom - ry), 0);
+    // A pixel belongs to it when the curve passes within half a pixel, across or down
+    const reach = away > 0 && rx > 0 ? Math.min(rx, Math.max(half(away - 0.5), half(away) + 0.5)) : Math.max(rx, 0);
+    const inset = Math.ceil(rx - reach - 1e-9);
+    if (left + inset <= right - inset) addBand(shape, last, y, y + 1, [left + inset, right - inset + 1]);
+  }
+  return shape;
+}
+
+/** The pixels whose middles, which have whole coordinates, lie inside closed lines; `winding` as opposed to alternate filling */
 export function polygonShape(polygons: { x: number; y: number }[][], winding: boolean): Shape {
   const sides = polygons.flatMap(points => points.map((point, i) => [point, points[(i + 1) % points.length]])).filter(([a, b]) => a.y !== b.y);
   if (!sides.length) return [];
   const rows = sides.flatMap(([a, b]) => [a.y, b.y]), shape: Shape = [], last = { from: 0 };
   const bottom = rows.reduce((a, b) => Math.max(a, b));
-  for (let y = Math.floor(rows.reduce((a, b) => Math.min(a, b))); y < bottom; y++) {
-    const crossings = sides.filter(([a, b]) => (a.y <= y + 0.5) !== (b.y <= y + 0.5))
-      .map(([a, b]) => ({ x: Math.ceil(a.x + (y + 0.5 - a.y) * (b.x - a.x) / (b.y - a.y) - 0.5), way: a.y < b.y ? 1 : -1 }))
+  for (let y = Math.ceil(rows.reduce((a, b) => Math.min(a, b))); y < bottom; y++) {
+    const crossings = sides.filter(([a, b]) => (a.y <= y) !== (b.y <= y))
+      .map(([a, b]) => ({ x: Math.ceil(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y) - ROUNDING), way: a.y < b.y ? 1 : -1 }))
       .sort((a, b) => a.x - b.x);
     const edges: number[] = [];
     let count = 0;

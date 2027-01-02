@@ -36,12 +36,6 @@ export function registerSysinfo(emu: Emulator): void {
     return (v.build << 16) | (v.minor << 8) | v.major;
   });
 
-  // VerifyVersionInfoW/A: report that the system meets the requested condition
-  // (we present as Windows 5.x; apps check ">= minimum"). Returning 0 (the
-  // no-handler default) makes version-gated apps like taskmgr take dead paths.
-  kernel32.register('VerifyVersionInfoW', 4, () => 1);
-  kernel32.register('VerifyVersionInfoA', 4, () => 1);
-
   kernel32.register('GetSystemInfo', 1, () => {
     const ptr = emu.readArg(0);
     // SYSTEM_INFO
@@ -185,21 +179,6 @@ export function registerSysinfo(emu: Emulator): void {
     if (hi1 !== hi2) return hi1 < hi2 ? -1 : 1;
     if (lo1 !== lo2) return lo1 < lo2 ? -1 : 1;
     return 0;
-  });
-
-  kernel32.register('GetExitCodeProcess', 2, () => {
-    const hProcess = emu.readArg(0);
-    const lpExitCode = emu.readArg(1);
-    const STILL_ACTIVE = 259;
-    const proc = emu.handles.get<{ childExited?: boolean; childExitCode?: number }>(hProcess);
-    if (lpExitCode) {
-      if (proc && proc.childExited !== undefined) {
-        emu.memory.writeU32(lpExitCode, proc.childExited ? (proc.childExitCode ?? 0) : STILL_ACTIVE);
-      } else {
-        emu.memory.writeU32(lpExitCode, 0);
-      }
-    }
-    return 1;
   });
 
   kernel32.register('GetLastError', 0, () => {

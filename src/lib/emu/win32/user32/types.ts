@@ -19,6 +19,10 @@ export interface WndClassInfo {
   /** Name or number of the menu that menuName points to */
   menuResource?: number | string;
   className: string;
+  /** Registered with Unicode characters, which its procedure expects */
+  unicode?: boolean;
+  /** Name that the program sees, when className is another one here */
+  givenName?: string;
   /** Class extra bytes, allocated on first use */
   extraBytes?: Uint8Array;
   /** For superclassed controls: the base built-in class name (e.g. "EDIT" for Delphi's "TEdit") */
@@ -61,6 +65,8 @@ export interface WindowInfo {
   children?: Map<number, number>;
   childList?: number[];  // ordered list of child hwnds for GetWindow(GW_CHILD/GW_HWNDNEXT)
   dlgProc?: number;
+  /** Control of this dialog that gets the focus when the dialog is active again */
+  dialogFocus?: number;
   controlId?: number;
   needsPaint?: boolean;
   /** Area to paint when `needsPaint` is set; unset for the whole client area */
@@ -72,6 +78,12 @@ export interface WindowInfo {
   _ownerDrawPending?: boolean;
   _odsSelected?: boolean;
   needsErase?: boolean;
+  /** The edges have to be painted too */
+  needsFrame?: boolean;
+  /** Space around the client area when WM_NCCALCSIZE gave another one than usual */
+  inset?: { x: number; y: number; right: number; bottom: number };
+  /** In an MDI client, with a title bar that the page draws */
+  mdiChild?: boolean;
   painting?: boolean;
   /** Of an MDI client: the window in front, ... */
   mdiActiveChild?: number;
@@ -88,6 +100,12 @@ export interface WindowInfo {
   ownPaint?: boolean;
   minimized?: boolean;
   maximized?: boolean;
+  /** Whether the procedure expects Unicode characters */
+  unicode?: boolean;
+  /** An overlapped window hears of its first size and place when it is shown, others when they are created */
+  owesFirstPlace?: boolean;
+  /** A minimized window that was maximized before */
+  restoreMaximized?: boolean;
   _preMaxRect?: { x: number; y: number; w: number; h: number };
   _preMinRect?: { x: number; y: number; w: number; h: number };
   checked?: number;   // BST_UNCHECKED=0, BST_CHECKED=1, BST_INDETERMINATE=2
@@ -137,6 +155,9 @@ export interface WindowInfo {
   // StatusBar state
   statusParts?: number[];
   statusTexts?: string[];
+  /** The text that a status bar shows in simple mode, and the one it keeps meanwhile */
+  statusSimple?: string;
+  statusSimpleText?: string;
   /** How the program wants a part to look (SBT_*), the data it gave for it, and the height of the inside */
   statusTypes?: number[];
   statusData?: number[];
@@ -199,4 +220,8 @@ export interface ListViewItem {
   imageIndex?: number;
   lParam?: number;
   state?: number;  // LVIS_*
+  /** The columns whose text the program has given; the parent is asked for the others */
+  given?: Set<number>;
+  /** Whether the parent has been asked */
+  asked?: boolean;
 }

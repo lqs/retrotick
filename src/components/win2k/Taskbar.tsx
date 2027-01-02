@@ -24,6 +24,7 @@ interface TaskbarProps {
   onLaunchTaskmgr?: () => void;
   taskmgrAvailable?: boolean;
   onShowWelcome?: () => void;
+  onShowMediaPlayer?: () => void;
   onShowRegionalSettings?: () => void;
   onShowDosSettings?: () => void;
   onShowGeneralSettings?: () => void;
@@ -53,7 +54,7 @@ interface ContextMenu {
   y: number;
 }
 
-export function Taskbar({ runningApps, focusedAppId, onActivateApp, onMinimizeApp, onCloseApp, onMinimizeAll, onLaunchTaskmgr, taskmgrAvailable, onShowWelcome, onShowRegionalSettings, onShowDosSettings, onShowGeneralSettings, onExportWorkbench, onImportWorkbench, onResetToDefault, onShutDown }: TaskbarProps) {
+export function Taskbar({ runningApps, focusedAppId, onActivateApp, onMinimizeApp, onCloseApp, onMinimizeAll, onLaunchTaskmgr, taskmgrAvailable, onShowWelcome, onShowMediaPlayer, onShowRegionalSettings, onShowDosSettings, onShowGeneralSettings, onExportWorkbench, onImportWorkbench, onResetToDefault, onShutDown }: TaskbarProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
   const [bgContextMenu, setBgContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [startOpen, setStartOpen] = useState(false);
@@ -124,6 +125,7 @@ export function Taskbar({ runningApps, focusedAppId, onActivateApp, onMinimizeAp
             <MenuDropdown
               items={[
                 { id: 1, text: t().welcome, isSeparator: false, isChecked: false, isGrayed: false, isDefault: false, children: null },
+                { id: 10, text: t().mediaPlayer, isSeparator: false, isChecked: false, isGrayed: false, isDefault: false, children: null },
                 { id: 4, text: t().githubProject, isSeparator: false, isChecked: false, isGrayed: false, isDefault: false, children: null },
                 { id: 0, text: '', isSeparator: true, isChecked: false, isGrayed: false, isDefault: false, children: null },
                 { id: 5, text: t().regionalSettings, isSeparator: false, isChecked: false, isGrayed: false, isDefault: false, children: null },
@@ -141,6 +143,7 @@ export function Taskbar({ runningApps, focusedAppId, onActivateApp, onMinimizeAp
               onCommand={(id) => {
                 setStartOpen(false);
                 if (id === 1) onShowWelcome?.();
+                else if (id === 10) onShowMediaPlayer?.();
                 else if (id === 5) onShowRegionalSettings?.();
                 else if (id === 6) onShowDosSettings?.();
                 else if (id === 7) onShowGeneralSettings?.();

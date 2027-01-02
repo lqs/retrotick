@@ -76,6 +76,15 @@ function drawWaiting(ctx: Context): void {
   for (const draw of pictures.values()) draw();
 }
 
+/** Whether a DC has its canvas in common with others: that of a window or of the screen, not of a bitmap */
+export const isOnSurface = (dc: DCInfo): boolean => shared.has(dc);
+
+/** The canvas that a DC draws on, without taking it from the DC that has it */
+export function canvasOf(dc: DCInfo): Context {
+  const state = shared.get(dc);
+  return state ? state.substitute ?? state.placement.ctx : dc.ctx;
+}
+
 /** Take a canvas back from the DC that has it, so that drawing starts at its corner and is not clipped */
 export function resetSurface(ctx: Context | null | undefined): void {
   if (!ctx) return;
@@ -159,8 +168,8 @@ export function clipTo(dc: DCInfo, trace: Trace, rule: CanvasFillRule = 'nonzero
   shared.get(dc)?.steps.push({ kind: 'clip', trace, rule });
 }
 
-/** The part of a window that shows, in the coordinates of `root`'s client area */
-export function visiblePart(emu: Emulator, wnd: WindowInfo, root: WindowInfo, size: { width: number; height: number }): { x: number; y: number; visible: Box[] } {
+/** The part of a window that shows, without its edges or with them, in the coordinates of `root`'s client area */
+export function visiblePart(emu: Emulator, wnd: WindowInfo, root: WindowInfo, size: { width: number; height: number }, withFrame = false): { x: number; y: number; visible: Box[] } {
   const chain: WindowInfo[] = [];
   for (let cur: WindowInfo | null | undefined = wnd; cur && cur !== root; cur = cur.parent ? emu.handles.get<WindowInfo>(cur.parent) : null) chain.unshift(cur);
   const bars = windowBars(root);
@@ -168,7 +177,7 @@ export function visiblePart(emu: Emulator, wnd: WindowInfo, root: WindowInfo, si
   let visible: Box[] = [[0, 0, size.width - (bars.vertical ? SCROLL_BAR_SIZE : 0), size.height - (bars.horizontal ? SCROLL_BAR_SIZE : 0)]];
   const outer = (at: WindowInfo): Box => [x + at.x, y + at.y, x + at.x + at.width, y + at.y + shownHeight(at)];
   for (const cur of chain) {
-    const inset = clientInset(cur), [left, top, right, bottom] = outer(cur);
+    const inset = withFrame && cur === wnd ? { x: 0, y: 0, right: 0, bottom: 0 } : clientInset(cur), [left, top, right, bottom] = outer(cur);
     visible = cur.visible ? visible.map(box => intersect(box, [left + inset.x, top + inset.y, right - inset.right, bottom - inset.bottom])).filter(box => !isEmpty(box)) : [];
     if (cur.style & WS_CLIPSIBLINGS) {
       const children = parent.childList ?? [];
@@ -182,7 +191,7 @@ export function visiblePart(emu: Emulator, wnd: WindowInfo, root: WindowInfo, si
     y = top + inset.y + Math.round(Math.max(0, (cur.internalHeight ?? 0) - cur.height) / 2);
     parent = cur;
   }
-  if (wnd.style & WS_CLIPCHILDREN) {
+  if (wnd.style & WS_CLIPCHILDREN && !withFrame) {
     for (const hwnd of wnd.childList ?? []) {
       const child = emu.handles.get<WindowInfo>(hwnd);
       if (child?.visible && child.style & WS_CHILD) visible = subtract(visible, outer(child));

@@ -120,6 +120,16 @@ export interface DfmResult {
   form: DfmComponent;
 }
 
+/** What a program draws for a menu item, as URLs */
+export interface MenuPicture {
+  normal: string;
+  selected: string;
+  width: number;
+  height: number;
+  /** The item has text, too */
+  beside?: boolean;
+}
+
 export interface MenuItem {
   id: number;
   text: string;
@@ -130,6 +140,7 @@ export interface MenuItem {
   children: MenuItem[] | null;
   /** Handle of the menu with the children, in a running program */
   handle?: number;
+  picture?: MenuPicture;
 }
 
 export interface MenuTemplate {

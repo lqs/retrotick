@@ -77,20 +77,18 @@ export function createFileDialogFactory(emu: Emulator): (clsid: string) => Maker
     let path: string | null = null;
     const finish = (): number | undefined => {
       if (!path) return ERROR_CANCELLED;
-      const extension = dialog.extension.replace(/^\./, '');
-      dialog.path = dialog.save && extension && !/\.[^\\.]*$/.test(path) ? `${path}.${extension}` : path;
+      dialog.path = path;
       return tellAll([...dialog.sinks.values()], ON_FILE_OK, [dialog.main], refused => (refused ? show(dialog) : S_OK));
     };
     const resume = emu.parkThen(finish, SHOW_STACK_BYTES, true);
     if (!resume) return E_FAIL;
-    const first = dialog.filters.splice(dialog.filter - 1, 1);
-    const ordered = [...first, ...dialog.filters];
-    dialog.filters.splice(dialog.filter - 1, 0, ...first);
     const request = {
-      save: dialog.save, filter: ordered.map(({ name, pattern }) => `${name}|${pattern}`).join('|') || undefined,
+      save: dialog.save, filter: dialog.filters.map(({ name, pattern }) => `${name}|${pattern}`).join('|') || undefined,
       initialDir: dialog.folder || undefined, defaultName: dialog.name || undefined,
+      filterIndex: Math.max(0, dialog.filter - 1), extension: dialog.extension.replace(/^\./, '') || undefined,
+      mustExist: !!(dialog.options & FOS_FILEMUSTEXIST), overwritePrompt: !!(dialog.options & FOS_OVERWRITEPROMPT),
     };
-    if (!pickFile(emu, request, chosen => { path = chosen; resume(); })) resume();
+    if (!pickFile(emu, request, (chosen, choice) => { path = chosen; dialog.filter = (choice?.filterIndex ?? 0) + 1; resume(); })) resume();
     return undefined;
   };
 

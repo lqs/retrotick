@@ -2,7 +2,7 @@ import type { Emulator, WinMsg } from '../../emulator';
 import { cursorPosition } from '../../win32/user32/cursor';
 import type { WindowInfo } from '../../win32/user32/types';
 import { WM_ERASEBKGND, WM_PAINT } from '../../win32/types';
-import { takePaint, updateArea, validate } from '../../update-area';
+import { mustPaint, takePaint, updateArea, validate } from '../../update-area';
 import { isWindowVisible } from '../../win32/user32/find-window';
 
 /** The window that was sent the last WM_ERASEBKGND, and the DC handed out with it, per emulator */
@@ -22,7 +22,7 @@ export function writeMessage(emu: Emulator, at: number, { hwnd, message, wParam,
 /** The windows waiting to be painted; a hidden one waits until it is shown */
 export function* windowsToPaint(emu: Emulator): Generator<[number, WindowInfo]> {
   for (const [hwnd, wnd] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-    if (wnd?.needsPaint && isWindowVisible(emu, hwnd)) yield [hwnd, wnd];
+    if (mustPaint(emu, wnd) && isWindowVisible(emu, hwnd)) yield [hwnd, wnd];
   }
 }
 

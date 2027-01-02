@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { noteLibrary } from '../../window-canvas';
 
 const HEADER_SIZE = 0x1000, ALIGNMENT = 0x10000;
 const NT_HEADERS = 0x80, IMAGE_FILE_MACHINE_I386 = 0x14C, IMAGE_FILE_EXECUTABLE_DLL = 0x2102, OPTIONAL_HEADER_MAGIC = 0x10B, OPTIONAL_HEADER_SIZE = 0xE0;
@@ -12,6 +13,7 @@ export function builtinModule(emu: Emulator, name: string): number {
   if (!known) modules.set(emu, known = new Map());
   let base = known.get(name);
   if (base) return base;
+  noteLibrary(emu, name);
   base = (emu.allocVirtual(0, ALIGNMENT * 2) + ALIGNMENT - 1 & ~(ALIGNMENT - 1)) >>> 0;
   const header = new DataView(new ArrayBuffer(HEADER_SIZE)), optional = NT_HEADERS + 24;
   header.setUint16(0, 0x5A4D, true); // MZ

@@ -3,14 +3,20 @@ import { isToolbar } from './toolbar';
 import { isPaintedListView } from './scroll-bars';
 import { isMdiClient, setUpMdiClient } from './mdi-client';
 import { invalidateTree } from '../../update-area';
+import { classNameOf } from './_helpers';
 import type { Emulator } from '../../emulator';
+import { loadStaticImage } from './static-images';
 import { createComboParts } from './combo-parts';
 import type { WindowInfo } from './types';
-import { HCBT_CREATEWND, SIZEOF_RECT, WM_CREATE, WM_NCCALCSIZE, WM_NCCREATE } from '../types';
+import { HCBT_CREATEWND, WM_CREATE, WM_NCCREATE, WS_CHILD, WS_POPUP } from '../types';
 import { refreshSecondaryWindow } from './top-level';
+import { reportFirstPlace, updateClientArea } from './window-position';
 
-const SIZEOF_CREATESTRUCT = 48;
+const SIZEOF_CREATESTRUCT = 48, OFFSET_INSTANCE = 4;
 const SIZEOF_CBT_CREATEWND = 8;
+
+/** Whether the procedure of a window is one of those made here */
+const isBuiltin = (emu: Emulator, { wndProc }: WindowInfo): boolean => !wndProc || wndProc === emu._builtinWndProcA || wndProc === emu._builtinWndProcW;
 
 interface CreateParams { param?: number; instance?: number; menu?: number; title: number; className: number }
 
@@ -38,9 +44,10 @@ export function announceDialogWindow(emu: Emulator, hwnd: number, wnd: WindowInf
     emu.memory.writeCString(addr, text);
     return addr;
   };
+  if (!(wnd.style & (WS_CHILD | WS_POPUP))) wnd.owesFirstPlace = true;
   return prepareCreateStruct(emu, hwnd, wnd, {
     instance: wnd.classInfo.hInstance, menu: wnd.controlId ?? 0,
-    title: string(wnd.title), className: string(wnd.classInfo.className),
+    title: string(wnd.title), className: string(classNameOf(wnd)),
   });
 }
 
@@ -50,24 +57,17 @@ export function sendControlCreate(emu: Emulator, hwnd: number, wnd: WindowInfo):
   if (isToolbar(wnd) || isPaintedListView(wnd)) wnd.wndProc ||= emu._builtinWndProcA!;
   if (!wnd.wndProc && emu.cbtHooks.length === 0) return;
   const createStruct = announceDialogWindow(emu, hwnd, wnd);
-  for (const message of [WM_NCCREATE, WM_CREATE]) {
-    if (wnd.wndProc) emu.callWndProc(wnd.wndProc, hwnd, message, 0, createStruct);
-  }
-}
-
-/** Ask a new window for its client area. With wParam FALSE, lParam is a RECT that holds
- *  the window rectangle and that the procedure shrinks in place. */
-export function sendNcCalcSize(emu: Emulator, hwnd: number, wnd: WindowInfo): void {
-  const rect = emu.allocHeap(SIZEOF_RECT);
-  const corners = [wnd.x, wnd.y, wnd.x + wnd.width, wnd.y + wnd.height];
-  corners.forEach((value, i) => emu.memory.writeU32(rect + i * 4, value >>> 0));
-  emu.callWndProc(wnd.wndProc, hwnd, WM_NCCALCSIZE, 0, rect);
+  if (wnd.wndProc) emu.callWndProc(wnd.wndProc, hwnd, WM_NCCREATE, 0, createStruct);
+  updateClientArea(emu, wnd);
+  if (wnd.wndProc) emu.callWndProc(wnd.wndProc, hwnd, WM_CREATE, 0, createStruct);
+  if (!isBuiltin(emu, wnd)) reportFirstPlace(emu, wnd);
 }
 
 /** Last step of CreateWindowEx: tell the new window about itself and return its handle.
  *  WM_CREATE is a tail call, as programs show modal dialogs from there. */
 export function sendCreateMessages(emu: Emulator, hwnd: number, wnd: WindowInfo, createStruct: number): number | undefined {
   createComboParts(emu, wnd);
+  loadStaticImage(emu, wnd, emu.memory.readU32(createStruct + OFFSET_INSTANCE), wnd.title);
   if (isMdiClient(wnd)) {
     setUpMdiClient(emu, wnd, createStruct);
     wnd.wndProc ||= emu._builtinWndProcA!; // paints the background
@@ -79,13 +79,15 @@ export function sendCreateMessages(emu: Emulator, hwnd: number, wnd: WindowInfo,
   if (isToolbar(wnd) || isPaintedListView(wnd)) wnd.wndProc ||= emu._builtinWndProcA!;
   // The WM_NCCREATE handler may subclass the window, so read wndProc anew each time
   emu.callWndProc(wnd.wndProc, hwnd, WM_NCCREATE, 0, createStruct);
-  sendNcCalcSize(emu, hwnd, wnd);
+  updateClientArea(emu, wnd);
   return emu.tailCallWndProc(wnd.wndProc, hwnd, WM_CREATE, 0, createStruct, ret => {
     console.log(`[WND] WM_CREATE result=${ret} for hwnd=0x${hwnd.toString(16)} class="${wnd.classInfo.className}"`);
     if (ret === -1) {
       emu.handles.free(hwnd);
       return 0;
     }
+    if (!(wnd.style & (WS_CHILD | WS_POPUP))) wnd.owesFirstPlace = true;
+    else if (!isBuiltin(emu, wnd)) reportFirstPlace(emu, wnd);
     if (!wnd.parent) emu.onWindowChange?.(wnd);
     refreshSecondaryWindow(emu, hwnd);
     if (wnd.visible) invalidateTree(emu, wnd);

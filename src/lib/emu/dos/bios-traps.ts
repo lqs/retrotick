@@ -64,7 +64,7 @@ function serveInterrupt(cpu: DosCpu, emu: Emulator, vector: number): void {
     cpu.eip = stubEip;
     cpu.setFlags(flags | FLAG_IF);
     cpu.host.idle = emu._dosHalted;
-  }
+  } else if (emu._dosHalted && cpu.getFlags() & FLAG_IF) cpu.host.idle = true; // as HLT
 }
 
 function haltOnException(cpu: DosCpu, vector: number): void {

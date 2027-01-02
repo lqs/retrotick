@@ -102,7 +102,7 @@ export const WS_THICKFRAME  = 0x00040000;
 export const WS_MINIMIZEBOX = 0x00020000;
 export const WS_MAXIMIZEBOX = 0x00010000;
 
-export const TITLE_BAR_HEIGHT = 20;
+export const TITLE_BAR_HEIGHT = 18;
 
 export function getBorderWidth(style: number): number {
   if (style & WS_THICKFRAME) return 4;
@@ -375,7 +375,7 @@ export function Window({
           style={{
             background: effectiveFocused ? 'linear-gradient(to right, #0A246A, #3A6EA5)' : 'linear-gradient(to right, #808080, #B4B4B4)',
             color: '#FFF', font: 'bold 12px/1 "Tahoma",sans-serif',
-            padding: '2px 2px', display: 'flex', alignItems: 'center',
+            padding: '0 2px', display: 'flex', alignItems: 'center',
             height: `${TITLE_BAR_HEIGHT}px`, userSelect: 'none',
           }}>
           {(iconUrl || iconElement) && (

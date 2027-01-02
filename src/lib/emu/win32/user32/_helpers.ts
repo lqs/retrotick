@@ -3,7 +3,7 @@ import type { Emulator } from '../../emulator';
 import type { WinMsg } from '../../emulator';
 import { SCROLL_BAR_SIZE, windowBars } from './scroll-bars';
 import type { WindowInfo } from './types';
-import { WS_CAPTION, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME, WS_CHILD, WM_GETMINMAXINFO } from '../types';
+import { WS_CAPTION, WS_DLGFRAME, WS_BORDER, WS_THICKFRAME, WS_CHILD, WS_MAXIMIZE, WS_MINIMIZE, WS_POPUP, WS_VISIBLE, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WM_GETMINMAXINFO } from '../types';
 
 // Helper: write a WinMsg into a MSG struct at pMsg, filling pt from lParam for mouse messages
 export function writeMsgStruct(emu: Emulator, pMsg: number, msg: WinMsg): void {
@@ -41,36 +41,34 @@ export function getNonClientMetrics(style: number, hasMenu: boolean, win16 = fal
     if (style & WS_THICKFRAME) bw = 4;        // SM_CXSIZEFRAME
     else if (style & WS_DLGFRAME) bw = 3;     // SM_CXFIXEDFRAME
     else if (style & WS_BORDER) bw = 1;       // SM_CXBORDER
-    if ((style & WS_CAPTION) === WS_CAPTION) captionH = 18; // SM_CYCAPTION
+    if ((style & WS_CAPTION) === WS_CAPTION) captionH = 19; // SM_CYCAPTION
     if (hasMenu) menuH = 19; // SM_CYMENU
   }
   return { bw, captionH, menuH };
 }
 
-/**
- * Send WM_GETMINMAXINFO to query min track size, then clamp w/h.
- * Updates wnd.minTrackWidth/minTrackHeight as a side effect.
- * Returns clamped { w, h }.
- */
+const SIZEOF_MINMAXINFO = 40, MIN_TRACK_SIZE = 24;
+
+/** Smallest size of a window with a caption (SM_CXMINTRACK, SM_CYMINTRACK) */
+const MIN_TRACK = [112, 27];
+
+/** Ask a window by WM_GETMINMAXINFO how large it may be, and keep a size within that */
 export function clampToMinTrackSize(emu: Emulator, hwnd: number, wnd: WindowInfo, w: number, h: number): { w: number; h: number } {
+  if (!(wnd.style & WS_THICKFRAME) && wnd.style & (WS_POPUP | WS_CHILD)) return { w, h };
+  const { bw } = getNonClientMetrics(wnd.style, false, wnd.win16), screen = [emu.screenWidth + 2 * bw, emu.screenHeight + 2 * bw];
+  const least = wnd.style & (WS_DLGFRAME | WS_BORDER) ? MIN_TRACK : [2 * bw, 2 * bw], answer = [...least, ...screen];
   if (wnd.wndProc) {
-    // MINMAXINFO is 40 bytes: 5 POINTs (ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize)
-    const pInfo = emu.allocHeap(40);
-    // Zero-init
-    for (let i = 0; i < 40; i += 4) emu.memory.writeU32(pInfo + i, 0);
-    emu.callWndProc(wnd.wndProc, hwnd, WM_GETMINMAXINFO, 0, pInfo);
-    const minW = emu.memory.readU32(pInfo + 24); // ptMinTrackSize.x
-    const minH = emu.memory.readU32(pInfo + 28); // ptMinTrackSize.y
-    if (minW > 0) wnd.minTrackWidth = minW;
-    if (minH > 0) wnd.minTrackHeight = minH;
-    // no freeHeap — 40 bytes is negligible
+    // MINMAXINFO: a reserved point, then the maximized size and position, the smallest and the largest size
+    const at = emu.allocHeap(SIZEOF_MINMAXINFO), before = [0, 0, ...screen, -bw, -bw, ...answer];
+    before.forEach((value, i) => emu.memory.writeU32(at + i * 4, value >>> 0));
+    emu.callWndProc(wnd.wndProc, hwnd, WM_GETMINMAXINFO, 0, at);
+    answer.forEach((_, i) => { answer[i] = emu.memory.readI32(at + MIN_TRACK_SIZE + i * 4); });
   }
-  const aw = (wnd.minTrackWidth && w < wnd.minTrackWidth) ? wnd.minTrackWidth : w;
-  const ah = (wnd.minTrackHeight && h < wnd.minTrackHeight) ? wnd.minTrackHeight : h;
-  if (aw !== w || ah !== h) {
-    console.log(`[MinTrackSize] hwnd=0x${hwnd.toString(16)} clamped: ${w}x${h} -> ${aw}x${ah} (min=${wnd.minTrackWidth}x${wnd.minTrackHeight})`);
-  }
-  return { w: aw, h: ah };
+  const [minW, minH, maxW, maxH] = answer;
+  [wnd.minTrackWidth, wnd.minTrackHeight] = [minW, minH].map(size => Math.max(0, size));
+  // A window larger than the page can be scrolled, so that only a limit set by the program counts
+  const clamp = (size: number, min: number, max: number, usual: number) => Math.max(max === usual ? size : Math.min(size, max), min);
+  return { w: clamp(w, minW, maxW, screen[0]), h: clamp(h, minH, maxH, screen[1]) };
 }
 
 export function getClientSize(style: number, hasMenu: boolean, totalW: number, totalH: number, win16 = false, shaped = false) {
@@ -87,14 +85,42 @@ export function selectComboItem(wnd: WindowInfo, index: number | undefined): voi
   wnd.title = wnd.cbItems?.[index ?? -1] ?? '';
 }
 
-/** Space between the edges of a window and its client area */
-export function clientInset(wnd: WindowInfo): { x: number; y: number; right: number; bottom: number } {
+/** The style of a window with the bits that tell its state */
+export function currentStyle({ style, visible, minimized, maximized }: WindowInfo): number {
+  return ((style & ~(WS_VISIBLE | WS_MINIMIZE | WS_MAXIMIZE)) | (visible ? WS_VISIBLE : 0) | (minimized ? WS_MINIMIZE : 0) | (maximized ? WS_MAXIMIZE : 0)) >>> 0;
+}
+
+/** The name of a window's class, as the program knows it */
+export const classNameOf = ({ classInfo }: WindowInfo): string => classInfo.givenName ?? classInfo.className ?? '';
+
+export interface Inset { x: number; y: number; right: number; bottom: number }
+
+/** Classes of controls that the page shows, with their edges */
+const PAGE_CLASSES = new Set(['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'MSCTLS_TRACKBAR32', 'MSCTLS_PROGRESS32', 'SYSANIMATE32', 'MSCTLS_HOTKEY32',
+  'RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT', 'SYSTABCONTROL32', 'SYSTREEVIEW32', 'SYSLISTVIEW32', 'MSCTLS_STATUSBAR32', 'MSCTLS_STATUSBAR', 'TOOLBARWINDOW32', 'MDICLIENT', '#32770']);
+
+/** Whether the edges of a window are painted on the canvas: those of child windows with a class of the program */
+export function hasPaintedFrame({ style, win16, classInfo, mdiChild }: WindowInfo): boolean {
+  return !!(style & WS_CHILD) && !win16 && !mdiChild && !PAGE_CLASSES.has((classInfo.baseClassName ?? classInfo.className).toUpperCase());
+}
+
+/** Child windows whose whole area belongs to the page or to code here */
+export const isPageControl = (wnd: WindowInfo): boolean => !hasPaintedFrame(wnd) && !wnd.inset;
+
+export const CLIENT_EDGE = 2, STATIC_EDGE = 1;
+const edgesOf = (wnd: WindowInfo): number =>
+  (hasPaintedFrame(wnd) ? (wnd.exStyle & WS_EX_CLIENTEDGE ? CLIENT_EDGE : 0) + (wnd.exStyle & WS_EX_STATICEDGE ? STATIC_EDGE : 0) : 0);
+
+/** Space between the edges of a window and its client area, which the program may have changed */
+export const clientInset = (wnd: WindowInfo): Inset => wnd.inset ?? standardInset(wnd);
+
+export function standardInset(wnd: WindowInfo): Inset {
   // Of a child window hMenu is its number
   const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, !(wnd.style & WS_CHILD) && wnd.hMenu !== 0, wnd.win16, wnd.shaped);
-  const bars = windowBars(wnd);
+  const bars = windowBars(wnd), edge = bw + edgesOf(wnd);
   return {
-    x: bw, y: bw + captionH + menuH,
-    right: bw + (bars.vertical ? SCROLL_BAR_SIZE : 0), bottom: bw + (bars.horizontal ? SCROLL_BAR_SIZE : 0),
+    x: edge, y: edge + captionH + menuH,
+    right: edge + (bars.vertical ? SCROLL_BAR_SIZE : 0), bottom: edge + (bars.horizontal ? SCROLL_BAR_SIZE : 0),
   };
 }
 

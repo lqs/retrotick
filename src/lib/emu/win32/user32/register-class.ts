@@ -1,5 +1,6 @@
 import { resourceName } from './menu-data';
 import type { Emulator } from '../../emulator';
+import { classNameOf } from './_helpers';
 import type { WndClassInfo, WindowInfo } from './types';
 
 export function registerRegisterClass(emu: Emulator): void {
@@ -21,11 +22,29 @@ export function registerRegisterClass(emu: Emulator): void {
     if (baseClassName && cls.className.toUpperCase() !== baseClassName.toUpperCase()) {
       cls.baseClassName = baseClassName.toUpperCase();
     }
-    const atom = emu.nextClassAtom++;
-    windowClasses.set(cls.className, cls);
-    atomToClassName.set(atom, cls.className);
+    const atom = emu.nextClassAtom++, name = cls.className, upper = name.toUpperCase();
+    atomToClassName.set(atom, name);
+    if (builtin.has(upper) && baseClassName?.toUpperCase() !== upper) {
+      // Nothing else here may take the windows of this class for those with the same name that the page shows
+      cls.givenName = name;
+      cls.className = `${name} (of the program)`;
+      for (const key of [...windowClasses.keys()]) if (key.toUpperCase() === upper) windowClasses.delete(key);
+      windowClasses.set(upper, cls);
+    }
+    windowClasses.set(name, cls);
     return atom;
   }
+  /** Built-in classes by their names in capitals; a library may bring its own ones with the same names */
+  const builtin = new Map<string, WndClassInfo[]>();
+
+  const unregisterClass = (name: string): number => {
+    const cls = windowClasses.get(name) ?? windowClasses.get(name.toUpperCase());
+    if (!cls?.hInstance) return 0;
+    for (const [, wnd] of emu.handles.findByType<WindowInfo>('window')) if (wnd?.classInfo === cls) return 0;
+    for (const [key, value] of [...windowClasses]) if (value === cls) windowClasses.delete(key);
+    for (const old of builtin.get(name.toUpperCase()) ?? []) windowClasses.set(old.className, old);
+    return 1;
+  };
 
   // Register built-in Windows control classes
   const builtinClasses = ['BUTTON', 'EDIT', 'STATIC', 'LISTBOX', 'COMBOBOX', 'SCROLLBAR', 'MDICLIENT', '#32770', 'msctls_hotkey32', 'msctls_trackbar32', 'msctls_progress32', 'msctls_statusbar32', 'msctls_updown32', 'tooltips_class32', 'SysTabControl32', 'SysListView32', 'SysTreeView32', 'SysHeader32', 'SysAnimate32', 'AVIWnd32', 'SysLink', 'ToolbarWindow32', 'ReBarWindow32', 'RichEdit20W', 'RICHEDIT20W', 'RichEdit20A', 'RICHEDIT'];
@@ -38,6 +57,7 @@ export function registerRegisterClass(emu: Emulator): void {
       menuName: 0, className: name,
     };
     windowClasses.set(name, cls);
+    builtin.set(name.toUpperCase(), [...builtin.get(name.toUpperCase()) ?? [], cls]);
   }
 
   user32.register('RegisterClassA', 1, () => {
@@ -104,7 +124,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
       hInstance, hIcon, hCursor, hbrBackground,
-      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, true), className,
+      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, true), className, unicode: true,
     };
     return registerClass(cls, ptr);
   });
@@ -128,7 +148,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const cls: WndClassInfo = {
       style, wndProc, cbClsExtra, cbWndExtra,
       hInstance, hIcon, hIconSm: emu.memory.readU32(ptr + 44), hCursor, hbrBackground,
-      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, true), className,
+      menuName: menuNamePtr, menuResource: resourceName(emu, menuNamePtr, true), className, unicode: true,
     };
     return registerClass(cls, ptr);
   });
@@ -199,15 +219,16 @@ export function registerRegisterClass(emu: Emulator): void {
   user32.register('GetClassInfoExA', 3, () => getClassInfoImpl(false));
   user32.register('GetClassInfoExW', 3, () => getClassInfoImpl(true));
 
-  user32.register('UnregisterClassA', 2, () => 1);
-  user32.register('UnregisterClassW', 2, () => 1);
+  const className = (at: number, wide: boolean) => (at < 0x10000 ? emu.atomToClassName.get(at) ?? '' : wide ? emu.memory.readUTF16String(at) : emu.memory.readCString(at));
+  user32.register('UnregisterClassA', 2, () => unregisterClass(className(emu.readArg(0), false)));
+  user32.register('UnregisterClassW', 2, () => unregisterClass(className(emu.readArg(0), true)));
 
   user32.register('GetClassNameA', 3, () => {
     const hwnd = emu.readArg(0);
     const bufPtr = emu.readArg(1);
     const maxCount = emu.readArg(2);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
-    const name = wnd?.classInfo?.className || '';
+    const name = wnd ? classNameOf(wnd) : '';
     return emu.memory.writeAnsi(bufPtr, name, maxCount);
   });
 
@@ -216,7 +237,7 @@ export function registerRegisterClass(emu: Emulator): void {
     const bufPtr = emu.readArg(1);
     const maxCount = emu.readArg(2);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
-    const name = wnd?.classInfo?.className || '';
+    const name = wnd ? classNameOf(wnd) : '';
     const len = Math.min(name.length, maxCount - 1);
     for (let i = 0; i < len; i++) emu.memory.writeU16(bufPtr + i * 2, name.charCodeAt(i));
     emu.memory.writeU16(bufPtr + len * 2, 0);

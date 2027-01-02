@@ -3,18 +3,13 @@ import { ERROR_INSUFFICIENT_BUFFER } from '../types';
 import { formatDatePicture, formatTimePicture } from './date-picture';
 import { mapText } from './text-mapping';
 import { ansiLength, getAnsiCodePage, isLeadByte, leadByteRanges } from '../../memory';
-import { localePreset, registerLocaleInfo } from './locale-info';
+import { localePreset, systemCodePage, registerLocaleInfo } from './locale-info';
 import { loadSettings, getLocalePreset } from '../../../regional-settings';
 
 export function registerLocale(emu: Emulator): void {
   const kernel32 = emu.registerDll('KERNEL32.DLL');
 
-  const WINDOWS_1252 = 1252;
-  kernel32.register('GetACP', 0, () => {
-    // Programs without a detected code page get the one of the regional settings
-    const codePage = getAnsiCodePage();
-    return codePage === WINDOWS_1252 ? getLocalePreset(emu.configuredLcid).ansiCodePage : codePage;
-  });
+  kernel32.register('GetACP', 0, () => systemCodePage(emu));
 
   const CP_ACP = 0, CP_THREAD_ACP = 3;
   /** Code page number, or undefined for the ANSI code page */
@@ -486,24 +481,4 @@ export function registerLocale(emu: Emulator): void {
   // EnumCalendarInfoW(lpCalInfoEnumProc, Locale, Calendar, CalType) → BOOL
   kernel32.register('EnumCalendarInfoW', 4, () => 0);
 
-  // VerSetConditionMask(ULONGLONG conditionMask, DWORD typeMask, BYTE condition) → ULONGLONG
-  // ULONGLONG = 2 DWORDs on stack, so 4 DWORDs total = stackBytes 16
-  // Encodes condition (3 bits) into specific bit positions based on typeMask.
-  kernel32.register('VerSetConditionMask', 4, () => {
-    const condMaskLo = emu.readArg(0); // low 32 bits of existing mask
-    const condMaskHi = emu.readArg(1); // high 32 bits of existing mask
-    const typeMask = emu.readArg(2);
-    const condition = emu.readArg(3) & 0x07;
-    // Map typeMask to bit position: each VER_xxx type is a power of 2
-    // VER_MINORVERSION=1, VER_MAJORVERSION=2, VER_BUILDNUMBER=4, ...
-    // Shift = log2(typeMask) * 3
-    if (typeMask === 0 || condition === 0) {
-      emu.cpu.reg[2] = condMaskHi; // EDX = high
-      return condMaskLo;
-    }
-    const shift = (Math.log2(typeMask & -typeMask) | 0) * 3;
-    const result = (condMaskLo | (condition << shift)) >>> 0;
-    emu.cpu.reg[2] = condMaskHi; // EDX = high (unchanged for low-bit masks)
-    return result;
-  });
 }

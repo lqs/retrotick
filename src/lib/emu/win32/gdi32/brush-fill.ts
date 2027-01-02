@@ -1,6 +1,6 @@
 import type { BrushInfo, DCInfo } from './types';
 import { OPAQUE } from '../types';
-import { colorToCSS, colorToRGB } from './_helpers';
+import { bitmapCanvas, colorToCSS, colorToRGB } from './_helpers';
 import { deviceColor, drawingColor } from './monochrome';
 
 const BS_HATCHED = 2;
@@ -9,7 +9,7 @@ const BS_HATCHED = 2;
 function tileOf(dc: DCInfo, brush: BrushInfo, pattern: OffscreenCanvas | HTMLCanvasElement): OffscreenCanvas | HTMLCanvasElement {
   const hatched = brush.style === BS_HATCHED;
   if (!brush.monochrome && !(hatched && (dc.bkMode === OPAQUE || dc.monochrome))) return pattern;
-  const { width, height } = pattern, tile = new OffscreenCanvas(width, height), ctx = tile.getContext('2d')!;
+  const { width, height } = pattern, { canvas: tile, ctx } = bitmapCanvas(width, height);
   if (hatched) {
     if (dc.bkMode === OPAQUE) {
       ctx.fillStyle = drawingColor(dc, dc.bkColor);
@@ -66,7 +66,7 @@ export function combineRop3(operation: number, pattern: Uint8ClampedArray, sourc
 
 /** Pixels that a brush gives an area of a DC */
 export function brushPixels(dc: DCInfo, brush: BrushInfo | null, x: number, y: number, width: number, height: number): Uint8ClampedArray {
-  const ctx = new OffscreenCanvas(width, height).getContext('2d')!;
+  const { ctx } = bitmapCanvas(width, height);
   ctx.translate(-x, -y);
   ctx.fillStyle = brush && !brush.isNull ? brushFill(dc, brush) : '#000';
   ctx.fillRect(x, y, width, height);

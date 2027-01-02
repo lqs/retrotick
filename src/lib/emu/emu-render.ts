@@ -1,14 +1,17 @@
+import { windowContext } from './window-canvas';
 import { intersect, isEmpty, subtract, type Box } from './rect-list';
 import { isToolbar } from './win32/user32/toolbar';
-import { isPaintedStatusBar, isStatusBar } from './win32/user32/status-bar';
+import { isPaintedStatusBar, isStatusBar, statusEdges, statusTexts } from './win32/user32/status-bar';
 import { invalidate } from './update-area';
+import { caretOverlay } from './win32/user32/caret';
+import { LVS_TYPEMASK, LVSIL_NORMAL, LVSIL_SMALL } from './win32/list-view-constants';
 import { controlColors } from './win32/user32/control-colors';
 import type { Emulator, ControlOverlay } from './emulator';
 import { pixelBaseline } from '../gdi';
 import { moveBy, restoreState, saveState } from './window-surface';
 import type { WindowInfo } from './win32/user32/index';
 import type { BrushInfo } from './win32/gdi32/types';
-import { SB_CTL, SB_HORZ, SB_VERT, SCROLL_BAR_SIZE, isPaintedListView, scrollBarView, windowBars } from './win32/user32/scroll-bars';
+import { SB_CTL, SB_HORZ, SB_VERT, SCROLL_BAR_SIZE, SCROLL_CORNER_CLASS, isPaintedListView, scrollBarView, windowBars } from './win32/user32/scroll-bars';
 import { clientInset, clientSize, getClientSize, getNonClientMetrics } from './win32/user32/_helpers';
 import { secondaryWindows, isSecondaryWindow } from './win32/user32/top-level';
 import {
@@ -121,7 +124,9 @@ function standardBars(emu: Emulator, wnd: WindowInfo, x: number, y: number): Con
     controlId: 0, childHwnd: wnd.hwnd, className: 'SCROLLBAR', ...place, style: 0, exStyle: 0, title: '', checked: 0, fontHeight: 0,
     trackPos: 0, trackMin: 0, trackMax: 0, scroll: scrollBarView(wnd, bar),
   });
+  const corner = { ...make(SB_VERT, { x: x + cw, y: y + ch, width: SCROLL_BAR_SIZE, height: SCROLL_BAR_SIZE }), className: SCROLL_CORNER_CLASS, scroll: undefined };
   return [
+    ...(vertical && horizontal ? [corner] : []),
     ...(vertical ? [make(SB_VERT, { x: x + cw, y, width: SCROLL_BAR_SIZE, height: ch })] : []),
     ...(horizontal ? [make(SB_HORZ, { x, y: y + ch, width: cw, height: SCROLL_BAR_SIZE })] : []),
   ];
@@ -140,8 +145,10 @@ function visibleInClient(emu: Emulator, child: WindowInfo, client: WindowInfo): 
 }
 
 function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: WindowInfo): ControlOverlay[] {
-  const overlays: ControlOverlay[] = standardBars(emu, root, 0, 0);
+  const caret = caretOverlay(emu, root, 0, 0);
+  const overlays: ControlOverlay[] = [...standardBars(emu, root, 0, 0), ...(caret ? [caret] : [])];
   const mdiChildMap = new Map<number, ControlOverlay>();
+  let caretAt: { hwnd?: number; caret: ControlOverlay | null } | null = null as { hwnd?: number; caret: ControlOverlay | null } | null;
 
   /** Put a control into an MDI child, relative to the client area of that */
   const nest = (overlay: ControlOverlay, parent: ControlOverlay) => {
@@ -154,6 +161,10 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
   for (const { hwnd: childHwnd, info: child, ox, oy, isMdiChild, mdiParentHwnd, covers } of allChildren) {
     const controlId = child.controlId ?? 0;
     const cn = child.classInfo.className.toUpperCase();
+    if (emu.caret?.hwnd === childHwnd) {
+      const { bw, captionH } = isMdiChild ? getNonClientMetrics(child.style, !!child.hMenu, emu.isNE) : { bw: 0, captionH: 0 }, inset = isMdiChild || emu.isNE ? { x: bw, y: bw + captionH } : clientInset(child);
+      caretAt = { hwnd: isMdiChild ? childHwnd : mdiParentHwnd, caret: caretOverlay(emu, child, child.x + ox + inset.x, child.y + oy + inset.y) };
+    }
     if (cn === '#32770') continue;
     if (!emu.isNE) {
       const inset = clientInset(child);
@@ -202,8 +213,10 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
     if (child.cbSelectedIndex !== undefined) overlay.cbSelectedIndex = child.cbSelectedIndex;
     if (child.listColumns) overlay.listColumns = child.listColumns;
     if (child.listItems) overlay.listItems = child.listItems;
-    if (child.statusTexts) overlay.statusTexts = child.statusTexts;
-    if (child.statusParts) overlay.statusParts = child.statusParts;
+    const listImages = child.listImages?.[child.style & LVS_TYPEMASK ? LVSIL_SMALL : LVSIL_NORMAL];
+    if (listImages) overlay.listImageUrls = emu.handles.get<{ images: (string | undefined)[] }>(listImages)?.images;
+    if (isStatusBar(child)) Object.assign(overlay, { statusTexts: statusTexts(child), statusParts: statusEdges(child) });
+    else if (child.statusTexts) Object.assign(overlay, { statusTexts: child.statusTexts, statusParts: child.statusParts });
     if (child.selfPainted) overlay.selfPainted = true;
     if (child.animation) overlay.animation = child.animation;
     if (cn === 'SCROLLBAR' && !emu.isNE) overlay.scroll = scrollBarView(child, SB_CTL);
@@ -239,6 +252,10 @@ function buildOverlays(emu: Emulator, allChildren: CollectedChild[], root: Windo
     } else {
       overlays.push(overlay);
     }
+  }
+  if (caretAt?.caret) {
+    const parent = mdiChildMap.get(caretAt.hwnd ?? 0);
+    if (parent) nest(caretAt.caret, parent); else overlays.push(caretAt.caret);
   }
   return overlays;
 }
@@ -322,7 +339,7 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
   if (popup) notifyPopups(emu);
   if (!wnd.childList || (hwnd !== emu.mainWindow && !popup)) return;
   // A popup without a surface yet is repainted once the UI has created one
-  const ctx = popup ? wnd.domCanvas?.getContext('2d') : emu.canvasCtx;
+  const ctx = popup ? wnd.domCanvas && windowContext(emu, wnd.domCanvas) : emu.canvasCtx;
   if (!ctx) return;
 
   const allChildren: CollectedChild[] = [];
@@ -347,7 +364,7 @@ export function renderChildControls(emu: Emulator, hwnd: number): void {
     // Only canvas-render BS_OWNERDRAW buttons; all others rendered as DOM
     if (isOwnerDrawButton(child)) {
       if (child.domCanvas) {
-        const cctx = child.domCanvas.getContext('2d');
+        const cctx = windowContext(emu, child.domCanvas);
         if (cctx) cctx.clearRect(0, 0, child.width, child.height);
       }
       drawOwnerButton(emu, child);

@@ -1,6 +1,6 @@
 import type { Emulator } from '../../emulator';
-import { clipTo, moveBy, restoreState, saveState } from '../../window-surface';
-import type { DCInfo, SavedDC } from './types';
+import { clipTo, isOnSurface, moveBy, restoreState, saveState } from '../../window-surface';
+import type { BitmapInfo, DCInfo, SavedDC } from './types';
 import type { Shape } from './region-shape';
 import { MM_TEXT } from '../types';
 
@@ -22,6 +22,15 @@ export function toCanvasPoint(dc: DCInfo, x: number, y: number): { x: number; y:
 export function reapplyOffset(dc: DCInfo): void {
   const o = dcOffset(dc);
   dc.ctx.setTransform(1, 0, 0, 1, o.x, o.y);
+}
+
+/** A memory DC stops drawing on its bitmap, whose canvas must not keep the origin and the clipping of the DC */
+export function leaveBitmap(emu: Emulator, dc: DCInfo): void {
+  const bitmap = emu.handles.get<BitmapInfo>(dc.selectedBitmap);
+  if (bitmap) bitmap.holder = undefined;
+  // Every saved state may have a clipping of its own, which is another state of the canvas
+  for (let i = ((dc.saved?.length ?? 0) + 1) * 2; i > 0; i--) dc.ctx.restore();
+  dc.ctx.resetTransform();
 }
 
 type OrgKey = 'windowOrg' | 'viewportOrg';
@@ -48,7 +57,7 @@ function dropClip(dc: DCInfo): void {
   if (!at) return;
   restoreState(dc);
   dc.clipSavedAt = undefined;
-  if (!dc.hwnd) { reapplyOffset(dc); return; }
+  if (!isOnSurface(dc)) { reapplyOffset(dc); return; }
   const now = dcOffset(dc);
   moveBy(dc, now.x - at.x, now.y - at.y);
 }
@@ -75,7 +84,7 @@ function restoreTo(dc: DCInfo, level: number): void {
   }
   if (!state) return;
   Object.assign(dc, state);
-  if (!dc.hwnd) reapplyOffset(dc);
+  if (!isOnSurface(dc)) reapplyOffset(dc);
 }
 
 /** A window DC goes back to its default origin and state stack when released */

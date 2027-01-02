@@ -1,7 +1,9 @@
+import { windowContext } from '../../window-canvas';
 import type { Emulator } from '../../emulator';
 import {
   COLOR_BTNFACE, SYS_COLORS, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WS_DISABLED,
 } from '../types';
+import { fetchNewTexts } from './list-view';
 import type { WindowInfo } from './types';
 
 /** Colors that the program chose for a control which the page shows */
@@ -19,7 +21,7 @@ const showsParentColor = (wnd: WindowInfo): boolean => {
 const css = (color: number): string => `rgb(${color & 0xFF},${color >> 8 & 0xFF},${color >> 16 & 0xFF})`;
 
 /** The message with which a control asks its parent for colors; 0 when it does not */
-function colorMessage(wnd: WindowInfo): number {
+export function colorMessage(wnd: WindowInfo): number {
   switch (classOf(wnd)) {
     case 'STATIC': return WM_CTLCOLORSTATIC;
     case 'BUTTON': return showsParentColor(wnd) ? WM_CTLCOLORSTATIC : 0;
@@ -44,7 +46,7 @@ function ask<T>(emu: Emulator, wnd: WindowInfo, send: (wndProc: number, args: [n
     // A dialog procedure answers TRUE and leaves the brush in the window
     const result = answer === TRUE && (parent.extraBytes?.length ?? 0) >= DWL_MSGRESULT + 4
       ? new DataView(Uint8Array.from(parent.extraBytes!).buffer).getUint32(DWL_MSGRESULT, true) : answer >>> 0;
-    const brush = result ? emu.getBrush(result) : null, background = brush && !brush.isNull ? css(brush.color) : undefined;
+    const brush = result ? emu.getBrush(result) : null, background = brush && !brush.isNull ? css(brush.color) : brush && classOf(wnd) === 'EDIT' ? 'transparent' : undefined; // a hollow brush leaves what is behind
     const usual = showsParentColor(wnd) && background === css(SYS_COLORS[COLOR_BTNFACE]);
     return then({ background: usual ? undefined : background, text: text === BLACK ? undefined : css(text) });
   });
@@ -59,8 +61,8 @@ export function controlColors(emu: Emulator, wnd: WindowInfo): ControlColors {
  * The page shows the background of a control behind the canvas that the program draws on. A program may have filled
  * that before it lets the control paint itself: take it away there, and give its color to the picture instead.
  */
-function takeBackground(wnd: WindowInfo): string | undefined {
-  const ctx = showsParentColor(wnd) ? wnd.domCanvas?.getContext('2d') : null;
+function takeBackground(emu: Emulator, wnd: WindowInfo): string | undefined {
+  const ctx = showsParentColor(wnd) && wnd.domCanvas ? windowContext(emu, wnd.domCanvas) : null;
   if (!ctx?.canvas.width || !ctx.canvas.height) return undefined;
   const { width, height } = ctx.canvas, [red, green, blue, alpha] = ctx.getImageData(0, height - 1, 1, 1).data;
   if (!alpha) return undefined;
@@ -72,7 +74,7 @@ function takeBackground(wnd: WindowInfo): string | undefined {
 }
 
 function settle(emu: Emulator, wnd: WindowInfo, { background, text }: ControlColors): void {
-  const filled = takeBackground(wnd), colors = { background: background ?? filled, text };
+  const filled = takeBackground(emu, wnd), colors = { background: background ?? filled, text };
   if (colors.background === wnd.colors?.background && colors.text === wnd.colors?.text) return;
   wnd.colors = colors;
   emu.notifyControlOverlays();
@@ -99,11 +101,13 @@ export function paintControl(emu: Emulator, wnd: WindowInfo): number | undefined
     wnd.ownPaint = false;
     setSelfPainted(emu, wnd, false);
   }
+  fetchNewTexts(emu, wnd);
   return ask<number | undefined>(emu, wnd, (wndProc, [hwnd, message, wParam, lParam], after) =>
     emu.tailCallWndProc(wndProc, hwnd, message, wParam, lParam, after), colors => { settle(emu, wnd, colors); return 0; });
 }
 
 /** The same for a control without a procedure of the program in front of it, while messages are looked for */
 export function paintPlainControl(emu: Emulator, wnd: WindowInfo): void {
+  if (!emu.isNE) fetchNewTexts(emu, wnd);
   if (!emu.isNE && colorMessage(wnd)) settle(emu, wnd, controlColors(emu, wnd));
 }

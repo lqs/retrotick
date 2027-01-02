@@ -9,6 +9,8 @@ const SBS_VERT = 1;
 
 /** Width of a vertical and height of a horizontal scroll bar */
 export const SCROLL_BAR_SIZE = 16;
+/** The square between the two scroll bars of a window */
+export const SCROLL_CORNER_CLASS = 'SCROLLCORNER';
 
 /** These draw their scroll bars themselves, inside the window */
 const WITH_OWN_BARS = ['EDIT', 'LISTBOX', 'COMBOBOX', 'RICHEDIT', 'RICHEDIT20A', 'RICHEDIT20W', 'SYSLISTVIEW32', 'SYSTREEVIEW32', 'MDICLIENT'];

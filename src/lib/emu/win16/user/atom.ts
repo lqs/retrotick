@@ -1,10 +1,9 @@
 import type { Emulator, Win16Module } from '../../emulator';
-import { AtomTable } from '../atom-table';
 
 // Win16 USER module — Global atoms
 
 export function registerWin16UserAtom(emu: Emulator, user: Win16Module): void {
-  const atoms = new AtomTable();
+  const atoms = emu.session.atoms;
   const readAtomName = (farPtr: number): string =>
     (farPtr >>> 16) === 0 ? `#${farPtr & 0xFFFF}` : emu.memory.readCString(emu.resolveFarPtr(farPtr));
 

@@ -21,6 +21,14 @@ export const isStatusBar = (wnd: WindowInfo): boolean =>
 /** Whether the program draws a part of the bar by itself, so that the bar is painted like any window */
 export const isPaintedStatusBar = (wnd: WindowInfo): boolean => !!wnd.statusTypes?.some(type => type & SBT_OWNERDRAW);
 
+/** Number of the part that is shown alone in simple mode */
+const SIMPLE_PART = 255;
+
+/** The title of the window is the text of its first part */
+export const statusTexts = (wnd: WindowInfo): string[] =>
+  (wnd.statusSimple !== undefined ? [wnd.statusSimple] : (wnd.statusParts ?? [-1]).map((_, i) => wnd.statusTexts?.[i] ?? (i ? '' : wnd.title)));
+export const statusEdges = (wnd: WindowInfo): number[] => (wnd.statusSimple !== undefined || !wnd.statusParts?.length ? [-1] : wnd.statusParts);
+
 /** Status bars place themselves at the bottom of their parent */
 export function placeStatusBar(emu: Emulator, wnd: WindowInfo): void {
   const parent = emu.handles.get<WindowInfo>(wnd.parent);
@@ -32,7 +40,7 @@ export function placeStatusBar(emu: Emulator, wnd: WindowInfo): void {
 }
 
 function partRect(wnd: WindowInfo, part: number): [number, number, number, number] {
-  const edges = wnd.statusParts?.length ? wnd.statusParts : [-1], right = edges[part];
+  const edges = statusEdges(wnd), right = edges[part];
   const left = part ? edges[part - 1] + PART_GAP : 0;
   return [left, BORDER_Y, right === -1 ? wnd.width : right, wnd.height];
 }
@@ -43,7 +51,8 @@ function paint(emu: Emulator, hwnd: number, wnd: WindowInfo, hdc: number): numbe
     dc.ctx.fillStyle = sysColorCss(COLOR_BTNFACE);
     dc.ctx.fillRect(0, 0, wnd.width, wnd.height);
     const about = emu.allocHeap(SIZEOF_DRAWITEMSTRUCT);
-    (wnd.statusParts?.length ? wnd.statusParts : [-1]).forEach((_, part) => {
+    const texts = statusTexts(wnd);
+    statusEdges(wnd).forEach((_, part) => {
       const type = wnd.statusTypes?.[part] ?? 0;
       let [left, top, right, bottom] = partRect(wnd, part);
       if (!(type & SBT_NOBORDERS)) {
@@ -64,7 +73,7 @@ function paint(emu: Emulator, hwnd: number, wnd: WindowInfo, hdc: number): numbe
       dc.ctx.textAlign = 'left';
       dc.ctx.textBaseline = 'middle';
       dc.ctx.fillStyle = sysColorCss(COLOR_BTNTEXT);
-      dc.ctx.fillText(wnd.statusTexts?.[part] ?? '', left + 2, (top + bottom) / 2);
+      dc.ctx.fillText(texts[part] ?? '', left + 2, (top + bottom) / 2);
       dc.ctx.restore();
     });
     emu.heapAllocSizes.delete(about);
@@ -76,7 +85,7 @@ function paint(emu: Emulator, hwnd: number, wnd: WindowInfo, hdc: number): numbe
 
 /** Messages to a status bar; null for those of every window */
 export function statusBarMessage(emu: Emulator, hwnd: number, wnd: WindowInfo, message: number, wParam: number, lParam: number): number | undefined | null {
-  const { memory } = emu, part = wParam & 0xFF, text = wnd.statusTexts?.[part] ?? '';
+  const { memory } = emu, part = wParam & 0xFF, text = wnd.statusTexts?.[part] ?? (part ? '' : wnd.title);
   switch (message) {
     case WM_SIZE:
       placeStatusBar(emu, wnd);
@@ -90,6 +99,11 @@ export function statusBarMessage(emu: Emulator, hwnd: number, wnd: WindowInfo, m
     case SB_SETTEXTA:
     case SB_SETTEXTW: {
       const type = wParam & 0xFF00;
+      if (part === SIMPLE_PART) {
+        const simple = !lParam ? '' : message === SB_SETTEXTW ? memory.readUTF16String(lParam) : memory.readCString(lParam);
+        if (wnd.statusSimple === undefined) wnd.statusSimpleText = simple; else wnd.statusSimple = simple;
+        break;
+      }
       (wnd.statusTypes ??= [])[part] = type;
       (wnd.statusData ??= [])[part] = lParam;
       (wnd.statusTexts ??= [])[part] = !lParam || type & SBT_OWNERDRAW ? ''
@@ -118,8 +132,12 @@ export function statusBarMessage(emu: Emulator, hwnd: number, wnd: WindowInfo, m
       if (part >= (wnd.statusParts?.length ?? 1)) return 0;
       partRect(wnd, part).forEach((value, i) => { if (i * 4 < SIZEOF_RECT) memory.writeU32(lParam + i * 4, value); });
       return 1;
-    case SB_SIMPLE: return 1;
-    case SB_ISSIMPLE: return 0;
+    case SB_SIMPLE:
+      if (!!wParam === (wnd.statusSimple !== undefined)) return 1;
+      if (wParam) wnd.statusSimple = wnd.statusSimpleText ?? '';
+      else { wnd.statusSimpleText = wnd.statusSimple; wnd.statusSimple = undefined; }
+      break;
+    case SB_ISSIMPLE: return Number(wnd.statusSimple !== undefined);
     default: return null;
   }
   invalidate(wnd);

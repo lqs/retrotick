@@ -17,7 +17,7 @@ export class Movie {
   static empty(): Movie { return new Movie(null, null, null); }
 
   /** Null when nothing in the file can be shown or played */
-  static open(emu: Emulator, file: ArrayBuffer, withSound: boolean): Movie | null {
+  static open(emu: Pick<Emulator, 'audioContext'>, file: ArrayBuffer, withSound: boolean): Movie | null {
     const wave = parseWave(file), avi = wave ? { video: null, audio: wave } : parseAvi(file);
     const decoder = avi?.video ? createVideoDecoder(avi.video) : null;
     const audio = avi?.audio && canDecodeAudio(avi.audio) ? avi.audio : null;

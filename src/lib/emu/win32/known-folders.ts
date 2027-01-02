@@ -18,6 +18,10 @@ const FOLDERS: Record<number, number> = {
   0xD65231B0: 0x25, // SystemX86
   0x905E63B6: 0x26, // ProgramFiles
   0x7C5A40EF: 0x26, // ProgramFilesX86
+  0x33E28130: 0x27, // Pictures
+  0x4BD8D571: 0x0D, // Music
+  0x18989B1D: 0x0E, // Videos
+  0x5E6C858F: 0x28, // Profile
 };
 
 export function registerKnownFolders(emu: Emulator): void {

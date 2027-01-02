@@ -1,3 +1,5 @@
+import { countryInfo, extendedCountryInfo, inDosFlag, leadByteTable } from './country';
+import { BIOS_BASE } from './bios-rom';
 import { toFarPointer } from './far-pointer';
 import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
@@ -22,9 +24,9 @@ import {
 
 const EAX = 0, ECX = 1, EDX = 2, EBX = 3, ESI = 6, EDI = 7;
 const CF = 0x001;
+/** A free part of the ROM, out of the way of programs */
+const LIST_OF_LISTS_OFF = 0xD300;
 const ZF = 0x040;
-/** Empty lead byte table, in the DOS area between the interrupt stubs and the first memory block */
-const DBCS_TABLE = 0x05F0;
 /** Longest path TRUENAME returns, with its terminator */
 const MAX_PATH = 128;
 
@@ -339,31 +341,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
     }
 
-    case 0x65: { // Get Extended Country Information
-      if (al === 0x02 || al === 0x06) {
-        // AL=02: Get uppercase table, AL=06: Get collating table
-        // Write a minimal info block at ES:DI
-        const esBase = cpu.segBase(cpu.es);
-        const di = cpu.getReg16(EDI);
-        const addr = esBase + di;
-        cpu.mem.writeU8(addr, al); // info ID
-        // Write a pointer to a 256-byte identity map
-        // Allocate a small area for the table
-        const tblAddr = emu.allocHeap(258);
-        cpu.mem.writeU16(tblAddr, 256); // table size
-        for (let j = 0; j < 256; j++) cpu.mem.writeU8(tblAddr + 2 + j, j);
-        // Write far pointer to table (offset:segment)
-        const table = toFarPointer(emu, tblAddr);
-        cpu.mem.writeU16(addr + 1, table.offset);
-        cpu.mem.writeU16(addr + 3, table.segment);
-        cpu.setReg16(ECX, 5);
-        cpu.setFlag(CF, false);
-      } else {
-        cpu.setFlag(CF, true);
-        cpu.setReg16(EAX, 1);
-      }
+    case 0x65:
+      extendedCountryInfo(cpu, emu);
       break;
-    }
 
     case 0x71:
       // Windows 95 Long Filename (LFN) API — not supported
@@ -378,16 +358,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       break;
     }
 
-    case 0x63: { // Get Lead Byte Table (DBCS)
-      // DS:SI → empty DBCS lead byte table (just a terminating 0x0000)
-      const tblLinear = emu.isNE ? emu.allocHeap(2) : DBCS_TABLE;
-      cpu.mem.writeU16(tblLinear, 0); // empty table = 0x0000 terminator
-      const table = toFarPointer(emu, tblLinear);
-      cpu.ds = table.segment;
-      cpu.setReg16(ESI, table.offset);
-      cpu.setFlag(CF, false);
+    case 0x63:
+      leadByteTable(cpu, emu);
       break;
-    }
 
     case 0x29: { // Parse Filename into FCB
       const flags = cpu.getReg8(EAX); // AL = parsing flags
@@ -550,17 +523,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       stayResident(cpu, emu, al, cpu.getReg16(EDX));
       break;
 
-    case 0x34: { // Get address of InDOS flag → ES:BX
-      // Allocate a single byte for the InDOS flag if not done
-      if (!emu._dosInDOSAddr) {
-        emu._dosInDOSAddr = emu.allocHeap(2);
-        emu.memory.writeU8(emu._dosInDOSAddr, 0);
-      }
-      const inDos = toFarPointer(emu, emu._dosInDOSAddr);
-      cpu.es = inDos.segment;
-      cpu.setReg16(EBX, inDos.offset);
+    case 0x34:
+      inDosFlag(cpu, emu);
       break;
-    }
 
     case 0x37: // Get/set switch character (undocumented)
       if (al === 0x00) {
@@ -571,44 +536,9 @@ export function handleInt21(cpu: CPU, emu: Emulator): boolean {
       }
       break;
 
-    case 0x38: { // Get/set country-dependent information
-      if (al === 0x00 || (al !== 0xFF && (cpu.reg[EDX] & 0xFFFF) !== 0xFFFF)) {
-        // Get country info → DS:DX buffer (34 bytes)
-        const dsBase = cpu.segBase(cpu.ds);
-        const bufAddr = dsBase + cpu.getReg16(EDX);
-        // Zero 34 bytes
-        for (let i = 0; i < 34; i++) cpu.mem.writeU8(bufAddr + i, 0);
-        const DATE_FORMAT_USA = 0;
-        cpu.mem.writeU16(bufAddr + 0, DATE_FORMAT_USA);
-        // Currency symbol at offset 2 (5 bytes ASCIIZ)
-        cpu.mem.writeU8(bufAddr + 2, 0x24); // '$'
-        cpu.mem.writeU8(bufAddr + 3, 0);
-        // Thousands separator at offset 7 (2 bytes ASCIIZ)
-        cpu.mem.writeU8(bufAddr + 7, 0x2C); // ','
-        cpu.mem.writeU8(bufAddr + 8, 0);
-        // Decimal separator at offset 9 (2 bytes ASCIIZ)
-        cpu.mem.writeU8(bufAddr + 9, 0x2E); // '.'
-        cpu.mem.writeU8(bufAddr + 10, 0);
-        // Date separator at offset 11
-        cpu.mem.writeU8(bufAddr + 11, 0x2D); // '-'
-        cpu.mem.writeU8(bufAddr + 12, 0);
-        // Time separator at offset 13
-        cpu.mem.writeU8(bufAddr + 13, 0x3A); // ':'
-        cpu.mem.writeU8(bufAddr + 14, 0);
-        // Currency format at offset 15
-        cpu.mem.writeU8(bufAddr + 15, 0); // currency symbol precedes, no space
-        // Digits after decimal in currency at offset 16
-        cpu.mem.writeU8(bufAddr + 16, 2);
-        // Time format at offset 17 (0=12h, 1=24h)
-        cpu.mem.writeU8(bufAddr + 17, 0);
-        cpu.setReg16(EBX, 1); // BX = country code (1 = USA)
-        cpu.setFlag(CF, false);
-      } else {
-        // Set country — just succeed
-        cpu.setFlag(CF, false);
-      }
+    case 0x38:
+      countryInfo(cpu, emu);
       break;
-    }
 
     case 0x39: // Create subdirectory (mkdir) DS:DX=path
       dosMkdir(cpu, emu);
@@ -751,11 +681,9 @@ function buildDosLoL(cpu: CPU, emu: Emulator): void {
   const MCB_FIRST_SEG = emu._dosMcbFirstSeg || 0x0060;
 
   // List of Lists structure
-  // Allocate at a paragraph-aligned address above MCB chain
   // LoL has first MCB segment at offset -2 from the returned ES:BX
   // So we need: [word firstMCBseg] [LoL data...]
-  const lolBase = ((emu.heapPtr + 0xF) & ~0xF);
-  emu.heapPtr = lolBase + 128;
+  const lolBase = BIOS_BASE + LIST_OF_LISTS_OFF;
   // Zero it
   for (let i = 0; i < 128; i++) mem.writeU8(lolBase + i, 0);
 

@@ -1,3 +1,4 @@
+import { updateClientArea } from './window-position';
 import type { Emulator } from '../../emulator';
 import { invalidateTree, placeOf, uncover } from '../../update-area';
 import {
@@ -8,7 +9,7 @@ import {
 } from '../types';
 import { clientSize, getNonClientMetrics } from './_helpers';
 import { setFocus } from './activation';
-import { prepareCreateStruct, sendNcCalcSize } from './create-messages';
+import { prepareCreateStruct } from './create-messages';
 import { destroyWindow } from './destroy-window';
 import { getMenu } from './menu-data';
 import { menuBarChanged } from './menu-bar';
@@ -29,7 +30,7 @@ const get = (emu: Emulator, hwnd: number): WindowInfo | null => emu.handles.get<
 export function sendTo(emu: Emulator, hwnd: number, message: number, wParam: number, lParam: number): number {
   const wnd = get(emu, hwnd);
   if (!wnd) return 0;
-  return (wnd.wndProc ? emu.callWndProc(wnd.wndProc, hwnd, message, wParam, lParam) : emu._handleBuiltinMessage!(hwnd, message, wParam, lParam)) ?? 0;
+  return (wnd.wndProc ? emu.callWndProc(wnd.wndProc, hwnd, message, wParam, lParam) : emu._handleBuiltinMessage?.(hwnd, message, wParam, lParam)) ?? 0;
 }
 
 /** The windows in an MDI client, in the order they were opened */
@@ -198,7 +199,7 @@ function createChild(emu: Emulator, client: WindowInfo, about: number, wide: boo
     hwnd: 0, classInfo, wndProc: classInfo.wndProc, parent: client.hwnd,
     x: automatic ? place.x : x0 | 0, y: automatic ? place.y : y0 | 0,
     width: cx === CW_USEDEFAULT || !cx ? place.width : cx, height: cy === CW_USEDEFAULT || !cy ? place.height : cy,
-    style, exStyle: 0, title: text(titleAt), visible: !!(style & WS_VISIBLE), hMenu: 0,
+    style, exStyle: 0, mdiChild: true, title: text(titleAt), visible: !!(style & WS_VISIBLE), hMenu: 0,
     extraBytes: new Uint8Array(Math.max(0, classInfo.cbWndExtra)), userData: 0, ownerThreadId: emu.currentThread?.id,
   };
   const hwnd = wnd.hwnd = emu.handles.alloc('window', wnd);
@@ -208,7 +209,7 @@ function createChild(emu: Emulator, client: WindowInfo, about: number, wide: boo
 
   const createStruct = prepareCreateStruct(emu, hwnd, wnd, { param: about, instance, menu: wnd.controlId, title: titleAt, className: classAt });
   const refused = !emu.callWndProc(wnd.wndProc, hwnd, WM_NCCREATE, 0, createStruct);
-  if (!refused) sendNcCalcSize(emu, hwnd, wnd);
+  if (!refused) updateClientArea(emu, wnd);
   if (refused || emu.callWndProc(wnd.wndProc, hwnd, WM_CREATE, 0, createStruct) === -1) {
     destroyWindow(emu, hwnd);
     return 0;

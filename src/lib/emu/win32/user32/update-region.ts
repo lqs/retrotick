@@ -1,13 +1,17 @@
 import type { Emulator } from '../../emulator';
 import type { Box } from '../../rect-list';
-import { eachMarked, invalidate, takePaint, updateArea, validate } from '../../update-area';
+import { eachMarked, invalidate, mustPaint, takePaint, updateArea, validate } from '../../update-area';
 import { kindOf } from '../gdi32/clip';
 import { setClip } from '../gdi32/dc-state';
 import { bounds, boxShape, combine, EVERYWHERE, inFirstOnly, type Shape } from '../gdi32/region-shape';
 import type { RegionInfo } from '../gdi32/types';
-import { ERROR_REGION, WM_ERASEBKGND, WM_PAINT } from '../types';
+import { ERROR_REGION, WM_ERASEBKGND, WM_NCPAINT, WM_PAINT } from '../types';
+import { isPageControl } from './_helpers';
 import type { WindowInfo } from './types';
 
+/** Instead of a region */
+const WHOLE_FRAME = 1;
+const RDW_FRAME = 0x400;
 const RDW_INVALIDATE = 1, RDW_INTERNALPAINT = 2, RDW_ERASE = 4, RDW_VALIDATE = 8, RDW_NOCHILDREN = 0x40, RDW_ALLCHILDREN = 0x80;
 export const RDW_UPDATENOW = 0x100;
 
@@ -21,6 +25,10 @@ export function startPaint(
 ): number | undefined {
   const wnd = emu.handles.get<WindowInfo>(hwnd);
   if (!wnd) return begun(emu.beginPaint(hwnd, false), [0, 0, 0, 0], false);
+  if (wnd.needsFrame) {
+    wnd.needsFrame = false;
+    if (wnd.wndProc && !isPageControl(wnd)) emu.callWndProc(wnd.wndProc, hwnd, WM_NCPAINT, WHOLE_FRAME, 0);
+  }
   const mustErase = !!wnd.needsErase, area = updateArea(wnd);
   if (!area.length) invalidate(wnd); // painting without having been asked to: allow all of it
   const box = bounds(updateArea(wnd)), hdc = emu.beginPaint(hwnd, mustErase && !wnd.wndProc);
@@ -80,9 +88,12 @@ export function registerUpdateRegion(emu: Emulator): void {
     const area = region(2)?.shape ?? fromRect();
     eachMarked(emu, wnd, area, flags & RDW_ALLCHILDREN ? 'all' : flags & RDW_NOCHILDREN ? 'none' : 'default', (target, part) => {
       if (flags & RDW_VALIDATE) validate(target, part);
-      else if (flags & (RDW_INVALIDATE | RDW_INTERNALPAINT) && accepts(target)) invalidate(target, part, !!(flags & RDW_ERASE));
+      else if (flags & (RDW_INVALIDATE | RDW_INTERNALPAINT) && accepts(target)) {
+        invalidate(target, part, !!(flags & RDW_ERASE));
+        if (flags & RDW_FRAME) target.needsFrame = true;
+      }
     });
-    if (!(flags & RDW_UPDATENOW) || !wnd.needsPaint || !wnd.visible || !wnd.wndProc || wnd.painting) return 1;
+    if (!(flags & RDW_UPDATENOW) || !mustPaint(emu, wnd) || !wnd.visible || !wnd.wndProc || wnd.painting) return 1;
     takePaint(wnd);
     return emu.tailCallWndProc(wnd.wndProc, wnd.hwnd, WM_PAINT, 0, 0, () => 1);
   });

@@ -97,7 +97,6 @@ export async function bootstrapV86PE(
     const rt = await attachV86PEToEmulator(emu, arrayBuffer, peInfo, options);
     if (canvas) {
         emu.canvas = canvas;
-        emu.canvasCtx = canvas.getContext('2d');
     }
     return { emu, rt, loaded: emu._v86Loaded as V86LoadedPE };
 }

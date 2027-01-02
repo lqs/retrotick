@@ -5,6 +5,9 @@ import { registerUpdateRegion } from './update-region';
 import type { Emulator } from '../../emulator';
 import { registerRegisterClass } from './register-class';
 import { registerCreateWindow } from './create-window';
+import { registerWindowText } from './window-text';
+import { registerShowWindow } from './show-window';
+import { registerWindowPosition } from './window-position';
 import { registerMessage } from './message';
 import { registerWndProc } from './wndproc';
 import { registerHooks } from './hooks';
@@ -16,6 +19,7 @@ import { registerMenu } from './menu';
 import { registerResource } from './resource';
 import { registerLoadImage } from './load-image';
 import { registerCursor } from './cursor';
+import { registerDesktopWindow } from './desktop-window';
 import { registerDrawState } from './draw-state';
 import { registerMdi } from './mdi';
 import { registerIcon } from './icon';
@@ -28,6 +32,7 @@ import { registerTextOutput } from './text-output';
 import { registerScroll } from './scroll';
 import { registerFocus } from './focus';
 import { registerMisc } from './misc';
+import { registerDesktops } from './desktops';
 import { registerDisplaySettings } from './display-settings';
 import { registerSystemParameters } from './system-parameters';
 import { registerScrollWindow } from './scroll-window';
@@ -36,6 +41,9 @@ import { registerAccelerators } from './accelerators';
 import { registerDdeml } from './ddeml';
 import { registerInputState } from './input-state';
 import { registerSystemMetrics } from './system-metrics';
+import { registerCaret } from './caret';
+import { registerMonitors } from './monitors';
+import { registerWindowOrder } from './window-order';
 import { registerClipboard } from './clipboard';
 
 export type { WindowInfo, WndClassInfo } from './types';
@@ -43,6 +51,9 @@ export type { WindowInfo, WndClassInfo } from './types';
 export function registerUser32(emu: Emulator): void {
   registerRegisterClass(emu);
   registerCreateWindow(emu);
+  registerWindowPosition(emu);
+  registerShowWindow(emu);
+  registerWindowText(emu);
   registerMessage(emu);
   registerWndProc(emu);
   registerHooks(emu);
@@ -68,9 +79,13 @@ export function registerUser32(emu: Emulator): void {
   registerScroll(emu);
   registerFocus(emu);
   registerMisc(emu);
+  registerDesktops(emu);
   registerSystemParameters(emu);
   registerSystemMetrics(emu);
   registerClipboard(emu);
+  registerCaret(emu);
+  registerMonitors(emu);
+  registerWindowOrder(emu);
   registerComboBoxInfo(emu);
   registerDragDetect(emu);
   registerScrollWindow(emu);
@@ -78,5 +93,6 @@ export function registerUser32(emu: Emulator): void {
   registerAccelerators(emu);
   registerInputState(emu);
   registerDdeml(emu);
+  registerDesktopWindow(emu);
   registerForeignWindows(emu); // last
 }

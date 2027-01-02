@@ -114,8 +114,6 @@ export function registerCrtMisc(emu: Emulator): void {
     memory.writeCString(to, (signed && base === 10 ? value | 0 : value >>> 0).toString(base));
     return to;
   };
-  crt.register('_itoa', 0, toText(true));
-  crt.register('_ltoa', 0, toText(true));
   crt.register('wcstod', 0, () => {
     const at = emu.readArg(0), end = emu.readArg(1);
     const [all, , number] = /^(\s*)([+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?)?/.exec(memory.readUTF16String(at))!;
@@ -165,11 +163,6 @@ export function registerCrtMisc(emu: Emulator): void {
   };
   crt.register('_strlwr', 0, changeCase(0x41, 0x61));
   crt.register('_strupr', 0, changeCase(0x61, 0x41));
-  crt.register('_strset', 0, () => {
-    const at = emu.readArg(0);
-    for (let i = at; memory.readU8(i); i++) memory.writeU8(i, emu.readArg(1) & 0xFF);
-    return at;
-  });
   crt.register('wcspbrk', 0, () => {
     const at = emu.readArg(0), wanted = memory.readUTF16String(emu.readArg(1));
     const found = [...Array(memory.readUTF16String(at).length).keys()].find(i => wanted.includes(String.fromCharCode(memory.readU16(at + i * 2))));

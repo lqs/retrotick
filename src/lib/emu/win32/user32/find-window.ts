@@ -1,17 +1,17 @@
+import { classNameOf } from './_helpers';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
 import { WS_CHILD } from '../types';
 
 export function isWindow(emu: Emulator, hwnd: number): boolean {
   if (emu.handles.getType(hwnd) === 'window') return true;
-  // Windows of other programs, as handed out by EnumWindows
-  return !!hwnd && !!emu.processRegistry?.getWindowList().some(w => w.hwnd === hwnd);
+  return !!(emu.session.foreignWindow(emu, hwnd) ?? emu.processRegistry?.win16Window(hwnd));
 }
 
 /** Visible itself, and not inside a hidden parent */
 export function isWindowVisible(emu: Emulator, hwnd: number): boolean {
   let wnd = emu.handles.get<WindowInfo>(hwnd);
-  if (!wnd) return !!emu.processRegistry?.getWindowList().some(w => w.hwnd === hwnd && w.visible);
+  if (!wnd) return false;
   while (wnd) {
     if (!wnd.visible) return false;
     if (!(wnd.style & WS_CHILD)) return true;
@@ -22,6 +22,8 @@ export function isWindowVisible(emu: Emulator, hwnd: number): boolean {
 
 /** Child windows of a parent; the top-level windows for 0 */
 export function childrenOf(emu: Emulator, parent: number): number[] {
+  const stacked = parent ? emu.handles.get<WindowInfo>(parent)?.childList : null;
+  if (stacked) return stacked.filter(hwnd => { const wnd = emu.handles.get<WindowInfo>(hwnd); return !!wnd && !!(wnd.style & WS_CHILD); });
   return emu.handles.findByType<WindowInfo>('window')
     .filter(([, w]) => (w.style & WS_CHILD ? w.parent : 0) === parent)
     .map(([hwnd]) => hwnd);
@@ -42,7 +44,7 @@ export function registerFindWindow(emu: Emulator): void {
     const title = titlePtr ? read(titlePtr).toUpperCase() : null;
     return windows.find(hwnd => {
       const wnd = emu.handles.get<WindowInfo>(hwnd)!;
-      return (className === null || wnd.classInfo.className.toUpperCase() === className)
+      return (className === null || classNameOf(wnd).toUpperCase() === className)
         && (title === null || (wnd.title ?? '').toUpperCase() === title);
     }) ?? 0;
   };

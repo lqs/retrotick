@@ -49,7 +49,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `ne-resources.ts` — resources of Win16 programs and libraries
 - `frame-dc.ts` — GetWindowDC: drawing on the frame and menu bar of the main window
 - `emu-window.ts` — DC management, canvas setup, SEH dispatch, resource loading
-- `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks
+- `dos/` — DOS and BIOS services (INT 21h etc.) and the PC devices for MZ/COM executables. `process.ts` holds EXEC/exit/TSR, `mcb.ts` the conventional memory blocks, `country.ts` the country services. Tables that DOS gives to programs belong into the ROM area (`bios-rom.ts`), never into `allocHeap`, which is the program's own memory here
 - `system-files.ts` — files that come with the emulated PC (`public/dos/`). DPMI is not emulated: DJGPP programs start the real `C:\CWSDPMI.EXE`, which runs inside v86
 - `start-program.ts` — starting another program (CreateProcess, WinExec, LoadModule), with the libraries of its folder
 - `session.ts` — what the programs of one desktop share: windows, messages, named objects and named memory
@@ -57,16 +57,21 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `short-names.ts` — the 8.3 names that DOS and Win16 programs see for long file names
 - `ini-files.ts` (with `src/lib/ini-text.ts`) — INI files for Win16 and Win32
 - `text-encoding.ts` — ANSI code pages; `rect-list.ts` — lists of boxes
-- `window-surface.ts` — several DCs on one canvas, and which part of a window shows; `update-area.ts` — what a window has to repaint (never set `needsPaint` directly)
+- `window-surface.ts` — several DCs on one canvas, and which part of a window shows (`isOnSurface` tells window DCs from memory DCs, which draw on the canvas of their bitmap); `update-area.ts` — what a window has to repaint (never set `needsPaint` directly), and LockWindowUpdate
+- `window-canvas.ts` — contexts of window canvases: in memory for GDI programs, which read pixels back all the time, on the graphics processor for programs with OpenGL or DirectX. Get them with `windowContext`, never with `getContext`
 - `code-page.ts` — choosing the ANSI code page from a program's or DLL's text
+- `pointer-hold.ts` — notices programs that keep putting the pointer back (mouse look); the page then locks the mouse at a click
 - `key-translation.ts` — scan codes, virtual keys and characters, for Win16 and Win32
+- `process-registry.ts` — the programs that run, for the process functions (`win32/system-information.ts`, `psapi.ts`); ending one
+- `common-dialogs.ts` — what the common dialogs (`win32/comdlg/`) ask the page to show (`src/components/dialogs/`, `win2k/FileDialog.tsx`)
+- `atom-table.ts`, `format-float.ts` — as their names say
 - `cp437.ts` — CP437 (DOS) character encoding table
 - `format.ts` — Formatting utilities
 
 **Windows API Stubs** (`src/lib/emu/win32/`): Modular — subdirectories per major DLL, files per functional area:
-- `kernel32/` — threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, query-memory (VirtualQuery), date-picture, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
-- `user32/` — accelerators, char-types, clipboard, control-colors (WM_CTLCOLOR*), create-window, cursor, ddeml (DDE between programs; `exchange.ts` is shared through the session), display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, status-bar, system-metrics, text, text-output, timer, toolbar, window-long, wndproc
-- `gdi32/` — clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, mask-blt, metafile (WMF; `emf-*.ts` enhanced metafiles), palette, path (`path-shape.ts` outlines), pen-line, region, scaling (mapping modes: wrap a handler that draws in `scaled`), select, text, text-out
+- `kernel32/` — open-process, version-info, enum-formats, threads (DllMain hears of them), atom, builtin-modules, console, create-process, env, file, file-mapping, format-message, heap, locale, locale-info, locale-names, module, number-format, process, profile, query-memory (VirtualQuery), date-picture, replace-file, resource, search-path, slim-locks, string, sync, sysinfo, temp-file, text-mapping, threadpool, tls, virtual-memory, waits
+- `user32/` — desktops, desktop-window, monitors, window-position, window-order, show-window, child-frame, window-text, caret, menu-pictures, edit-keys, edit-positions, paint-into (controls on a picture of the program), rich-edit (for programs without RICHED20.DLL; `src/lib/rtf.ts`), accelerators, char-types, clipboard, control-colors (WM_CTLCOLOR*), create-window, cursor, ddeml (DDE between programs; `exchange.ts` is shared through the session), display-settings, dialog, dialog-keys (IsDialogMessage), drag-detect, find-window, focus, foreign-windows (of other programs), hooks, icon, input, list-view, mdi, menu, message, misc, owner-drawn-list, paint, rect, register-class, resource, scroll, scroll-bars, stacking, static-images, status-bar, system-metrics, text, text-output, timer, toolbar, window-long, wndproc
+- `gdi32/` — figures and draw-figures (shapes without anti-aliasing), paint-layers, flood-fill, text-metrics, symbol-fonts, clip, region-shape, bitmap, brush, dib-colors, monochrome, set-dibits, dc, draw, font-resource, glyphs, mask-blt, metafile (WMF; `emf-*.ts` enhanced metafiles), palette, path (`path-shape.ts` outlines), pen-line, region, scaling (mapping modes: wrap a handler that draws in `scaled`), select, text, text-out
 - `advapi32.ts` — registry, security
 - `comctl32.ts` — common controls
 - `comdlg32.ts` — common dialogs; `file-dialog.ts` — IFileOpenDialog and IFileSaveDialog; `file-picker.ts` — what both use; `shell-item.ts` — IShellItem
@@ -77,14 +82,15 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `ddraw/` — DirectDraw 1–7: surfaces, blits, palettes, flips (`display.ts` shows the picture and times the frames)
 - `d3d/` — Direct3D up to version 6 (IDirect3D3): `process-vertices.ts` and `lighting.ts` transform and light in software, then `gpu.ts` and `gpu-*.ts` draw with WebGL2, or `rasterizer.ts` where that is missing. The pixels of a surface are in memory or in its `picture` on the graphics processor; call `beforeAccess` before reading them and `pixelsChanged` after writing
 - `d3d9/` — Direct3D 9 on WebGL2: `device.ts` and `methods-*.ts` are the interface, `renderer.ts` draws, `shader-*.ts` translate shader bytecode to GLSL, `fixed-function.ts` writes shaders for programs without their own. Pictures are stored first line first, as Direct3D has them
-- `dsound/` — DirectSound buffers mixed into Web Audio
+- `dsound/` — DirectSound buffers mixed into Web Audio: `mixer.ts` mixes the next moments again and again, because programs write into a buffer until shortly before it is heard; `output.ts` lets a worklet replace sound that is not heard yet
 - `dinput/` — DirectInput keyboard and mouse
 - `amstream/` — films (AVI: Cinepak, RLE, Video 1) played through the multimedia streaming interfaces
-- `mci/` — `mciSendCommand` and `mciSendString` (`command-strings.ts`); devices for films and sound files (`media.ts`), and the sequencer, which plays MIDI files through `src/lib/midi/`, a General MIDI and GS synthesizer whose sounds are all computed, in workers (`sound-store.ts`). Real instruments (`real-tones.ts`) are added up from partials and noise (`additive.ts`) by the levels in `public/midi/instruments.json` (`measured.ts` explains them); the others come from formulas (`tones.ts`, `waves.ts`)
+- `mci/` — `mciSendCommand` and `mciSendString` (`command-strings.ts`); devices for films and sound files (`media.ts`), and the sequencer, which plays MIDI files through `src/lib/midi/`
+- `src/lib/midi/` — a General MIDI and GS synthesizer without samples: `synth.ts` plays buffers that workers compute (`sound-store.ts`, `sounds.ts`). `tone-map.ts` says which instrument a program is (a tone is `program + 128 * variation`), `real-tones.ts` and `variations.ts` build acoustic instruments from physical models, `tones.ts` synthesizers from formulas. `models.ts` turns the constants in `public/midi/instruments.json` (stiffness, damping, place of the stroke, resonances of the body…) into partials and noise, `additive.ts` renders them; models of their own: `bars.ts`, `pipes.ts`, `electric-keys.ts`, `voices.ts`, `sitar.ts`, `collisions.ts` (shakers, guiro, whistle). `drum-sets.ts` says which drum is on which key; `percussion.ts`, `gliding.ts` and `sound-effects.ts` compute what moves in pitch. `voicing.ts` balances the registers, `LEVELS` in `tone-map.ts` and the gains of the drums the loudness; measure again after changing a sound
 - `com-object.ts`, `com-class.ts` — COM objects implemented here
 - `ole32.ts`, `ole/` — COM/OLE: compound files, storages, streams, monikers, class objects (`class-objects.ts`, those of programs, of libraries in the registry, and our own)
 - `oleaut32.ts`, `automation/` — BSTR, VARIANT, DECIMAL, number and date formats, safe arrays, type libraries, error info, the standard font and picture objects. The Visual Basic runtime stops looking for functions here at the first one that is missing
-- `crt/` — parts of the C runtime: files, time
+- `crt/` — parts of the C runtime: files, time, strings, mbstring, arguments, threads
 - `property-sheet.ts`, `image-list.ts`, `shell-namespace.ts`, `hhctrl.ts`, `lz32.ts`, `sid.ts` — as their names say
 - `setupapi.ts` — INF files (`src/lib/inf-text.ts` reads them, `inf-install.ts` copies files and changes the registry)
 - `unsupported.ts` — functions that only report that they are not there
@@ -97,7 +103,7 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 - `open-file.ts` — OpenFile, _lopen and _lcreat
 - `kernel/` — atom, dos, error, file, generic-thunks, load-library, local-heap, memory, misc, module, profile, registry, resource, string, task
 - `shared.ts` — functions that Win16 and Win32 have in common are written once, for Win32; its tables say how the arguments are widened. `shared-gdi.ts` and `user/shared-user.ts` list them. Write a function of its own for Win16 only when it calls the program back or has another structure (`gdi-structures.ts`)
-- `user/` — destroy-window, dialog, dialog-box (creation from templates), dialog-messages, directory-listing, edit-messages, icon, list-messages, mdi-messages, message, message-receiver, misc, modal-dialog, paint, pending-paint, rect, resource, system-classes, window, window-words
+- `user/` — destroy-window, dialog, dialog-box (creation from templates), dialog-messages, directory-listing, placement, edit-messages, icon, list-messages, mdi-messages, message, message-receiver, misc, modal-dialog, paint, pending-paint, rect, resource, system-classes, window, window-words
 - `gdi.ts` — the rest of the graphics device interface
 - `shell.ts`, `commdlg.ts`, `commctrl.ts`, `mmsystem.ts`, `keyboard.ts`, `ddeml.ts`, `win87em.ts`
 - `lzexpand.ts`, `sound.ts`, `ver.ts`, `sconfig.ts` (Workgroup Security)
@@ -105,6 +111,8 @@ An API handler that calls guest code as its last step should use `emu.tailCallWn
 **UI Components** (`src/components/`): Display components per resource type. `win2k/` contains 24 widgets mimicking Windows 2000 UI (Window, Button, Edit, ListBox, ListView, TreeView, ComboBox, TabControl, MenuBar, Taskbar, MessageBox, etc.). `EmulatorView.tsx` renders emulated programs via Canvas + HTML controls. `ConsoleView.tsx` shows DOS programs and Win32 consoles; `console-text.ts` draws their text with the bitmap font of a PC. `full-screen.ts` shows a program on the whole screen when the user presses the button in its title bar, with the mouse locked (`locked-pointer.ts`). `App.tsx` manages the desktop, taskbar, and multi-window state.
 
 **Welcome window**: `WelcomeWindow.tsx` shows the programs of `src/lib/example-programs.ts`; the chosen ones are downloaded to the desktop with one button, and a click on one that is there starts it. They are on static.retrotick.com under `apps/`, as `<id>.bin` (made by `scripts/pack-program.mjs`, read by `src/lib/tar.ts`) and `<id>.png`. Everything that opens a stored file goes through `src/lib/open-program.ts`.
+
+**Media player**: `MediaPlayerWindow.tsx` plays files that are opened on the desktop. `src/lib/media/playback.ts` chooses what plays them: the MIDI synthesizer, the film decoders of `amstream/`, or the browser.
 
 **Files from the user**: `src/lib/dropped-files.ts` stores what is dropped on the desktop or a folder; an `.iso` becomes a folder (`disc-image.ts`).
 

@@ -2,7 +2,7 @@ import type { Emulator } from '../../emulator';
 import { leadByteRanges } from '../../memory';
 import * as T from '../types';
 
-const FRAME = 4, CAPTION = 18, MENU = 19;
+const FRAME = 4, CAPTION = 19, MENU = 19;
 
 /** Sizes of the parts of windows, in the look that the desktop has */
 const METRICS: Record<number, number> = {

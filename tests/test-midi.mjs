@@ -8,9 +8,11 @@ import { parseMidiFile } from '../src/lib/midi/smf.ts';
 import { MidiPlayer } from '../src/lib/midi/player.ts';
 import { Sequencer } from '../src/lib/emu/win32/mci/sequencer.ts';
 import { readPublicFile } from '../src/lib/emu/public-files.ts';
-import { Measurements } from '../src/lib/midi/measured.ts';
+import { Models } from '../src/lib/midi/models.ts';
 import { computeSound, soundOfDrum, soundOfTone } from '../src/lib/midi/sounds.ts';
-import { TONES } from '../src/lib/midi/tones.ts';
+import { findDrum } from '../src/lib/midi/drum-sets.ts';
+import { findTone, PROGRAMS, toneId, TONES } from '../src/lib/midi/tone-map.ts';
+import { Parts } from '../src/lib/midi/parts.ts';
 import { RATE } from '../src/lib/midi/waves.ts';
 import { stretchBlt } from '../src/lib/emu/stretch.ts';
 
@@ -65,13 +67,37 @@ ready();
 await new Promise(done => setTimeout(done, 10));
 eq([slow.playing, sent.at(-1)], [false, 'silence'], 'stopped before it started');
 
-const measurements = new Measurements(JSON.parse(new TextDecoder().decode(await readPublicFile('midi/instruments.json'))));
+const models = new Models(JSON.parse(new TextDecoder().decode(await readPublicFile('midi/instruments.json'))));
 const isSound = wave => !!wave && [wave.data, ...(wave.right ? [wave.right] : [])].every(data =>
   data.every(Number.isFinite) && data.some(v => Math.abs(v) > 0.05) && data.every(v => Math.abs(v) < 4));
-const tones = TONES.map((tone, program) => tone.map((_, layer) => computeSound(soundOfTone(program, layer, 60, 100), measurements)));
-eq(TONES.length, 128, 'all General MIDI instruments');
-eq(tones.flatMap((waves, i) => (waves.every(isSound) ? [] : [i])), [], 'every instrument sounds');
-eq(Array.from({ length: 47 }, (_, i) => i + 35).filter(key => !isSound(computeSound(soundOfDrum(0, key, 100), measurements))), [], 'every drum sounds');
+const ids = Object.keys(TONES).map(Number), tones = Object.fromEntries(ids.map(id => [id, TONES[id].map((_, layer) => computeSound(soundOfTone(id, layer, 60, 100), models))]));
+eq(Array.from({ length: PROGRAMS }, (_, i) => i).filter(program => !TONES[program]), [], 'all General MIDI instruments');
+eq(ids.filter(id => !tones[id].every(isSound)).map(id => [id % PROGRAMS, id >> 7]), [], 'every instrument and variation sounds');
+eq(ids.length - PROGRAMS, 94, 'number of variations');
+
+// The bank counts for the next program change, and an empty place falls back to a tone of the same family
+eq([findTone(24, 8), findTone(24, 9), findTone(24, 20), findTone(24, 40), findTone(24, 7), findTone(24, 127)].map(id => id >> 7), [8, 8, 16, 32, 0, 0], 'variations that are missing');
+const parts = new Parts(), chosen = (...messages) => { for (const message of messages) parts.send(message); return [parts.all[0].tone % PROGRAMS, parts.all[0].tone >> 7]; };
+eq([chosen([0xB0, 0, 8], [0xC0, 24]), chosen([0xB0, 0, 16]), chosen([0xC0, 25])], [[24, 8], [24, 8], [25, 16]], 'bank select waits for the program change');
+eq(parts.send([0xF0, 0x7E, 0x7F, 9, 1, 0xF7]), true, 'General MIDI on is a reset');
+eq(chosen([0xB0, 0, 8], [0xC0, 24]), [24, 0], 'General MIDI has no variations');
+eq([parts.send([0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7F, 0, 0x41, 0xF7]), chosen([0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0, 8, 24, 0x0F, 0xF7])], [true, [24, 8]], 'a system exclusive message chooses a variation');
+parts.send([0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0x15, 2, 0x18, 0xF7]);
+eq([0, 9].map(i => parts.all[i].drums), [true, true], 'a second part for the drums');
+parts.send([0xF0, 0x7E, 0x7F, 9, 3, 0xF7]);
+eq([chosen([0xB0, 0, 121], [0xB0, 32, 0], [0xC0, 24]), parts.all[0].drums], [[24, 0], false], 'melody bank of General MIDI 2');
+chosen([0xB0, 0, 120], [0xC0, 0]);
+eq(parts.all[0].drums, true, 'drum bank of General MIDI 2');
+const judged = new Map(), drumSounds = (program, key) => {
+  const drum = findDrum(program, key);
+  if (!judged.has(drum)) judged.set(drum, isSound(computeSound(soundOfDrum(program, key, 100), models)));
+  return judged.get(drum);
+};
+const silentDrums = (program, from, to) => Array.from({ length: to - from + 1 }, (_, i) => i + from).filter(key => findDrum(program, key) && !drumSounds(program, key));
+const missingDrums = (program, from, to) => Array.from({ length: to - from + 1 }, (_, i) => i + from).filter(key => !findDrum(program, key));
+for (const program of [0, 8, 16, 24, 25, 32, 40, 48, 127]) eq([missingDrums(program, 35, 81), silentDrums(program, 27, 108)], [[], []], `every drum of set ${program} sounds`);
+eq([missingDrums(56, 47, 84), silentDrums(56, 27, 108)], [[], []], 'every sound effect sounds');
+for (const program of [0, 52, 75, 104, 107, 116, toneId(4, 24), toneId(14, 8)]) eq([36, 48, 72, 84, 96].filter(key => !TONES[program].every((_, layer) => isSound(computeSound(soundOfTone(program, layer, key, 100), models)))), [], `instrument ${program} sounds over the whole keyboard`);
 /** Strength of a frequency in the first second of a sound */
 const strength = ({ data }, hz) => {
   let re = 0, im = 0;
@@ -87,10 +113,17 @@ const seam = ({ data, loopStart }) => {
   for (let i = start + 1; i < data.length; i++) largest = Math.max(largest, Math.abs(data[i] - data[i - 1]));
   return Math.abs(data[start] - data[data.length - 1]) / largest;
 };
-eq(tones.flat().filter(wave => wave.loopStart && seam(wave) > 1.05).length, 0, 'loops have no seam');
-const [soft, loud] = [30, 120].map(velocity => computeSound(soundOfTone(56, 0, 60, velocity), measurements));
-const brightness = wave => strength(wave, wave.hz * 8) / strength(wave, wave.hz);
+eq(Object.values(tones).flat().filter(wave => wave.loopStart && seam(wave) > 1.05).length, 0, 'loops have no seam');
+// A tube that is blown has to find its pitch by itself
+for (const program of [75, 76, 77, 78]) {
+  const [wave] = tones[program], cents = 1200 * Math.log2(wave.hz / 261.63);
+  eq([Math.abs(cents) < 15, strength(wave, wave.hz) > 10 * strength(wave, wave.hz * 1.06)], [true, true], `pipe ${program} is in tune`);
+}
+const [soft, loud] = [30, 120].map(velocity => computeSound(soundOfTone(56, 0, 60, velocity), models));
+const brightness = wave => strength(wave, wave.hz * 12) / strength(wave, wave.hz);
 eq(brightness(loud) > 2 * brightness(soft), true, 'a trumpet is brighter when it is played louder');
+const [gentle, hard] = [30, 120].map(velocity => computeSound(soundOfTone(4, 0, 48, velocity), models)), bark = wave => strength(wave, wave.hz * 3) / strength(wave, wave.hz);
+eq(bark(hard) > 2 * bark(gentle), true, 'an electric piano barks when it is struck hard');
 
 const LENGTH = 1, POSITION = 2, MODE = 4, STOP = 525, PLAY = 526, PAUSE = 529, SONGPTR = 0x4001, TO = 8;
 const sequencer = Sequencer.open({ halted: false }, file.buffer);

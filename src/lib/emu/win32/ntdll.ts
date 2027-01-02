@@ -1,219 +1,10 @@
 import type { Emulator } from '../emulator';
+import { programOf } from './kernel32/open-process';
+import { registerSystemInformation } from './system-information';
 
 export function registerNtdll(emu: Emulator): void {
   const ntdll = emu.registerDll('NTDLL.DLL');
-
-  let peakCommitment = 0; // pages
-
-  const FILETIME_PER_MS = 10000;
-  const writeTime = (address: number, ms: number): void => {
-    const time = Math.floor(ms * FILETIME_PER_MS);
-    emu.memory.writeU32(address, time >>> 0);
-    emu.memory.writeU32(address + 4, Math.floor(time / 0x100000000));
-  };
-  const cpuTimes = (): { idle: number; busy: number } =>
-    (emu._v86Runtime as { cpuTimes?: () => { idle: number; busy: number } } | null)?.cpuTimes?.()
-      ?? { idle: performance.now(), busy: 0 };
-
-  // VerSetConditionMask(ULONGLONG conditionMask, DWORD typeMask, BYTE condition)
-  // ULONGLONG = 8 bytes on stack, so total stackBytes = 8+4+4 = 16 (nArgs=4)
-  ntdll.register('VerSetConditionMask', 4, () => {
-    // Returns a 64-bit condition mask in EDX:EAX
-    // Just return a non-zero value so the caller can use it
-    emu.cpu.reg[0] = 1; // EAX (low)
-    emu.cpu.reg[2] = 0; // EDX (high)
-    return 1;
-  });
-
-  // VerifyVersionInfoW/A: check OS version — pretend we match
-  emu.apiDefs.set('KERNEL32.DLL:VerifyVersionInfoW', { handler: () => 1, stackBytes: 4 * 4 });
-  emu.apiDefs.set('KERNEL32.DLL:VerifyVersionInfoA', { handler: () => 1, stackBytes: 4 * 4 });
-
-  ntdll.register('NtQuerySystemInformation', 4, () => {
-    const infoClass = emu.readArg(0);
-    const bufPtr = emu.readArg(1);
-    const bufLen = emu.readArg(2);
-    const retLenPtr = emu.readArg(3);
-    console.log(`[NTDLL] NtQuerySystemInformation class=${infoClass} buf=0x${bufPtr.toString(16)} len=${bufLen} retLenPtr=0x${retLenPtr.toString(16)}`);
-
-    if (infoClass === 5) { // SystemProcessInformation
-      // SYSTEM_PROCESS_INFORMATION is 0xB8 bytes on Win2000+ (32-bit)
-      // followed by NumberOfThreads * SYSTEM_THREAD_INFORMATION (0x40 each)
-      const ENTRY_SIZE = 0xB8;
-      const THREAD_SIZE = 0x40;
-      // Process list: prefer the real ring3 kernel's process table (true
-      // concurrent processes with their own address spaces), else the shared
-      // registry, else just this emulator.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const krt = emu._v86Runtime as any;
-      let procs;
-      if (krt && Array.isArray(krt.procs)) {
-        // Collapse threads to processes (kernel models each thread as a KProc
-        // sharing a pid); count threads per pid; skip zombies.
-        const byPid = new Map<number, { pid: number; name: string; threadCount: number; basePriority: number; handleCount: number; workingSetSize: number; cpuTime: number }>();
-        for (const p of krt.procs) {
-          if (p.state === 'zombie') continue;
-          const ex = byPid.get(p.pid);
-          if (ex) { ex.threadCount++; ex.cpuTime += p.cpuMs; continue; }
-          const name = (p.emu?.exeName) || 'process.exe';
-          byPid.set(p.pid, { pid: p.pid, name, threadCount: 1, basePriority: 8, handleCount: p.emu?.handles?.size?.() ?? 0, workingSetSize: 0x100000, cpuTime: p.cpuMs });
-        }
-        procs = [...byPid.values()];
-        // Synthesize a System Idle Process so the list looks like a real machine.
-        procs.unshift({ pid: 0, name: 'System Idle Process', threadCount: 1, basePriority: 0, handleCount: 0, workingSetSize: 0x1000, cpuTime: cpuTimes().idle });
-      } else {
-        procs = emu.processRegistry
-          ? emu.processRegistry.getProcessList()
-          : [{ pid: emu.pid || 1234, name: emu.exeName, threadCount: 1, basePriority: 8, handleCount: emu.handles.size(), workingSetSize: (emu.heapPtr - emu.heapBase + emu.virtualPtr - emu.virtualBase) || 0, cpuTime: emu.cpuTimeMs }];
-      }
-      // Calculate total size: each process entry + 1 thread each + string data
-      let strDataSize = 0;
-      for (const p of procs) strDataSize += (p.name.length + 1) * 2;
-      const totalSize = procs.length * (ENTRY_SIZE + THREAD_SIZE) + strDataSize;
-
-      if (retLenPtr) emu.memory.writeU32(retLenPtr, totalSize);
-      if (bufLen < totalSize) return 0xC0000004; // STATUS_INFO_LENGTH_MISMATCH
-
-      const strArea = bufPtr + procs.length * (ENTRY_SIZE + THREAD_SIZE);
-      let off = 0;
-      let strOff = 0;
-
-      for (let idx = 0; idx < procs.length; idx++) {
-        const proc = procs[idx];
-        const pAddr = bufPtr + off;
-        // Zero out entry + 1 thread
-        for (let i = 0; i < ENTRY_SIZE + THREAD_SIZE; i += 4) emu.memory.writeU32(pAddr + i, 0);
-        // NextEntryOffset (0 for last)
-        const isLast = idx === procs.length - 1;
-        emu.memory.writeU32(pAddr + 0x00, isLast ? 0 : ENTRY_SIZE + THREAD_SIZE);
-        emu.memory.writeU32(pAddr + 0x04, proc.threadCount); // NumberOfThreads
-        // ImageName UNICODE_STRING at offset 0x38
-        if (proc.name) {
-          const nameBytes = proc.name.length * 2;
-          const namePtr = strArea + strOff;
-          for (let i = 0; i < proc.name.length; i++) emu.memory.writeU16(namePtr + i * 2, proc.name.charCodeAt(i));
-          emu.memory.writeU16(namePtr + nameBytes, 0);
-          emu.memory.writeU16(pAddr + 0x38, nameBytes); // Length
-          emu.memory.writeU16(pAddr + 0x3A, nameBytes + 2); // MaximumLength
-          emu.memory.writeU32(pAddr + 0x3C, namePtr); // Buffer pointer
-          strOff += nameBytes + 2;
-        }
-        emu.memory.writeU32(pAddr + 0x40, proc.basePriority); // BasePriority (0x40)
-        emu.memory.writeU32(pAddr + 0x44, proc.pid); // UniqueProcessId (0x44)
-        emu.memory.writeU32(pAddr + 0x4C, proc.handleCount); // HandleCount (0x4C)
-        emu.memory.writeU32(pAddr + 0x68, proc.workingSetSize); // WorkingSetSize (0x68)
-        // UserTime at offset 0x28 (LARGE_INTEGER, units of 100ns)
-        const userTime100ns = Math.floor(proc.cpuTime * 10000);
-        emu.memory.writeU32(pAddr + 0x28, userTime100ns & 0xFFFFFFFF); // low DWORD
-        emu.memory.writeU32(pAddr + 0x2C, (userTime100ns / 0x100000000) >>> 0); // high DWORD
-
-        // Fill SYSTEM_THREAD_INFORMATION (0x40 bytes) after process entry
-        const tAddr = pAddr + ENTRY_SIZE;
-        // Thread UserTime at offset 0x08
-        emu.memory.writeU32(tAddr + 0x08, userTime100ns & 0xFFFFFFFF);
-        emu.memory.writeU32(tAddr + 0x0C, (userTime100ns / 0x100000000) >>> 0);
-        // CLIENT_ID at offset 0x20: UniqueProcess (PID) + UniqueThread (TID)
-        emu.memory.writeU32(tAddr + 0x20, proc.pid);       // UniqueProcess
-        emu.memory.writeU32(tAddr + 0x24, proc.pid + 1);   // UniqueThread
-        // BasePriority at offset 0x2C
-        emu.memory.writeU32(tAddr + 0x2C, proc.basePriority);
-
-        off += ENTRY_SIZE + THREAD_SIZE;
-      }
-
-      return 0; // STATUS_SUCCESS
-    }
-
-    if (infoClass === 8) { // SystemProcessorPerformanceInformation
-      // SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: 48 bytes per CPU
-      // struct { LARGE_INTEGER IdleTime, KernelTime, UserTime, DpcTime, InterruptTime; ULONG InterruptCount; }
-      if (retLenPtr) emu.memory.writeU32(retLenPtr, 48);
-      if (bufLen >= 48) {
-        for (let i = 0; i < 48; i += 4) emu.memory.writeU32(bufPtr + i, 0);
-        const { idle, busy } = cpuTimes();
-        writeTime(bufPtr + 0, idle);  // IdleTime
-        writeTime(bufPtr + 8, idle);  // KernelTime, which includes the idle time
-        writeTime(bufPtr + 16, busy); // UserTime
-      }
-      return 0;
-    }
-
-    if (infoClass === 2) { // SystemPerformanceInformation (312 bytes)
-      const size = 312;
-      if (retLenPtr) emu.memory.writeU32(retLenPtr, size);
-      if (bufLen >= size) {
-        for (let i = 0; i < size; i += 4) emu.memory.writeU32(bufPtr + i, 0);
-        // Use browser memory info if available (Chrome performance.memory), else emulator stats
-        const PAGE_SIZE = 4096;
-        const perf: Performance & { memory?: { jsHeapSizeLimit: number; usedJSHeapSize: number; totalJSHeapSize: number } } = globalThis.performance;
-        const mem = perf?.memory;
-        let availablePages: number, committedPages: number, commitLimit: number;
-        let totalPhysPages: number, pagedPoolPages: number, nonPagedPoolPages: number;
-        if (mem && mem.jsHeapSizeLimit) {
-          totalPhysPages = Math.floor(mem.jsHeapSizeLimit / PAGE_SIZE);
-          committedPages = Math.floor(mem.usedJSHeapSize / PAGE_SIZE);
-          commitLimit = Math.floor(mem.totalJSHeapSize / PAGE_SIZE);
-          availablePages = totalPhysPages - committedPages;
-          pagedPoolPages = Math.floor(mem.usedJSHeapSize / PAGE_SIZE / 8);
-          nonPagedPoolPages = Math.floor(pagedPoolPages / 2);
-        } else {
-          const usedHeap = (emu.heapPtr - emu.heapBase) || 0;
-          const usedVirtual = (emu.virtualPtr - emu.virtualBase) || 0;
-          const totalUsed = usedHeap + usedVirtual;
-          totalPhysPages = 65536; // 256 MB
-          committedPages = Math.floor(totalUsed / PAGE_SIZE) || 256;
-          commitLimit = totalPhysPages * 2;
-          availablePages = totalPhysPages - Math.floor(totalUsed / PAGE_SIZE);
-          pagedPoolPages = Math.floor(committedPages / 8) || 1024;
-          nonPagedPoolPages = Math.floor(pagedPoolPages / 2) || 512;
-        }
-        peakCommitment = Math.max(peakCommitment, committedPages);
-        // Offsets from SYSTEM_PERFORMANCE_INFORMATION:
-        emu.memory.writeU32(bufPtr + 0x2C, availablePages);    // AvailablePages
-        emu.memory.writeU32(bufPtr + 0x30, committedPages);    // CommittedPages
-        emu.memory.writeU32(bufPtr + 0x34, commitLimit);       // CommitLimit
-        emu.memory.writeU32(bufPtr + 0x38, peakCommitment);    // PeakCommitment
-        emu.memory.writeU32(bufPtr + 0x70, pagedPoolPages);    // PagedPoolPages
-        emu.memory.writeU32(bufPtr + 0x74, nonPagedPoolPages); // NonPagedPoolPages
-      }
-      return 0;
-    }
-
-    if (infoClass === 21) { // SystemFileCacheInformation (36 bytes)
-      const size = 36;
-      if (retLenPtr) emu.memory.writeU32(retLenPtr, size);
-      if (bufLen >= size) {
-        for (let i = 0; i < size; i += 4) emu.memory.writeU32(bufPtr + i, 0);
-      }
-      return 0;
-    }
-
-    if (infoClass === 0) { // SystemBasicInformation (44 bytes)
-      if (retLenPtr) emu.memory.writeU32(retLenPtr, 44);
-      if (bufLen >= 44) {
-        for (let i = 0; i < 44; i += 4) emu.memory.writeU32(bufPtr + i, 0);
-        const perf0: Performance & { memory?: { jsHeapSizeLimit: number } } = globalThis.performance;
-        const mem0 = perf0.memory;
-        const physPages = mem0?.jsHeapSizeLimit ? Math.floor(mem0.jsHeapSizeLimit / 4096) : 65536;
-        emu.memory.writeU32(bufPtr + 0, 0);           // Reserved
-        emu.memory.writeU32(bufPtr + 4, 4096);         // TimerResolution
-        emu.memory.writeU32(bufPtr + 8, 4096);         // PageSize
-        emu.memory.writeU32(bufPtr + 12, physPages);    // NumberOfPhysicalPages
-        emu.memory.writeU32(bufPtr + 16, 1);            // LowestPhysicalPageNumber
-        emu.memory.writeU32(bufPtr + 20, 0x3FFFF);      // HighestPhysicalPageNumber
-        emu.memory.writeU32(bufPtr + 24, 4096);         // AllocationGranularity
-        emu.memory.writeU32(bufPtr + 28, 0x10000);      // MinimumUserModeAddress
-        emu.memory.writeU32(bufPtr + 32, 0x7FFEFFFF);   // MaximumUserModeAddress
-        emu.memory.writeU32(bufPtr + 36, 1);            // ActiveProcessorsAffinityMask
-        emu.memory.writeU8(bufPtr + 40, 1);             // NumberOfProcessors
-      }
-      return 0;
-    }
-
-    // Default: return STATUS_NOT_IMPLEMENTED
-    if (retLenPtr) emu.memory.writeU32(retLenPtr, 0);
-    return 0xC0000001;
-  });
+  registerSystemInformation(emu);
 
   // _chkstk: stack probe — EAX = bytes to allocate on stack
   // Probes pages and adjusts ESP; special calling convention
@@ -450,12 +241,13 @@ export function registerNtdll(emu: Emulator): void {
     if (handlePtr) emu.memory.writeU32(handlePtr, emu.handles.alloc('thread', {}));
     return 0;
   });
-  ntdll.register('RtlTimeToElapsedTimeFields', 2, () => {
-    const outPtr = emu.readArg(1);
-    if (outPtr) {
-      // TIME_FIELDS: 8 USHORTs = 16 bytes, write zeroes
-      for (let i = 0; i < 16; i += 2) emu.memory.writeU16(outPtr + i, 0);
-    }
+  ntdll.register('RtlTimeToElapsedTimeFields', 2, () => { // (time, TIME_FIELDS)
+    const time = emu.readArg(0), fields = emu.readArg(1), TICKS_PER_MS = 10000;
+    const ms = (emu.memory.readU32(time) + emu.memory.readI32(time + 4) * 2 ** 32) / TICKS_PER_MS;
+    const part = (unit: number, count: number) => Math.trunc(ms / unit) % count;
+    // Year, Month, Day, Hour, Minute, Second, Milliseconds, Weekday
+    [0, 0, Math.trunc(ms / 86400000), part(3600000, 24), part(60000, 60), part(1000, 60), part(1, 1000), 0]
+      .forEach((value, i) => emu.memory.writeU16(fields + i * 2, value));
     return 0;
   });
 
@@ -495,6 +287,7 @@ export function registerNtdll(emu: Emulator): void {
 
   // NtQueryInformationProcess(ProcessHandle, ProcessInformationClass, ProcessInformation, ProcessInformationLength, ReturnLength) → NTSTATUS
   const STATUS_SUCCESS = 0;
+  const STATUS_INVALID_HANDLE = 0xC0000008;
   const STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
   const ProcessBasicInformation = 0;
   const ProcessDebugPort = 7;
@@ -512,7 +305,8 @@ export function registerNtdll(emu: Emulator): void {
       case ProcessBasicInformation: {
         // PROCESS_BASIC_INFORMATION: 24 bytes
         // { ExitStatus, PebBaseAddress, AffinityMask, BasePriority, UniqueProcessId, InheritedFromUniqueProcessId }
-        const size = 24;
+        const size = 24, program = programOf(emu, hProcess);
+        if (!program) return STATUS_INVALID_HANDLE;
         if (infoLen < size) return STATUS_INFO_LENGTH_MISMATCH;
         const teb = emu.cpu.fsBase;
         const peb = emu.memory.readU32(teb + 0x30);
@@ -520,8 +314,8 @@ export function registerNtdll(emu: Emulator): void {
         emu.memory.writeU32(infoBuf + 4, peb);      // PebBaseAddress
         emu.memory.writeU32(infoBuf + 8, 1);        // AffinityMask
         emu.memory.writeU32(infoBuf + 12, 8);       // BasePriority (NORMAL)
-        emu.memory.writeU32(infoBuf + 16, 1234);    // UniqueProcessId (matches GetCurrentProcessId)
-        emu.memory.writeU32(infoBuf + 20, 0);       // InheritedFromUniqueProcessId
+        emu.memory.writeU32(infoBuf + 16, program.pid);       // UniqueProcessId
+        emu.memory.writeU32(infoBuf + 20, program.parentPid); // InheritedFromUniqueProcessId
         if (retLenPtr) emu.memory.writeU32(retLenPtr, size);
         return STATUS_SUCCESS;
       }

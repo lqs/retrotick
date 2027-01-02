@@ -1,6 +1,6 @@
 import { SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE } from '../types';
 import { activateChild, changeState, isMdiClient, sendTo } from './mdi-client';
-import { invalidate, invalidateTree, placeOf, takePaint, uncover } from '../../update-area';
+import { invalidate, invalidateTree, placeOf, mustPaint, takePaint, uncover } from '../../update-area';
 import { childFromPoint, windowFromPoint } from './window-from-point';
 import { activateWindow, releaseActivation } from './activation';
 import { type Emulator, getNextCascadePos } from '../../emulator';
@@ -13,9 +13,10 @@ import {
   WM_SHOWWINDOW,
   WM_SIZE, WM_PAINT, WM_DESTROY,
   WS_CHILD, WM_MOVE, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
-  CW_USEDEFAULT, WS_POPUP,
+  CW_USEDEFAULT, WS_POPUP, WM_CANCELMODE, WM_ENABLE, WS_DISABLED,
 } from '../types';
 import { promoteOwnedWindow, promoteShownWindow, refreshSecondaryWindow } from './top-level';
+import { isOwnerDrawButton } from '../../emu-render';
 import { prepareCreateStruct, sendCreateMessages } from './create-messages';
 
 /** Extent of windows that leave it to the system: three quarters of the screen */
@@ -96,6 +97,7 @@ export function registerCreateWindow(emu: Emulator): void {
       hMenu,
       extraBytes: new Uint8Array(Math.max(0, cls.cbWndExtra)),
       userData: 0,
+      unicode: cls.unicode,
       ownerThreadId: emu.currentThread?.id,
     };
 
@@ -186,6 +188,7 @@ export function registerCreateWindow(emu: Emulator): void {
       visible: !!(style & 0x10000000), hMenu, // WS_VISIBLE
       extraBytes: new Uint8Array(Math.max(0, cls.cbWndExtra)),
       userData: 0,
+      unicode: cls.unicode ?? !cls.hInstance,
       ownerThreadId: emu.currentThread?.id,
     };
 
@@ -231,229 +234,23 @@ export function registerCreateWindow(emu: Emulator): void {
 
   user32.register('DestroyWindow', 1, () => (destroyWindow(emu, emu.readArg(0)) ? 1 : 0));
 
-  user32.register('ShowWindow', 2, () => {
-    const hwnd = emu.readArg(0);
-    const nCmdShow = emu.readArg(1);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (!wnd) return 0;
-
-    const wasVisible = wnd.visible, place = placeOf(wnd);
-    const SW_HIDE = 0, SW_SHOWNORMAL = 1, SW_SHOWMINIMIZED = 2, SW_MAXIMIZE = 3;
-    const SW_SHOWNOACTIVATE = 4, SW_SHOW = 5, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_SHOWNA = 8, SW_RESTORE = 9;
-    // Nothing happens to a window that is already as it should be, except that it becomes active
-    if (!wasVisible && nCmdShow === SW_HIDE) return 0;
-    if (wasVisible && !wnd.minimized && (nCmdShow === SW_SHOW || nCmdShow === SW_SHOWNA)) {
-      if (nCmdShow === SW_SHOW && !(wnd.style & WS_CHILD)) activateWindow(emu, hwnd);
-      return 1;
-    }
-    const client = emu.handles.get<WindowInfo>(wnd.parent);
-    const command = nCmdShow === SW_MAXIMIZE ? SC_MAXIMIZE
-      : nCmdShow === SW_MINIMIZE || nCmdShow === SW_SHOWMINIMIZED || nCmdShow === SW_SHOWMINNOACTIVE ? SC_MINIMIZE
-        : nCmdShow === SW_RESTORE || nCmdShow === SW_SHOWNORMAL ? SC_RESTORE : 0;
-    if (command && client && isMdiClient(client)) {
-      changeState(emu, client, wnd, command);
-      if (command !== SC_MINIMIZE) activateChild(emu, client, hwnd);
-      return wasVisible ? 1 : 0;
-    }
-    const noActivate = nCmdShow === SW_SHOWNOACTIVATE || nCmdShow === SW_SHOWMINNOACTIVE || nCmdShow === SW_SHOWNA;
-    const isThere = wnd.minimized ? command === SC_MINIMIZE : wnd.maximized ? command === SC_MAXIMIZE : command === SC_RESTORE || nCmdShow === SW_SHOWNOACTIVATE;
-    if (wasVisible && isThere) {
-      if (!(wnd.style & WS_CHILD) && !noActivate && !wnd.minimized) activateWindow(emu, hwnd);
-      return 1;
-    }
-    wnd.visible = nCmdShow !== SW_HIDE;
-
-    // Update minimized/maximized state
-    if (command === SC_MINIMIZE) {
-      wnd.minimized = true; wnd.maximized = false;
-    } else if (nCmdShow === SW_MAXIMIZE) {
-      wnd.maximized = true; wnd.minimized = false;
-    } else if (command === SC_RESTORE || nCmdShow === SW_SHOWNOACTIVATE) {
-      wnd.minimized = false; wnd.maximized = false;
-    }
-
-    promoteShownWindow(emu, hwnd, wnd);
-
-    // When the mainWindow (popup/splash) is hidden, find the next overlapped window to promote
-    if (!wnd.visible && hwnd === emu.mainWindow && (wnd.style & WS_POPUP)) {
-      console.log(`[WND] mainWindow 0x${hwnd.toString(16)} hidden, looking for next overlapped window`);
-      emu.mainWindow = 0;
-      // Find the best overlapped visible window to promote
-      for (const [h, candidate] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-        if (candidate && candidate.visible && candidate.width > 0 && candidate.height > 0
-            && !(candidate.style & WS_CHILD) && !(candidate.style & WS_POPUP)
-            && candidate.wndProc) {
-          console.log(`[WND] Promoting overlapped 0x${h.toString(16)} class="${candidate.classInfo?.className}" as new mainWindow`);
-          emu.promoteToMainWindow(h, candidate);
-          break;
-        }
-      }
-      if (!emu.mainWindow) promoteOwnedWindow(emu, hwnd);
-    }
-
-    // Update canvas size when main window is shown
-    if (wnd.visible && wnd.width > 0 && wnd.height > 0 && hwnd === emu.mainWindow) {
-      const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-      emu.setupCanvasSize(cw, ch);
-      emu.onWindowChange?.(wnd);
-    }
-
-    // Send WM_SHOWWINDOW, WM_SIZE (with client area dims), WM_ACTIVATE
-    if (wnd.visible !== wasVisible) emu.callWndProc(wnd.wndProc, hwnd, WM_SHOWWINDOW, wnd.visible ? 1 : 0, 0);
-    const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-    emu.callWndProc(wnd.wndProc, hwnd, WM_SIZE, 0,
-      ((ch & 0xFFFF) << 16) | (cw & 0xFFFF));
-    if (wnd.visible) {
-      if (!(wnd.style & WS_CHILD) && !noActivate) activateWindow(emu, hwnd);
-      // Mark window as needing paint (WM_PAINT synthesized by GetMessage)
-      if (wasVisible) invalidate(wnd, null, true); else invalidateTree(emu, wnd);
-    } else uncover(emu, wnd, place);
-
-    if (wasVisible && !wnd.visible) releaseActivation(emu, hwnd, wnd);
-
-    // Refresh control overlays when child window visibility changes
-    if (wnd.visible !== wasVisible && hwnd !== emu.mainWindow) {
-      emu.notifyControlOverlays();
-    }
-
-    return wasVisible ? 1 : 0;
-  });
-
   user32.register('UpdateWindow', 1, () => {
     const hwnd = emu.readArg(0);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
 
     // Only send WM_PAINT if window needs repainting
-    if (wnd.needsPaint) {
+    if (mustPaint(emu, wnd)) {
       takePaint(wnd);
       emu.callWndProc(wnd.wndProc, hwnd, WM_PAINT, 0, 0);
     }
     return 1;
   });
 
-  // MoveWindow
-  user32.register('MoveWindow', 6, () => {
-    const hwnd = emu.readArg(0);
-    const x = emu.readArg(1) | 0;
-    const y = emu.readArg(2) | 0;
-    const w = emu.readArg(3);
-    const h = emu.readArg(4);
-    const repaint = emu.readArg(5);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd) {
-      const clamped = clampToMinTrackSize(emu, hwnd, wnd, w, h), place = placeOf(wnd);
-      console.log(`[MoveWindow] hwnd=0x${hwnd.toString(16)} x=${x} y=${y} w=${clamped.w} h=${clamped.h}`);
-      wnd.x = x; wnd.y = y; wnd.width = clamped.w; wnd.height = clamped.h;
-      const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, clamped.w, clamped.h);
-      if (hwnd === emu.mainWindow) {
-        emu.setupCanvasSize(cw, ch);
-      }
-      if (hwnd === emu.mainWindow) emu.onWindowChange?.(wnd);
-      else refreshSecondaryWindow(emu, hwnd);
-      // Send WM_SIZE with client area dimensions
-      const lParam = ((ch & 0xFFFF) << 16) | (cw & 0xFFFF);
-      sendTo(emu, hwnd, WM_SIZE, 0, lParam);
-      // Trigger repaint if requested
-      if (repaint) {
-        invalidateTree(emu, wnd);
-        if (place && placeOf(wnd)?.some((edge, side) => edge !== place[side])) uncover(emu, wnd, place);
-      }
-    }
-    return 1;
-  });
-
-  user32.register('SetWindowPos', 7, () => {
-    const hwnd = emu.readArg(0);
-    const x = emu.readArg(2) | 0;
-    const y = emu.readArg(3) | 0;
-    const cx = emu.readArg(4);
-    const cy = emu.readArg(5);
-    const uFlags = emu.readArg(6);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (!wnd) return 0;
-    const SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOREDRAW = 8, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
-    const SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
-    let sizeChanged = false;
-
-    // Don't let SetWindowPos shrink/reposition the mainWindow to near-zero
-    // (e.g. dialog-based apps where WM_INITDIALOG tries to position a tab page)
-    const isMainShrink = hwnd === emu.mainWindow && !(uFlags & SWP_NOSIZE) && (cx < 2 || cy < 2);
-    if (isMainShrink) return 1;
-    const place = placeOf(wnd);
-    if (!(uFlags & SWP_NOZORDER)) restack(emu, hwnd, emu.readArg(1));
-
-    const moved = !(uFlags & SWP_NOMOVE) && (wnd.x !== x || wnd.y !== y);
-    if (moved) {
-      wnd.x = x; wnd.y = y;
-    }
-    if (!(uFlags & SWP_NOSIZE)) {
-      const clamped = clampToMinTrackSize(emu, hwnd, wnd, cx, cy);
-      if (wnd.width !== clamped.w || wnd.height !== clamped.h) sizeChanged = true;
-      wnd.width = clamped.w; wnd.height = clamped.h;
-    }
-
-    const wasVisible = wnd.visible;
-    if (uFlags & SWP_SHOWWINDOW) wnd.visible = true;
-    if (uFlags & SWP_HIDEWINDOW) wnd.visible = false;
-    if (wnd.visible !== wasVisible) {
-      if (wnd.visible) {
-        promoteShownWindow(emu, hwnd, wnd);
-        invalidateTree(emu, wnd);
-      }
-      emu.notifyControlOverlays();
-    }
-    if (!(uFlags & SWP_NOREDRAW) && (sizeChanged || moved || !wnd.visible)) {
-      if (wnd.visible && (sizeChanged || wnd.style & WS_CHILD)) invalidateTree(emu, wnd);
-      uncover(emu, wnd, place);
-    }
-
-    // Send WM_WINDOWPOSCHANGED so VCL can update internal bounds via UpdateBounds
-    if (wnd.wndProc && (sizeChanged || moved)) {
-      // WINDOWPOS struct: hwnd, hInsertAfter, x, y, cx, cy, flags (28 bytes)
-      const wpPtr = emu.allocHeap(28);
-      emu.memory.writeU32(wpPtr, hwnd);
-      emu.memory.writeU32(wpPtr + 4, 0); // hInsertAfter
-      emu.memory.writeU32(wpPtr + 8, wnd.x || 0);
-      emu.memory.writeU32(wpPtr + 12, wnd.y || 0);
-      emu.memory.writeU32(wpPtr + 16, wnd.width);
-      emu.memory.writeU32(wpPtr + 20, wnd.height);
-      emu.memory.writeU32(wpPtr + 24, uFlags);
-      emu.callWndProc(wnd.wndProc, hwnd, WM_WINDOWPOSCHANGED, 0, wpPtr);
-    }
-
-    if (moved && wnd.wndProc) {
-      // WM_MOVE carries the client area's position in the parent's client area or on screen
-      const { bw, captionH, menuH } = getNonClientMetrics(wnd.style, wnd.hMenu !== 0, false, wnd.shaped);
-      const cx0 = wnd.x + bw, cy0 = wnd.y + bw + captionH + menuH;
-      emu.callWndProc(wnd.wndProc, hwnd, WM_MOVE, 0, ((cy0 & 0xFFFF) << 16) | (cx0 & 0xFFFF));
-    }
-
-    if ((uFlags & SWP_FRAMECHANGED) || sizeChanged) {
-      const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-      if (hwnd === emu.mainWindow) {
-        emu.setupCanvasSize(cw, ch);
-        emu.onWindowChange?.(wnd);
-      }
-      // WM_SIZE is typically sent by DefWindowProc's WM_WINDOWPOSCHANGED handler,
-      // but send it explicitly in case the app doesn't call DefWindowProc
-      if (sizeChanged && (wnd.wndProc || isMdiClient(wnd))) {
-        sendTo(emu, hwnd, WM_SIZE, 0,
-          ((ch & 0xFFFF) << 16) | (cw & 0xFFFF));
-      }
-    }
-
-    if (wasVisible && !wnd.visible) releaseActivation(emu, hwnd, wnd);
-    else if (!wasVisible && wnd.visible && !(uFlags & SWP_NOACTIVATE) && !(wnd.style & WS_CHILD)) activateWindow(emu, hwnd);
-
-    if (sizeChanged || !(uFlags & SWP_NOMOVE)) refreshSecondaryWindow(emu, hwnd);
-    return 1;
-  });
   user32.register('BringWindowToTop', 1, () => {
     restack(emu, emu.readArg(0), 0);
     return emu.handles.get(emu.readArg(0)) ? 1 : 0;
   });
-  user32.register('GetDesktopWindow', 0, () => 0);
   user32.register('IsWindowEnabled', 1, () => {
     const hwnd = emu.readArg(0);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
@@ -480,35 +277,6 @@ export function registerCreateWindow(emu: Emulator): void {
     const hwnd = emu.readArg(0);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     return wnd ? (wnd.parent || 0) : 0;
-  });
-  user32.register('GetWindow', 2, () => {
-    const hwnd = emu.readArg(0);
-    const uCmd = emu.readArg(1);
-    const GW_CHILD = 5, GW_HWNDNEXT = 2, GW_HWNDPREV = 3, GW_OWNER = 4, GW_HWNDFIRST = 0, GW_HWNDLAST = 1;
-    if (uCmd === GW_CHILD) {
-      const wnd = emu.handles.get<WindowInfo>(hwnd);
-      if (wnd && wnd.childList && wnd.childList.length > 0) return wnd.childList[0];
-      return 0;
-    }
-    if (uCmd === GW_HWNDNEXT) {
-      const wnd = emu.handles.get<WindowInfo>(hwnd);
-      if (!wnd || !wnd.parent) return 0;
-      const parent = emu.handles.get<WindowInfo>(wnd.parent);
-      if (!parent || !parent.childList) return 0;
-      const idx = parent.childList.indexOf(hwnd);
-      if (idx >= 0 && idx + 1 < parent.childList.length) return parent.childList[idx + 1];
-      return 0;
-    }
-    if (uCmd === GW_HWNDPREV) {
-      const wnd = emu.handles.get<WindowInfo>(hwnd);
-      if (!wnd || !wnd.parent) return 0;
-      const parent = emu.handles.get<WindowInfo>(wnd.parent);
-      if (!parent || !parent.childList) return 0;
-      const idx = parent.childList.indexOf(hwnd);
-      if (idx > 0) return parent.childList[idx - 1];
-      return 0;
-    }
-    return 0;
   });
   user32.register('SetParent', 2, () => {
     const hwndChild = emu.readArg(0);
@@ -538,37 +306,20 @@ export function registerCreateWindow(emu: Emulator): void {
     return oldParent;
   });
 
-  user32.register('EnableWindow', 2, () => {
-    const hwnd = emu.readArg(0);
-    const bEnable = emu.readArg(1);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
+  user32.register('EnableWindow', 2, () => { // (window, enable) → whether it was disabled
+    const hwnd = emu.readArg(0), enable = emu.readArg(1) !== 0, wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
-    const wasDisabled = (wnd.style & 0x08000000) !== 0;
-    if (bEnable) {
-      wnd.style &= ~0x08000000; // clear WS_DISABLED
-    } else {
-      wnd.style |= 0x08000000;  // set WS_DISABLED
+    const wasDisabled = (wnd.style & WS_DISABLED) !== 0;
+    if (enable !== wasDisabled) return wasDisabled ? 1 : 0;
+    if (enable) wnd.style &= ~WS_DISABLED;
+    else {
+      sendTo(emu, hwnd, WM_CANCELMODE, 0, 0);
+      wnd.style |= WS_DISABLED;
     }
-    // Notify overlay update so DOM buttons reflect disabled state
+    if (isOwnerDrawButton(wnd)) invalidate(wnd); // its parent draws it differently now
     emu.notifyControlOverlays();
+    sendTo(emu, hwnd, WM_ENABLE, enable ? 1 : 0, 0);
     return wasDisabled ? 1 : 0;
-  });
-  user32.register('EnumWindows', 2, () => {
-    const callback = emu.readArg(0);
-    const lParam = emu.readArg(1);
-    // Enumerate visible top-level windows
-    const windows = emu.processRegistry ? emu.processRegistry.getWindowList() : [];
-    // Also include current emulator's own main window if not already in the list
-    const ownHwnd = emu.mainWindow;
-    const hwnds = new Set(windows.filter(w => w.visible).map(w => w.hwnd));
-    if (ownHwnd && !hwnds.has(ownHwnd)) {
-      const wnd = emu.handles.get<WindowInfo>(ownHwnd);
-      if (wnd && wnd.visible) hwnds.add(ownHwnd);
-    }
-    for (const hwnd of hwnds) {
-      if (!emu.callCallback(callback, [hwnd, lParam])) break;
-    }
-    return 1;
   });
   user32.register('WindowFromPoint', 2, () => windowFromPoint(emu, emu.readArg(0) | 0, emu.readArg(1) | 0));
   const childAt = (skip: () => number) => () => childFromPoint(emu, emu.readArg(0), emu.readArg(1) | 0, emu.readArg(2) | 0, skip());
@@ -577,12 +328,7 @@ export function registerCreateWindow(emu: Emulator): void {
   user32.register('GetWindowThreadProcessId', 2, () => {
     const hwnd = emu.readArg(0);
     const pidPtr = emu.readArg(1);
-    // Look up PID from process registry for cross-emulator windows
-    let pid = emu.pid || 1;
-    if (emu.processRegistry) {
-      const entry = emu.processRegistry.getWindowList().find(w => w.hwnd === hwnd);
-      if (entry) pid = entry.pid;
-    }
+    const pid = emu.pid || 1;
     if (pidPtr) emu.memory.writeU32(pidPtr, pid);
     const own = emu.handles.get<WindowInfo>(hwnd);
     return own ? own.ownerThreadId ?? emu.threads[0]?.id ?? pid : pid; // windows of other programs: the process stands in for its thread

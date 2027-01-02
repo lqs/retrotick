@@ -1,7 +1,12 @@
+import { windowContext } from './window-canvas';
+import type { CommonDialogRequest, FindRequest } from './common-dialogs';
+import type { Caret } from './win32/user32/caret';
 import { Session } from './session';
+import { kernelTimeOf, type ProcessRegistry } from './process-registry';
 import type { Box } from './rect-list';
 import { invalidate } from './update-area';
 import { RawInput } from './raw-input';
+import { PointerHold } from './pointer-hold';
 import { VK_BACK, VK_CANCEL, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP } from './win32/types';
 import { decodeMBCS, Memory } from './memory';
 import { shortListing, shortPath, type ShortEntry } from './short-names';
@@ -41,7 +46,7 @@ import { emuTick, emuCallWndProc, emuCallCallback, emuCompleteThunk } from './em
 import { emuTickARM, emuCallWndProcARM } from './emu-exec-arm';
 import { Thread, type SentMessage, type WndProcFrame } from './thread';
 import type { ChildProcess } from './start-program';
-import { WS_CHILD } from './win32/types';
+import { DESKTOP_WINDOW, WS_CHILD } from './win32/types';
 import type { KernelRuntime } from './v86/kernel-runtime';
 
 export { fillTextBitmap } from './emu-render';
@@ -69,12 +74,7 @@ export interface DialogControlInfo {
   height: number;
 }
 
-export type CommonDialogRequest =
-  | { type: 'about'; caption: string; extraInfo: string; otherText: string; onDismiss: () => void }
-  | { type: 'file-open'; filter?: string; initialDir?: string; onResult: (result: { path: string; data?: ArrayBuffer } | null) => void }
-  | { type: 'file-save'; filter?: string; initialDir?: string; defaultName?: string; onResult: (result: { path: string } | null) => void }
-  | { type: 'find'; editHwnd: number; onClose: () => void }
-  | { type: 'find-replace'; editHwnd: number; onClose: () => void };
+export type { CommonDialogRequest };
 
 export interface DialogInfo {
   title: string;
@@ -88,6 +88,8 @@ export interface DialogInfo {
 }
 
 export interface ControlOverlay {
+  /** Picture of a caret */
+  image?: string;
   controlId: number;
   childHwnd: number;
   className: string;
@@ -108,6 +110,7 @@ export interface ControlOverlay {
   treeItems?: TreeViewItem[];
   treeSelectedItem?: number;
   treeImageUrls?: (string | undefined)[];
+  listImageUrls?: (string | undefined)[];
   lbItems?: string[];
   lbSelectedIndex?: number;
   lbSelectedIndices?: number[];
@@ -204,105 +207,6 @@ export function getNextCascadePos(screenWidth: number, screenHeight: number): { 
   return { x, y };
 }
 
-export interface ProcessEntry {
-  pid: number;
-  name: string;
-  threadCount: number;
-  basePriority: number;
-  handleCount: number;
-  workingSetSize: number;   // bytes
-  cpuTime: number;          // ms
-}
-
-export interface WindowEntry {
-  hwnd: number;
-  title: string;
-  pid: number;
-  visible: boolean;
-}
-
-export class ProcessRegistry {
-  /** What the programs share */
-  readonly session = new Session();
-  private nextPid = 100;
-  private entries = new Map<number, ProcessEntry>();
-  private emulators = new Map<number, Emulator>();
-
-  register(emu: Emulator, exeName: string): number {
-    const pid = this.nextPid;
-    this.nextPid += 4; // Windows PIDs are multiples of 4
-    emu.pid = pid;
-    emu.exeName = exeName;
-    if (!emu.exePath) {
-      const name = exeName.replaceAll('/', '\\');
-      if (name.includes('\\')) {
-        emu.exePath = /^[A-Za-z]:/.test(name) ? name : 'D:\\' + name;
-      } else {
-        const cwd = emu.currentDirs.get('D') || 'D:\\';
-        emu.exePath = cwd.endsWith('\\') ? cwd + name : cwd + '\\' + name;
-      }
-    }
-    this.entries.set(pid, {
-      pid,
-      name: exeName,
-      threadCount: 1,
-      basePriority: 8,
-      handleCount: 0,
-      workingSetSize: 0,
-      cpuTime: 0,
-    });
-    this.emulators.set(pid, emu);
-    emu.session = this.session;
-    return pid;
-  }
-
-  unregister(pid: number): void {
-    this.entries.delete(pid);
-    const emu = this.emulators.get(pid);
-    if (emu) this.session.remove(emu);
-    this.emulators.delete(pid);
-  }
-
-  /** Get all processes (entries + live stats from emulators) */
-  getProcessList(): ProcessEntry[] {
-    const result: ProcessEntry[] = [];
-    for (const [pid, entry] of this.entries) {
-      const emu = this.emulators.get(pid);
-      if (emu) {
-        entry.handleCount = emu.handles.size();
-        entry.workingSetSize = (emu.heapPtr - emu.heapBase + emu.virtualPtr - emu.virtualBase) || 0;
-        entry.cpuTime = emu.cpuTimeMs;
-      }
-      result.push(entry);
-    }
-    return result;
-  }
-
-  /** The first top-level window of the programs other than `caller` that `matches` */
-  findWindow(caller: Emulator, matches: (wnd: WindowInfo) => boolean): { emu: Emulator; hwnd: number } | null {
-    for (const emu of this.emulators.values()) {
-      if (emu === caller) continue;
-      const found = emu.handles.findByType<WindowInfo>('window').find(([, wnd]) => !(wnd.style & WS_CHILD) && matches(wnd));
-      if (found) return { emu, hwnd: found[0] };
-    }
-    return null;
-  }
-
-  /** Get all visible top-level windows across all emulators */
-  getWindowList(): WindowEntry[] {
-    const result: WindowEntry[] = [];
-    for (const [pid, emu] of this.emulators) {
-      if (emu.mainWindow) {
-        const wnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-        if (wnd && wnd.title) {
-          result.push({ hwnd: emu.mainWindow, title: wnd.title, pid, visible: wnd.visible !== false });
-        }
-      }
-    }
-    return result;
-  }
-}
-
 export interface WindowsVersion {
   major: number;
   minor: number;
@@ -359,7 +263,10 @@ export class Emulator {
   cpu!: X86Cpu;
   handles = new HandleTable();
   canvas: HTMLCanvasElement | null = null;
-  canvasCtx: CanvasRenderingContext2D | null = null;
+  private mainContext: CanvasRenderingContext2D | null = null;
+  /** Made when it is needed first, as it depends on the libraries of the program */
+  get canvasCtx(): CanvasRenderingContext2D | null { return this.mainContext ??= this.canvas && windowContext(this, this.canvas); }
+  set canvasCtx(context) { this.mainContext = context; }
   currentCursor = 0; // handle of current cursor
   glContext: GLContext | null = null;
 
@@ -452,7 +359,8 @@ export class Emulator {
   /** A20 gate as programs see it; the machine itself never masks the address line */
   _a20Enabled = false;
   _dosVerifyFlag = false;
-  _dosInDOSAddr = 0;
+  /** Tables of the country for DOS services */
+  _dosCountryTables = 0;
   /** Saved parent state for DOS EXEC (INT 21h AH=4Bh) — supports nesting */
   _dosExecStack: {
     regs: Int32Array; cs: number; ds: number; es: number; ss: number;
@@ -634,7 +542,6 @@ export class Emulator {
   exitedNormally = false;
   exitCode = 0;
   stopped = false;
-  _sysmsgTablesAddr = 0;
 
   // XMS (Extended Memory Specification) state
   _xmsHandles = new Map<number, { base: number; size: number; lockCount: number }>();
@@ -718,11 +625,12 @@ export class Emulator {
   // Window system
   mainWindow = 0;
   capturedWindow = 0;
+  /** Argument of LockWindowUpdate: this window and those in it do not change on the screen; DESKTOP_WINDOW for all */
+  lockedWindow = 0;
   focusedWindow = 0;
   activeWindow = 0; // active top-level window (Win32)
   /** GetLastError value of the running thread */
   lastError = 0;
-  findState?: { term: string; lastIndex: number };
   // Exposed from wndproc.ts for RegisterWindowMessage dedup
   registerWindowMessage?: (name: string) => number;
   /** Write a pointer to the IMalloc of the program */
@@ -736,15 +644,24 @@ export class Emulator {
   defWindowProc?: (wide: boolean, hwnd: number, message: number, wParam: number, lParam: number) => number | undefined;
   _builtinWndProc?: (wide: boolean) => () => number | undefined;
   _handleBuiltinMessage?: (hwnd: number, message: number, wParam: number, lParam: number, wide?: boolean) => number | null | undefined;
+  /** Start a thread at a function of the program; returns its handle */
+  startThread?: (entry: number, param: number, stackSize: number) => number;
+  /** End the current thread, after the libraries have heard of it */
+  endThread?: (exitCode: number) => number | undefined;
   _builtinWndProcA = 0;
   _builtinWndProcW = 0;
   // Per-tick budget for synthesized WM_PAINT messages (animation busy-loops
   // must yield to the browser between frames)
   _paintSynthBudget = 0;
   // Active FINDREPLACEW struct pointer for FindTextW/ReplaceTextW
-  findReplacePtr = 0;
+  /** Window of the open dialog to search, which the page shows */
+  findDialog = 0;
+  caret: Caret | null = null;
+  /** Milliseconds that the caret is shown, and then hidden */
+  caretBlinkTime = 530;
   keyStates = new Set<number>(); // Currently pressed virtual key codes
   readonly rawInput = new RawInput();
+  readonly pointerHold = new PointerHold();
   /** Mouse position relative to the client area of a window (0: the screen) */
   pointer = { hwnd: 0, x: 0, y: 0 };
   /** The part of the screen that the mouse cannot leave */
@@ -809,10 +726,9 @@ export class Emulator {
   // _wndProcSetupPending, _wndProcFrames are now getter/setters delegating to currentThread)
   _tickCount = 0;
   _lastThunkTick = 0;
-  /** Cumulative x86 instruction count (thunks weighted ~1000 each) */
-  cpuSteps = 0;
-  /** Cumulative CPU time in ms (derived from cpuSteps assuming ~500MHz effective clock) */
-  get cpuTimeMs(): number { return this.cpuSteps * 0.000002 * 1000; }
+  /** Time spent in ticks; Win32 programs are accounted for by their kernel */
+  private tickMs = 0;
+  get cpuTimeMs(): number { return this._v86Runtime ? kernelTimeOf(this) : this.tickMs; }
 
   // SEH dispatch state
   _sehState: {
@@ -877,6 +793,8 @@ export class Emulator {
 
   // Generic common dialog request — UI renders the appropriate dialog
   onShowCommonDialog?: (req: CommonDialogRequest) => void;
+  /** Show a dialog to search, or take it away */
+  onShowFind?: (request: FindRequest | null) => void;
 
   // Callbacks for UI
   onMenu?: (menuId: number) => void;
@@ -887,6 +805,8 @@ export class Emulator {
   /** Top-level windows other than the main one, bottom to top */
   /** Move the pointer that the user sees by so many pixels; false when that is the pointer of the browser, which cannot be moved */
   onMovePointer?: (dx: number, dy: number) => boolean;
+  /** Where the mouse is in the client area of the main window, for as long as it has not moved since the program was started */
+  restingMouse?: () => { x: number; y: number } | null;
   onPopupsChanged?: (popups: PopupWindow[]) => void;
   onMenuChanged?: () => void;
   /** Show a context menu at a place on the screen; `onDone` takes the chosen command, or 0 */
@@ -915,6 +835,10 @@ export class Emulator {
   /** Like onCreateProcess, for a console program that shares the console of this one */
   onCreateChildConsole?: (child: ChildProcess) => void;
   nextChildPid = 0x200;
+  parentPid = 0;
+  readonly startedAt = Date.now();
+  /** Another program has ended it */
+  endedFromOutside = false;
   /** Tells the process that started this one */
   onProcessEnd?: (exitCode: number) => void;
   /** Callback to open a Windows Help (.hlp) file in the built-in viewer */
@@ -1234,8 +1158,16 @@ export class Emulator {
     try { return run(); } finally { this.apiArgs = outer; }
   }
 
-  // Read stdcall argument from stack (x86) or registers/stack (ARM)
+  /** An argument of an API; the desktop window is 0 */
   readArg(index: number): number {
+    const value = this.readPlainArg(index);
+    return value === DESKTOP_WINDOW ? 0 : value;
+  }
+
+  isDesktopArg(index: number): boolean { return this.readPlainArg(index) === DESKTOP_WINDOW; }
+
+  // Read stdcall argument from stack (x86) or registers/stack (ARM)
+  private readPlainArg(index: number): number {
     if (this.apiArgs) return (this.apiArgs[index] ?? 0) >>> 0;
     if (this.isARM && this.armCpu) {
       // ARM calling convention: R0-R3 for first 4 args, then stack
@@ -1903,25 +1835,13 @@ export class Emulator {
     // would lose earlier scancodes when multiple keys are injected in the same JS event.
     // On break code: flush queued repeat make codes so repeat stops immediately.
     if ((scancode & 0x80) && scancode !== 0xE0) {
-      const makeCode = scancode & 0x7F;
-      let kept = false;
-      const filtered: number[] = [];
-      for (let i = 0; i < this._pendingHwKeys.length; i++) {
-        const k = this._pendingHwKeys[i];
-        if (k === makeCode) {
-          if (!kept) {
-            kept = true;
-            filtered.push(k);
-          } else {
-            if (filtered.length > 0 && filtered[filtered.length - 1] === 0xE0) filtered.pop();
-          }
-          continue;
-        }
-        filtered.push(k);
+      // Those before the last release belong to an earlier press
+      const make = scancode & 0x7F, queue = this._pendingHwKeys, first = queue.indexOf(make, queue.lastIndexOf(scancode) + 1);
+      for (let at = queue.length - 1; first >= 0 && at > first; at--) {
+        if (queue[at] === make) { const prefixed = queue[at - 1] === 0xE0 ? 1 : 0; queue.splice(at - prefixed, 1 + prefixed); }
       }
-      this._pendingHwKeys = filtered;
     }
-    const MAX_HW_KEY_QUEUE = 8;
+    const MAX_HW_KEY_QUEUE = 64;
     if (this._pendingHwKeys.length >= MAX_HW_KEY_QUEUE) return;
     this._pendingHwKeys.push(scancode);
     if (browserChar !== undefined) this._pendingHwKeyChars.set(scancode, browserChar);
@@ -2022,6 +1942,7 @@ export class Emulator {
       clearTimeout(timer);
     }
     this.timers.clear();
+    this.pointerHold.end();
   }
 
   tick = (): void => {
@@ -2029,10 +1950,12 @@ export class Emulator {
       (this._v86Runtime as KernelRuntime).step(this);
       return;
     }
+    const start = performance.now();
     if (this.isARM) {
       emuTickARM(this);
     } else {
       emuTick(this);
     }
+    this.tickMs += performance.now() - start;
   };
 }

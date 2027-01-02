@@ -1,4 +1,5 @@
 import type { Emulator } from '../../emulator';
+import { bitmapCanvas } from './_helpers';
 import type { BitmapInfo, BrushInfo, DCInfo, PenInfo } from './types';
 import { decodeDib } from '../../../pe/decode-dib';
 import { DIB_PAL_COLORS, PS_GEOMETRIC } from '../types';
@@ -53,7 +54,9 @@ export function registerBrush(emu: Emulator): void {
     const brushPtr = emu.readArg(2);
     // Read LOGBRUSH: lbStyle (DWORD), lbColor (COLORREF), lbHatch (ULONG_PTR)
     const color = brushPtr ? emu.memory.readU32(brushPtr + 4) : 0;
-    const pen: PenInfo = { style, width: Math.max(1, width), color, cosmetic: !(style & PS_GEOMETRIC) };
+    const count = emu.readArg(3), lengths = emu.readArg(4);
+    const dashes = count && lengths ? Array.from({ length: count }, (_, i) => emu.memory.readU32(lengths + i * 4)) : undefined;
+    const pen: PenInfo = { style, width: Math.max(1, width), color, cosmetic: !(style & PS_GEOMETRIC), dashes };
     return emu.handles.alloc('pen', pen);
   });
 
@@ -83,8 +86,8 @@ export function registerBrush(emu: Emulator): void {
   const patternBrush = (handle: number) => {
     const bitmap = emu.handles.get<BitmapInfo>(handle);
     if (!bitmap) return 0;
-    const tile = new OffscreenCanvas(bitmap.width, bitmap.height), pixels = new ImageData(new Uint8ClampedArray(readPixels(emu, handle, bitmap)), bitmap.width, bitmap.height);
-    tile.getContext('2d')!.putImageData(pixels, 0, 0);
+    const { canvas: tile, ctx } = bitmapCanvas(bitmap.width, bitmap.height), pixels = new ImageData(new Uint8ClampedArray(readPixels(emu, handle, bitmap)), bitmap.width, bitmap.height);
+    ctx.putImageData(pixels, 0, 0);
     return emu.handles.alloc('brush', { color: 0xFFFFFF, style: BS_PATTERN, isNull: false, patternBitmap: tile, monochrome: bitmap.monochrome });
   };
 

@@ -1,7 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { buildCharacterMap, CMAP_TAG } from './font-data';
 import { charsetOfCodePage } from './_helpers';
-import { getAnsiCodePage } from '../../memory';
+import { systemCodePage } from '../kernel32/locale-info';
 import { addedFamilies } from './font-resource';
 
 // EnumFonts, EnumFontFamilies and EnumFontFamiliesEx. All three report the same
@@ -27,6 +27,15 @@ const EAST_ASIAN_FONTS: Record<number, [serif: string, sans: string]> = {
   932: ['ＭＳ 明朝', 'ＭＳ ゴシック'], 936: ['宋体', '黑体'], 949: ['바탕', '굴림'], 950: ['細明體', '微軟正黑體'],
 };
 
+const DEFAULT_CHARSET = 1, LF_CHARSET = 23;
+/** What the font dialog calls the characters of a charset */
+const SCRIPTS: Record<number, string> = {
+  0: 'Western', 238: 'Central European', 204: 'Cyrillic', 161: 'Greek', 162: 'Turkish', 177: 'Hebrew', 178: 'Arabic', 186: 'Baltic', 163: 'Vietnamese',
+  128: 'Japanese', 134: 'CHINESE_GB2312', 129: 'Hangul', 136: 'CHINESE_BIG5',
+};
+/** Charsets that the western fonts hold */
+const WESTERN_CHARSETS = [0, 177, 178, 161, 162, 186, 238, 204, 163];
+
 const LF_FACE_OFFSET = 28;
 const LF_FACESIZE = 32, LF_FULLFACESIZE = 64;
 /** Characters in the strings of ENUMLOGFONTEX */
@@ -37,7 +46,7 @@ const HEIGHT = 16, ASCENT = 13, AVERAGE_WIDTH = 7, MAX_WIDTH = 14, DPI = 96;
 
 /** All fonts, or those of one name; `pitch` as LOGFONT and TEXTMETRIC have it */
 export function fontsToEnumerate(emu: Emulator, wanted: string) {
-  const codePage = getAnsiCodePage(), [serif, sans] = EAST_ASIAN_FONTS[codePage] ?? [], charset = charsetOfCodePage(codePage);
+  const codePage = systemCodePage(emu), [serif, sans] = EAST_ASIAN_FONTS[codePage] ?? [], charset = charsetOfCodePage(codePage);
   const eastAsian = (serif ? [serif, sans] : []).map(face => ({ face, family: FF_MODERN, fixed: true, charset }));
   const others = [...FONTS, ...addedFamilies(emu).map(face => ({ face, family: FF_SWISS, fixed: false }))].map(font => ({ ...font, charset: 0 }));
   return [...eastAsian, ...others].filter(({ face }) => !wanted || face.toLowerCase() === wanted.toLowerCase()).map(font => ({
@@ -54,22 +63,25 @@ export function registerFontEnum(emu: Emulator): void {
 
   let buffer = 0; // rewritten for every font, as nothing on the heap is ever freed
 
-  const enumerate = (wide: boolean, wanted: string, callback: number, lParam: number): number => {
+  /** `charsets` chooses those to report of a font; without it, every font is reported once */
+  const enumerate = (wide: boolean, wanted: string, callback: number, lParam: number, charsets?: (own: number[]) => number[]): number => {
     const mem = emu.memory;
     const charSize = wide ? 2 : 1;
     const logFontSize = LF_FACE_OFFSET + ENUM_STRINGS * charSize;
     const logFont = buffer ||= emu.allocHeap(LF_FACE_OFFSET + ENUM_STRINGS * 2 + NEWTEXTMETRICEX_SIZE);
     const metric = logFont + logFontSize;
     let result = 1;
-    for (const { face, fixed, pitch, charset } of fontsToEnumerate(emu, wanted)) {
+    const fonts = fontsToEnumerate(emu, wanted).flatMap(font =>
+      (charsets?.(font.charset ? [font.charset, 0] : WESTERN_CHARSETS) ?? [font.charset]).map(charset => ({ ...font, charset })));
+    for (const { face, fixed, pitch, charset } of fonts) {
       mem.fill(logFont, logFontSize + NEWTEXTMETRICEX_SIZE, 0);
       mem.writeU32(logFont, HEIGHT);
       mem.writeU32(logFont + 4, AVERAGE_WIDTH);
       mem.writeU32(logFont + 16, FW_NORMAL);
-      mem.writeU8(logFont + 23, charset);
+      mem.writeU8(logFont + LF_CHARSET, charset);
       mem.writeU8(logFont + 27, pitch.font);
       let at = logFont + LF_FACE_OFFSET;
-      for (const [text, size] of [[face, LF_FACESIZE], [face, LF_FULLFACESIZE], ['Regular', LF_FACESIZE], ['Western', LF_FACESIZE]] as const) {
+      for (const [text, size] of [[face, LF_FACESIZE], [face, LF_FULLFACESIZE], ['Regular', LF_FACESIZE], [SCRIPTS[charset] ?? '', LF_FACESIZE]] as const) {
         if (wide) mem.writeUTF16String(at, text); else mem.writeCString(at, text);
         at += size * charSize;
       }
@@ -109,8 +121,9 @@ export function registerFontEnum(emu: Emulator): void {
     gdi32.register(`EnumFonts${suffix}`, 4, byName);
     gdi32.register(`EnumFontFamilies${suffix}`, 4, byName);
     gdi32.register(`EnumFontFamiliesEx${suffix}`, 5, () => {
-      const logFont = emu.readArg(1);
-      return enumerate(wide, read(logFont && logFont + LF_FACE_OFFSET), emu.readArg(2), emu.readArg(3));
+      const logFont = emu.readArg(1), charset = logFont ? emu.memory.readU8(logFont + LF_CHARSET) : DEFAULT_CHARSET;
+      return enumerate(wide, read(logFont && logFont + LF_FACE_OFFSET), emu.readArg(2), emu.readArg(3),
+        own => (charset === DEFAULT_CHARSET ? own : own.filter(each => each === charset)));
     });
   }
 }

@@ -36,3 +36,8 @@ export const IDHELP = 9;
 export const PSBTN_IDS = [IDC_BACK, IDC_NEXT, IDC_FINISH, 1, IDC_APPLY, 2, IDHELP];
 
 export const TCN_SELCHANGE = -551;
+
+/** Only since version 5.80 of the controls */
+export const PSPCB_ADDREF = 0;
+/** Size of PROPSHEETPAGE without the fields that came later */
+export const SIZEOF_PROPSHEETPAGE_V1 = 40;

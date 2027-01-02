@@ -40,6 +40,8 @@ const RECT_COLORS: Record<number, string> = {
   [SS_WHITERECT]: '#FFF', [SS_WHITEFRAME]: '#FFF',
 };
 
+const CENTERED = { width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' };
+
 export function Static({ style, text, fontCSS, bgColor, imageContent, iconUrl, bitmapUrl }: StaticProps) {
   const ssType = style & 0x1F;
   const sunken = !!(style & SS_SUNKEN);
@@ -65,14 +67,14 @@ export function Static({ style, text, fontCSS, bgColor, imageContent, iconUrl, b
 
   // SS_ICON
   if (ssType === SS_ICON) {
-    if (imageContent) return <>{imageContent}</>;
+    if (imageContent) return vCenter ? <div style={CENTERED}>{imageContent}</div> : <>{imageContent}</>;
     if (iconUrl) return <img src={iconUrl} style={{ maxWidth: '100%', maxHeight: '100%' }} />;
     return null;
   }
 
   // SS_BITMAP
   if (ssType === SS_BITMAP) {
-    if (imageContent) return <>{imageContent}</>;
+    if (imageContent) return vCenter ? <div style={CENTERED}>{imageContent}</div> : <>{imageContent}</>;
     if (bitmapUrl) return <img src={bitmapUrl} style={{ maxWidth: '100%', maxHeight: '100%', imageRendering: 'pixelated' }} />;
     return null;
   }

@@ -5,7 +5,7 @@ import { getClientSize } from '../../win32/user32/_helpers';
 import { WM_ERASEBKGND, WM_PAINT, WS_CHILD } from '../../win32/types';
 import { RDW_UPDATENOW, startPaint } from '../../win32/user32/update-region';
 import { continueWith16 } from '../../emu-exec16';
-import { takePaint } from '../../update-area';
+import { mustPaint, takePaint } from '../../update-area';
 import { Scratch } from '../shared';
 import { defaultDialogMessage } from './dialog-messages';
 import { ansiLength } from '../../memory';
@@ -119,7 +119,7 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
     const hWnd = emu.readArg16(0);
     if (hWnd) {
       const wnd = emu.handles.get<WindowInfo>(hWnd);
-      if (wnd && wnd.needsPaint && wnd.wndProc) {
+      if (mustPaint(emu, wnd) && wnd.wndProc) {
         // UpdateWindow sends WM_PAINT synchronously (bypasses queue)
         takePaint(wnd);
         return emu.tailCallWndProc16(wnd.wndProc, hWnd, WM_PAINT, 0, 0);
@@ -135,7 +135,7 @@ export function registerWin16UserPaint(emu: Emulator, user: Win16Module, h: Win1
     for (let i = 0; area && i < 4; i++) emu.memory.writeU32(area + i * 4, emu.memory.readI16(rect + i * 2) >>> 0);
     const result = emu.callApi('USER32.DLL:RedrawWindow', hwnd, area, region, flags & ~RDW_UPDATENOW);
     const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (!(flags & RDW_UPDATENOW) || !wnd?.needsPaint || !wnd.visible || !wnd.wndProc || wnd.painting) return result;
+    if (!(flags & RDW_UPDATENOW) || !mustPaint(emu, wnd) || !wnd.visible || !wnd.wndProc || wnd.painting) return result;
     takePaint(wnd);
     return continueWith16(emu, wnd.wndProc, [hwnd, WM_PAINT, 0, 0], REDRAW_WINDOW_BYTES, () => 1);
   }, 290);

@@ -1,5 +1,5 @@
 import { isMdiClient, sendTo } from './mdi-client';
-import { invalidate, invalidateTree, placeOf, uncover } from '../../update-area';
+import { invalidate, lockUpdate, invalidateTree, placeOf, uncover } from '../../update-area';
 import { restack, SWP_NOZORDER } from './stacking';
 import type { Emulator } from '../../emulator';
 import type { ChildProcessHandle } from '../../start-program';
@@ -7,11 +7,9 @@ import type { WindowInfo } from './types';
 import { getClientSize, clampToMinTrackSize, clientOrigin } from './_helpers';
 import { launchHelpFile } from '../../help-launcher';
 import {
-  INFINITE, PRIMARY_MONITOR, SYS_COLORS, WAIT_TIMEOUT,
+  INFINITE, SYS_COLORS, WAIT_TIMEOUT,
+  DESKTOP_WINDOW,
 } from '../types';
-
-interface DeferWindowPosEntry { hWnd: number; hWndInsertAfter: number; x: number; y: number; cx: number; cy: number; uFlags: number }
-interface DeferWindowPosInfo { entries: DeferWindowPosEntry[] }
 
 const HWND_BROADCAST = 0xFFFF;
 
@@ -21,8 +19,6 @@ export function registerMisc(emu: Emulator): void {
   // GetDoubleClickTime() — returns milliseconds
   user32.register('GetDoubleClickTime', 0, () => 500);
 
-  // GetCaretBlinkTime() — returns milliseconds
-  user32.register('GetCaretBlinkTime', 0, () => 530);
 
   // DragObject(hwndParent, hwndFrom, wFmt, dwData, hcur) — 5 args
   user32.register('DragObject', 5, () => 0);
@@ -101,28 +97,6 @@ export function registerMisc(emu: Emulator): void {
     return 1;
   });
   user32.register('FlashWindow', 2, () => 0);
-  // WINDOWPLACEMENT: length(4) flags(4) showCmd(4) ptMinPosition(8) ptMaxPosition(8) rcNormalPosition(16) = 44 bytes
-  user32.register('GetWindowPlacement', 2, () => {
-    const hwnd = emu.readArg(0);
-    const lpWndPl = emu.readArg(1);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (!wnd || !lpWndPl) return 0;
-    const x = wnd.x || 0, y = wnd.y || 0;
-    const w = wnd.width || 0, h = wnd.height || 0;
-    emu.memory.writeU32(lpWndPl + 0, 44);      // length
-    emu.memory.writeU32(lpWndPl + 4, 0);        // flags
-    emu.memory.writeU32(lpWndPl + 8, 1);        // showCmd = SW_SHOWNORMAL
-    emu.memory.writeU32(lpWndPl + 12, 0);       // ptMinPosition.x
-    emu.memory.writeU32(lpWndPl + 16, 0);       // ptMinPosition.y
-    emu.memory.writeU32(lpWndPl + 20, 0);       // ptMaxPosition.x
-    emu.memory.writeU32(lpWndPl + 24, 0);       // ptMaxPosition.y
-    emu.memory.writeU32(lpWndPl + 28, x);       // rcNormalPosition.left
-    emu.memory.writeU32(lpWndPl + 32, y);       // rcNormalPosition.top
-    emu.memory.writeU32(lpWndPl + 36, x + w);   // rcNormalPosition.right
-    emu.memory.writeU32(lpWndPl + 40, y + h);   // rcNormalPosition.bottom
-    return 1;
-  });
-  user32.register('SetWindowPlacement', 2, () => 1);
   // WinHelp(hWndMain, lpszHelp, uCommand, dwData) → BOOL.
   // HELP_QUIT closes any active help window — we have no hwnd-tracking tie
   // back to the emulator, so just no-op (the user can close the viewer).
@@ -150,7 +124,6 @@ export function registerMisc(emu: Emulator): void {
     return 1;
   });
   user32.register('ShowOwnedPopups', 2, () => 1);
-  user32.register('GetLastActivePopup', 1, () => emu.readArg(0));
   user32.register('WaitForInputIdle', 2, () => { // (process, milliseconds)
     const ready = emu.handles.get<Partial<ChildProcessHandle>>(emu.readArg(0))?.ready;
     if (!ready) return 0;
@@ -189,193 +162,8 @@ export function registerMisc(emu: Emulator): void {
   // SetMessageQueue(cMessagesMax) → BOOL — obsolete Win16 holdover, just succeed
   user32.register('SetMessageQueue', 1, () => 1);
 
-  user32.register('GetTopWindow', 1, () => {
-    const hwnd = emu.readArg(0);
-    const wnd = emu.handles.get<WindowInfo>(hwnd);
-    if (wnd && wnd.childList && wnd.childList.length > 0) {
-      return wnd.childList[0];
-    }
-    return 0;
-  });
-
-  // GetThreadDesktop(dwThreadId) → HDESK handle
-  user32.register('GetThreadDesktop', 1, () => {
-    const _threadId = emu.readArg(0);
-    return emu.handles.alloc('desktop', {});
-  });
-
-  // BeginDeferWindowPos(nNumWindows) → HDWP handle
-  user32.register('BeginDeferWindowPos', 1, () => {
-    const _nNumWindows = emu.readArg(0);
-    return emu.handles.alloc('dwp', { entries: [] as DeferWindowPosEntry[] });
-  });
-
-  // DeferWindowPos(hWinPosInfo, hWnd, hWndInsertAfter, x, y, cx, cy, uFlags) → HDWP
-  user32.register('DeferWindowPos', 8, () => {
-    const hWinPosInfo = emu.readArg(0);
-    const hWnd = emu.readArg(1);
-    const hWndInsertAfter = emu.readArg(2);
-    const x = emu.readArg(3) | 0;
-    const y = emu.readArg(4) | 0;
-    const cx = emu.readArg(5);
-    const cy = emu.readArg(6);
-    const uFlags = emu.readArg(7);
-    const dwp = emu.handles.get<DeferWindowPosInfo>(hWinPosInfo);
-    if (dwp && dwp.entries) {
-      dwp.entries.push({ hWnd, hWndInsertAfter, x, y, cx, cy, uFlags });
-    }
-    return hWinPosInfo;
-  });
-
-  // EndDeferWindowPos(hWinPosInfo) → BOOL
-  user32.register('EndDeferWindowPos', 1, () => {
-    const hWinPosInfo = emu.readArg(0);
-    const dwp = emu.handles.get<DeferWindowPosInfo>(hWinPosInfo);
-    if (dwp && dwp.entries) {
-      const SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
-      for (const e of dwp.entries) {
-        const wnd = emu.handles.get<WindowInfo>(e.hWnd);
-        if (!wnd) continue;
-        let sizeChanged = false;
-        const place = placeOf(wnd);
-        if (!(e.uFlags & SWP_NOZORDER)) restack(emu, e.hWnd, e.hWndInsertAfter);
-        if (!(e.uFlags & SWP_NOMOVE)) {
-          wnd.x = e.x; wnd.y = e.y;
-        }
-        if (!(e.uFlags & SWP_NOSIZE)) {
-          const clamped = clampToMinTrackSize(emu, e.hWnd, wnd, e.cx, e.cy);
-          if (wnd.width !== clamped.w || wnd.height !== clamped.h) sizeChanged = true;
-          wnd.width = clamped.w; wnd.height = clamped.h;
-        }
-        if (sizeChanged && (wnd.wndProc || isMdiClient(wnd))) {
-          const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
-          const lParam = ((ch & 0xFFFF) << 16) | (cw & 0xFFFF);
-          sendTo(emu, e.hWnd, 0x0005, 0, lParam); // WM_SIZE
-        }
-        if (e.uFlags & SWP_SHOWWINDOW) wnd.visible = true;
-        if (e.uFlags & SWP_HIDEWINDOW) wnd.visible = false;
-        if (wnd.visible) invalidateTree(emu, wnd);
-        if (place && placeOf(wnd)?.every((edge, side) => edge === place[side]) !== true) uncover(emu, wnd, place);
-      }
-      emu.notifyControlOverlays();
-      // Fix up MFC dock bars that have 0 size but visible children.
-      // MFC's CDockBar::OnSizeParent may fail to claim space if its internal
-      // m_arrBars is not properly populated, leaving dock bars with 0 height/width
-      // while their child control bars have real dimensions.
-      const AFX_IDW_DOCKBAR_TOP = 0xE81B;
-      const AFX_IDW_DOCKBAR_LEFT = 0xE81C;
-      const AFX_IDW_DOCKBAR_RIGHT = 0xE81D;
-      const AFX_IDW_DOCKBAR_BOTTOM = 0xE81E;
-
-      // Collect all entries by hwnd for easy lookup
-      const entryByHwnd = new Map<number, DeferWindowPosEntry>();
-      for (const e of dwp.entries) entryByHwnd.set(e.hWnd, e);
-
-      for (const e of dwp.entries) {
-        const wnd = emu.handles.get<WindowInfo>(e.hWnd);
-        if (!wnd || !wnd.childList || wnd.childList.length === 0) continue;
-        const ctrlId = wnd.controlId ?? 0;
-        if (ctrlId < AFX_IDW_DOCKBAR_TOP || ctrlId > AFX_IDW_DOCKBAR_BOTTOM) continue;
-
-        const isHorz = ctrlId === AFX_IDW_DOCKBAR_TOP || ctrlId === AFX_IDW_DOCKBAR_BOTTOM;
-        const barDim = isHorz ? wnd.height : wnd.width;
-        if (barDim > 0) continue; // already has size, skip
-
-        // Find max child dimension
-        let maxDim = 0;
-        for (const childHwnd of wnd.childList) {
-          const child = emu.handles.get<WindowInfo>(childHwnd);
-          if (child && child.visible) {
-            maxDim = Math.max(maxDim, isHorz ? child.height : child.width);
-          }
-        }
-        if (maxDim === 0) continue;
-
-        // Expand the dock bar and adjust sibling windows
-        if (ctrlId === AFX_IDW_DOCKBAR_BOTTOM) {
-          wnd.y -= maxDim;
-          wnd.height = maxDim;
-          // Shrink siblings that now overlap
-          for (const e2 of dwp.entries) {
-            const w2 = emu.handles.get<WindowInfo>(e2.hWnd);
-            if (!w2 || w2 === wnd) continue;
-            if (w2.y + w2.height > wnd.y && w2.y < wnd.y) {
-              w2.height = wnd.y - w2.y;
-            }
-          }
-        } else if (ctrlId === AFX_IDW_DOCKBAR_TOP) {
-          wnd.height = maxDim;
-          for (const e2 of dwp.entries) {
-            const w2 = emu.handles.get<WindowInfo>(e2.hWnd);
-            if (!w2 || w2 === wnd) continue;
-            if (w2.y < maxDim) {
-              const shift = maxDim - w2.y;
-              w2.y += shift;
-              w2.height = Math.max(0, w2.height - shift);
-            }
-          }
-        } else if (ctrlId === AFX_IDW_DOCKBAR_LEFT) {
-          wnd.width = maxDim;
-          for (const e2 of dwp.entries) {
-            const w2 = emu.handles.get<WindowInfo>(e2.hWnd);
-            if (!w2 || w2 === wnd) continue;
-            const wCtrl = w2.controlId ?? 0;
-            if (wCtrl >= AFX_IDW_DOCKBAR_TOP && wCtrl <= AFX_IDW_DOCKBAR_BOTTOM) continue;
-            if (w2.x < maxDim) {
-              const shift = maxDim - w2.x;
-              w2.x += shift;
-              w2.width = Math.max(0, w2.width - shift);
-            }
-          }
-        } else if (ctrlId === AFX_IDW_DOCKBAR_RIGHT) {
-          wnd.x -= maxDim;
-          wnd.width = maxDim;
-          for (const e2 of dwp.entries) {
-            const w2 = emu.handles.get<WindowInfo>(e2.hWnd);
-            if (!w2 || w2 === wnd) continue;
-            const wCtrl = w2.controlId ?? 0;
-            if (wCtrl >= AFX_IDW_DOCKBAR_TOP && wCtrl <= AFX_IDW_DOCKBAR_BOTTOM) continue;
-            if (w2.x + w2.width > wnd.x) {
-              w2.width = wnd.x - w2.x;
-            }
-          }
-        }
-      }
-
-      // Also mark main window for repaint
-      const mainWnd = emu.handles.get<WindowInfo>(emu.mainWindow);
-      if (mainWnd) {
-        invalidate(mainWnd);
-      }
-    }
-    emu.handles.free(hWinPosInfo);
-    return 1;
-  });
-
   // SetSysColors(cElements, lpaElements, lpaRgbValues) → BOOL
   user32.register('SetSysColors', 3, () => 1);
-
-  user32.register('GetProcessWindowStation', 0, () => 0x1234);
-
-  user32.register('GetUserObjectInformationW', 5, () => {
-    const _hObj = emu.readArg(0);
-    const nIndex = emu.readArg(1);
-    const pvInfo = emu.readArg(2);
-    const nLength = emu.readArg(3);
-    const lpnLengthNeeded = emu.readArg(4);
-    const UOI_FLAGS = 1;
-    if (nIndex === UOI_FLAGS) {
-      // USEROBJECTFLAGS { fInherit: BOOL, fReserved: BOOL, dwFlags: DWORD }
-      if (pvInfo && nLength >= 12) {
-        emu.memory.writeU32(pvInfo, 0);     // fInherit
-        emu.memory.writeU32(pvInfo + 4, 0); // fReserved
-        emu.memory.writeU32(pvInfo + 8, 1); // dwFlags = WSF_VISIBLE
-      }
-      if (lpnLengthNeeded) emu.memory.writeU32(lpnLengthNeeded, 12);
-      return 1;
-    }
-    return 0;
-  });
 
   // EnumDisplayDevicesA(lpDevice, iDevNum, lpDisplayDevice, dwFlags) → BOOL
   user32.register('EnumDisplayDevicesA', 4, () => {
@@ -419,7 +207,7 @@ export function registerMisc(emu: Emulator): void {
     return uiFlags === GR_GDIOBJECTS ? 30 : 20;
   });
 
-  user32.register('LockWindowUpdate', 1, () => 1);
+  user32.register('LockWindowUpdate', 1, () => (lockUpdate(emu, emu.isDesktopArg(0) ? DESKTOP_WINDOW : emu.readArg(0)) ? 1 : 0));
   user32.register('SetWindowContextHelpId', 2, () => 1);
 
   const sendMessageTimeout = () => { // (hwnd, message, wParam, lParam, flags, timeout, result)
@@ -469,76 +257,11 @@ export function registerMisc(emu: Emulator): void {
 
   // SetMenuDefaultItem — moved to menu.ts
 
-  // EnumWindowStationsW(lpEnumFunc, lParam) → BOOL
-  user32.register('EnumWindowStationsW', 2, () => 1);
-
-  // IsHungAppWindow(hwnd) → BOOL
-  user32.register('IsHungAppWindow', 1, () => 0); // not hung
-
-  // EnumDesktopsW(hwinsta, lpEnumFunc, lParam) → BOOL
-  user32.register('EnumDesktopsW', 3, () => 1);
-
-  // EnumDesktopWindows(hDesktop, lpfn, lParam) — enumerate top-level windows on desktop
-  // hDesktop is ignored; behaves like EnumWindows
-  user32.register('EnumDesktopWindows', 3, () => {
-    const _hDesktop = emu.readArg(0);
-    const callback  = emu.readArg(1);
-    const lParam    = emu.readArg(2);
-    const ownHwnd = emu.mainWindow;
-    if (ownHwnd) {
-      emu.callCallback(callback, [ownHwnd, lParam]);
-    }
-    return 1;
-  });
-
-  // CloseWindowStation(hWinSta) → BOOL
-  user32.register('CloseWindowStation', 1, () => 1);
-
-  // SetProcessWindowStation(hWinSta) → BOOL
-  user32.register('SetProcessWindowStation', 1, () => 1);
-
-  // OpenWindowStationW(lpszWinSta, fInherit, dwDesiredAccess) → HWINSTA
-  user32.register('OpenWindowStationW', 3, () => 0x1235);
-
-  // CloseDesktop(hDesktop) → BOOL
-  user32.register('CloseDesktop', 1, () => 1);
-
-  // SetThreadDesktop(hDesktop) → BOOL
-  user32.register('SetThreadDesktop', 1, () => 1);
-
-  // OpenDesktopW(lpszDesktop, dwFlags, fInherit, dwDesiredAccess) → HDESK
-  user32.register('OpenDesktopW', 4, () => emu.handles.alloc('desktop', {}));
-
-  // InternalGetWindowText(hwnd, pString, cchMaxCount) → int
-  user32.register('InternalGetWindowText', 3, () => {
-    const hwnd = emu.readArg(0);
-    const pString = emu.readArg(1);
-    const cchMaxCount = emu.readArg(2);
-    const wnd = hwnd ? emu.handles.get<WindowInfo>(hwnd) : null;
-    const text = wnd?.title || '';
-    const len = Math.min(text.length, cchMaxCount - 1);
-    for (let i = 0; i < len; i++) emu.memory.writeU16(pString + i * 2, text.charCodeAt(i));
-    emu.memory.writeU16(pString + len * 2, 0);
-    return len;
-  });
-
-  // EndTask(hwnd, fShutDown, fForce) → BOOL
-  user32.register('EndTask', 3, () => 1);
-
-  // ShowWindowAsync(hwnd, nCmdShow) → BOOL
-  user32.register('ShowWindowAsync', 2, () => 1);
-
   // CascadeWindows(hwndParent, wHow, lpRect, cKids, lpKids) → WORD
   user32.register('CascadeWindows', 5, () => 0);
 
   // TileWindows(hwndParent, wHow, lpRect, cKids, lpKids) → WORD
   user32.register('TileWindows', 5, () => 0);
-
-  // SwitchToThisWindow(hwnd, fAltTab) → void
-  user32.register('SwitchToThisWindow', 2, () => 0);
-
-  // OpenIcon(hwnd) → BOOL
-  user32.register('OpenIcon', 1, () => 1);
 
   // GetShellWindow() → HWND
   user32.register('GetShellWindow', 0, () => 0);
@@ -552,72 +275,10 @@ export function registerMisc(emu: Emulator): void {
   // RegisterHotKey: return TRUE (success)
   user32.register('RegisterHotKey', 4, () => 1);
 
-  // MonitorFromWindow: return a fake monitor handle
-  const MONITOR_DEFAULTTOPRIMARY = 1;
-  user32.register('MonitorFromWindow', 2, () => PRIMARY_MONITOR);
-  user32.register('MonitorFromPoint', 3, () => PRIMARY_MONITOR);
-  user32.register('MonitorFromRect', 2, () => PRIMARY_MONITOR);
-
-  // GetMonitorInfoA/W: fill MONITORINFO struct with screen dimensions
-  const getMonitorInfo = () => {
-    const _hMonitor = emu.readArg(0);
-    const lpmi = emu.readArg(1);
-    if (!lpmi) return 0;
-    const cbSize = emu.memory.readU32(lpmi);
-    // MONITORINFO: cbSize, rcMonitor (16 bytes), rcWork (16 bytes), dwFlags
-    // rcMonitor = {0, 0, screenW, screenH}
-    const w = 1024, h = 768;
-    emu.memory.writeU32(lpmi + 4, 0);   // rcMonitor.left
-    emu.memory.writeU32(lpmi + 8, 0);   // rcMonitor.top
-    emu.memory.writeU32(lpmi + 12, w);  // rcMonitor.right
-    emu.memory.writeU32(lpmi + 16, h);  // rcMonitor.bottom
-    emu.memory.writeU32(lpmi + 20, 0);  // rcWork.left
-    emu.memory.writeU32(lpmi + 24, 0);  // rcWork.top
-    emu.memory.writeU32(lpmi + 28, w);  // rcWork.right
-    emu.memory.writeU32(lpmi + 32, h);  // rcWork.bottom
-    emu.memory.writeU32(lpmi + 36, 1);  // dwFlags = MONITORINFOF_PRIMARY
-    return 1;
-  };
-  user32.register('GetMonitorInfoA', 2, getMonitorInfo);
-  user32.register('GetMonitorInfoW', 2, getMonitorInfo);
-
-  // EnumDisplayMonitors(hdc, lprcClip, lpfnEnum, dwData) → BOOL
-  user32.register('EnumDisplayMonitors', 4, () => {
-    const _hdc = emu.readArg(0);
-    const _lprcClip = emu.readArg(1);
-    const lpfnEnum = emu.readArg(2);
-    const dwData = emu.readArg(3);
-    if (!lpfnEnum) return 0;
-    // Allocate a temporary RECT for the monitor bounds
-    const rcPtr = emu.allocHeap(16);
-    const w = 1024, h = 768;
-    emu.memory.writeU32(rcPtr + 0, 0); // left
-    emu.memory.writeU32(rcPtr + 4, 0); // top
-    emu.memory.writeU32(rcPtr + 8, w); // right
-    emu.memory.writeU32(rcPtr + 12, h); // bottom
-    // MonitorEnumProc(hMonitor, hdcMonitor, lprcMonitor, dwData)
-    emu.callWndProc(lpfnEnum, 0xD0000001, 0, rcPtr, dwData);
-    return 1;
-  });
-
-  // Caret functions
-  user32.register('CreateCaret', 4, () => 1);
-  user32.register('DestroyCaret', 0, () => 1);
-  user32.register('ShowCaret', 1, () => 1);
-  user32.register('HideCaret', 1, () => 1);
-  user32.register('SetCaretPos', 2, () => 1);
-  user32.register('GetCaretPos', 1, () => {
-    const lpPoint = emu.readArg(0);
-    emu.memory.writeU32(lpPoint, 0);
-    emu.memory.writeU32(lpPoint + 4, 0);
-    return 1;
-  });
-
   // RegisterTasklist(hWnd) → BOOL — undocumented Shell hook, always succeed
   user32.register('RegisterTasklist', 1, () => 1);
 
-  // IsWindowUnicode(hWnd) — return FALSE (we treat everything as ANSI)
-  user32.register('IsWindowUnicode', 1, () => 0);
+  user32.register('IsWindowUnicode', 1, () => (emu.handles.get<WindowInfo>(emu.readArg(0))?.unicode ? 1 : 0));
 
   // ExitWindowsEx(uFlags, dwReserved) → BOOL
   user32.register('ExitWindowsEx', 2, () => 1);

@@ -1,7 +1,7 @@
 import type { Emulator } from '../emulator';
 import { decodeDib } from '../../pe/decode-dib';
 import { rvaToFileOffset } from '../../pe/read';
-import { getClientSize } from './user32/_helpers';
+import { clientSize } from './user32/_helpers';
 import type { BitmapInfo } from './gdi32/types';
 import { registerImageList } from './image-list';
 import { TB_SETBITMAPSIZE, TB_SETBUTTONSIZE } from './toolbar-constants';
@@ -29,7 +29,7 @@ export function registerComctl32(emu: Emulator): void {
     if (lprc) {
       const wnd = emu.handles.get<WindowInfo>(hWnd);
       if (wnd) {
-        const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
+        const { cw, ch } = clientSize(wnd);
         // Subtract space for status bar (child windows at bottom)
         let statusBarH = 0;
         for (const [, child] of emu.handles.findByType<WindowInfo>('window')) {
@@ -148,7 +148,7 @@ export function registerComctl32(emu: Emulator): void {
     const wID = emu.readArg(3);
     const text = lpszText ? emu.memory.readUTF16String(lpszText) : '';
     const parentWnd = emu.handles.get<WindowInfo>(hwndParent);
-    const parentCh = parentWnd ? getClientSize(parentWnd.style, parentWnd.hMenu !== 0, parentWnd.width, parentWnd.height).ch : 240;
+    const parentCh = parentWnd ? clientSize(parentWnd).ch : 240;
     const statusH = 20;
     const wnd: WindowInfo = {
       hwnd: 0,

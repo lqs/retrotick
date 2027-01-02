@@ -12,8 +12,8 @@ const MAX_TEMPLATE = 0x4000;
 const MARGIN = 7, BUTTON_WIDTH = 50, BUTTON_HEIGHT = 14, GAP = 4, TAB_HEIGHT = 14, TAB_BORDER = 4;
 
 export interface PageTemplate { address: number; width: number; height: number; title: string }
-interface Item { id: number; className: string; text: string; style: number; x: number; y: number; cx: number; cy: number }
-export interface SheetLayout { template: number; pageX: number; pageY: number }
+export interface Item { id: number; className: string; text: string; style: number; x: number; y: number; cx: number; cy: number }
+export interface SheetLayout { template: number; pageX: number; pageY: number; width: number; height: number; items: Item[] }
 
 function resourceAt(emu: Emulator, instance: number, id: number | string): { address: number; size: number } | null {
   const entry = findResourceForModule(emu, instance, RT_DIALOG, id);
@@ -43,13 +43,14 @@ export function preparePage(emu: Emulator, page: number, wide: boolean): PageTem
   return { address, width: memory.readU16(size), height: memory.readU16(size + 2), title: memory.readUTF16String(at) };
 }
 
-function writeTemplate(emu: Emulator, title: string, width: number, height: number, items: Item[]): number {
+/** Put a dialog template into the memory of the program */
+export function writeTemplate(emu: Emulator, title: string, width: number, height: number, items: Item[], x = 0, y = 0): number {
   const words: number[] = [];
   const long = (value: number) => words.push(value & 0xFFFF, value >>> 16);
   const text = (value: string) => { for (const char of value) words.push(char.charCodeAt(0)); words.push(0); };
   long((WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT) >>> 0);
   long(0);
-  words.push(items.length, 0, 0, width, height, 0, 0);
+  words.push(items.length, x, y, width, height, 0, 0);
   text(title);
   words.push(8);
   text('MS Shell Dlg');
@@ -96,6 +97,7 @@ export function layoutSheet(emu: Emulator, { title, wizard, help, apply, width, 
     place(IDOK, 'OK', WS_VISIBLE | BS_DEFPUSHBUTTON);
     items.push({ id: IDC_TABS, className: 'SysTabControl32', text: '', style: WS_VISIBLE | WS_TABSTOP, x: MARGIN, y: MARGIN, cx: innerWidth, cy: innerHeight });
   }
-  const template = writeTemplate(emu, title, innerWidth + 2 * MARGIN, buttonsY + BUTTON_HEIGHT + MARGIN, items);
-  return { template, pageX: MARGIN + frame.x, pageY: MARGIN + frame.y };
+  const size = { width: innerWidth + 2 * MARGIN, height: buttonsY + BUTTON_HEIGHT + MARGIN };
+  const template = writeTemplate(emu, title, size.width, size.height, items);
+  return { template, items, ...size, pageX: MARGIN + frame.x, pageY: MARGIN + frame.y };
 }

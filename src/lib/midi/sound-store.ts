@@ -29,11 +29,11 @@ export class SoundStore {
 
   constructor() {
     readPublicFile('midi/instruments.json').then(file => {
-      const measurements = new TextDecoder().decode(file);
+      const models = new TextDecoder().decode(file);
       for (let i = 0; i < WORKERS; i++) {
         const worker = new Worker(new URL('./sound-worker.ts', import.meta.url), { type: 'module' });
         worker.onmessage = ({ data }: MessageEvent<Answer>) => { this.finish(data); this.idle.push(worker); this.assign(); };
-        worker.postMessage({ measurements } satisfies SoundRequest);
+        worker.postMessage({ models } satisfies SoundRequest);
         this.idle.push(worker);
       }
       this.assign();

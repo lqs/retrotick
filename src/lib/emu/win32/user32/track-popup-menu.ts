@@ -1,6 +1,7 @@
 import type { Emulator } from '../../emulator';
 import { WM_COMMAND, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_INITMENU, WM_INITMENUPOPUP } from '../types';
 import { menuItems } from './menu-data';
+import { drawMenuItems } from './menu-pictures';
 import type { WindowInfo } from './types';
 
 const TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
@@ -15,6 +16,7 @@ export function trackPopupMenu(emu: Emulator, menu: number, flags: number, x: nu
     return first ? emu.tailCallWndProc(notified, hwnd, ...first, () => notify(rest, then)) : then();
   };
   const choose = () => {
+    drawMenuItems(emu, hwnd, menu, true);
     const complete = emu.suspendCall(true);
     show({ items: menuItems(emu, menu), x, y, onOpen: handle => emu.initMenuPopup(hwnd, handle, 0), onDone: id => {
       // The program goes on only after it has the command

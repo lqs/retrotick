@@ -1,6 +1,8 @@
 import type { Emulator } from '../../emulator';
 import { registerModule } from './module';
 import { registerProcess } from './process';
+import { registerOpenProcess } from './open-process';
+import { registerVersionInfo } from './version-info';
 import { registerThreads } from './threads';
 import { registerCreateProcess } from './create-process';
 import { registerHeap } from './heap';
@@ -11,6 +13,7 @@ import { registerSync } from './sync';
 import { registerWaits } from './waits';
 import { registerCriticalSections } from './critical-section';
 import { registerLocaleNames } from './locale-names';
+import { registerEnumFormats } from './enum-formats';
 import { registerReplaceFile } from './replace-file';
 import { registerSlimLocks } from './slim-locks';
 import { registerThreadpool } from './threadpool';
@@ -32,6 +35,8 @@ import { registerConsole } from './console';
 export function registerKernel32(emu: Emulator): void {
   registerModule(emu);
   registerProcess(emu);
+  registerOpenProcess(emu);
+  registerVersionInfo(emu);
   registerThreads(emu);
   registerCreateProcess(emu);
   registerHeap(emu);
@@ -51,6 +56,7 @@ export function registerKernel32(emu: Emulator): void {
   registerFileMapping(emu);
   registerLocale(emu);
   registerLocaleNames(emu);
+  registerEnumFormats(emu);
   registerNumberFormat(emu);
   registerFormatMessage(emu);
   registerSysinfo(emu);

@@ -9,7 +9,7 @@ import {
 } from '../types';
 import type { DCInfo } from './types';
 import { SYSTEM_PALETTE } from '../../device-palette';
-import { colorToCSS, disableSmoothing } from './_helpers';
+import { bitmapCanvas, colorToCSS } from './_helpers';
 import { decodeDib } from '../../../pe/decode-dib';
 import { decodeDibRow, readMasks, strideOf, packedDib } from './dib-pixels';
 import { dcPutImageData, syncDibToCanvas } from '../../emu-window';
@@ -28,8 +28,7 @@ export function registerBitmap(emu: Emulator): void {
   /** New bitmaps are black */
   const compatibleBitmap = (): number => { // (hdc, width, height)
     const width = Math.max(1, emu.readArg(1)), height = Math.max(1, emu.readArg(2));
-    const canvas = new OffscreenCanvas(width, height), ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
+    const { canvas, ctx } = bitmapCanvas(width, height);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, width, height);
     return emu.handles.alloc('bitmap', { width, height, canvas, ctx } satisfies BitmapInfo);
@@ -40,9 +39,7 @@ export function registerBitmap(emu: Emulator): void {
   const createBitmap = (columns: number, lines: number, nPlanes: number, nBitCount: number, bits: number) => {
     const width = Math.max(1, columns);
     const height = Math.max(1, lines);
-    const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
+    const { canvas, ctx } = bitmapCanvas(width, height);
     const monochrome = (nPlanes === 1 && nBitCount === 1);
     if (bits && nPlanes === 1) {
       const stride = Math.ceil(width * nBitCount / 16) * 2, raw = emu.memory.slice(bits, stride * height);
@@ -82,9 +79,7 @@ export function registerBitmap(emu: Emulator): void {
     let dibColorTable: number[] | undefined;
     if (bpp <= 8) dibColorTable = dibColors(emu, _hdc, bmiPtr, _usage);
 
-    const canvas = new OffscreenCanvas(w, h);
-    const ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
+    const { canvas, ctx } = bitmapCanvas(w, h);
     const bmp: BitmapInfo = {
       width: w, height: h, canvas, ctx,
       dibBitsPtr: pixelBuf, dibBpp: bpp, dibTopDown: rawHeight < 0, dibColorTable,
@@ -128,9 +123,7 @@ export function registerBitmap(emu: Emulator): void {
       width = Math.max(1, core ? emu.memory.readU16(bmihPtr + 4) : Math.abs(emu.memory.readI32(bmihPtr + 4)));
       height = Math.max(1, core ? emu.memory.readU16(bmihPtr + 6) : Math.abs(emu.memory.readI32(bmihPtr + 8)));
     }
-    const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext('2d')!;
-    disableSmoothing(ctx);
+    const { canvas, ctx } = bitmapCanvas(width, height);
     return emu.handles.alloc('bitmap', { width, height, canvas, ctx });
   });
 
@@ -310,8 +303,8 @@ export function registerBitmap(emu: Emulator): void {
 
     // Helper: write result ImageData respecting canvas transforms
     const putResult = (imgData: ImageData) => {
-      const tmp = new OffscreenCanvas(width, height);
-      tmp.getContext('2d')!.putImageData(imgData, 0, 0);
+      const { canvas: tmp, ctx } = bitmapCanvas(width, height);
+      ctx.putImageData(imgData, 0, 0);
       dstDC.ctx.drawImage(tmp, xDst, yDst);
     };
 

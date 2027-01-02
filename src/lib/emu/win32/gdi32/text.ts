@@ -2,7 +2,7 @@ import { encodeMBCS } from '../../memory';
 import type { Emulator } from '../../emulator';
 import { fillTextBitmap } from '../../emu-render';
 import { drawingColor } from './monochrome';
-import { codePageOfCharset, getDCFont, readTextA } from './_helpers';
+import { codePageOfCharset, getDCFont, readTextA, readTextW } from './_helpers';
 import { cellHeight } from './text-out';
 import { applyFont, loadPixelFonts, measureTextWidth, type GdiFont } from '../../../gdi';
 
@@ -143,9 +143,7 @@ export function registerText(emu: Emulator): void {
       const dc = emu.getDC(hdc);
       const fontSize = getFontSize(hdc);
       if (dc) {
-        let text = '';
-        for (let i = 0; i < count; i++) text += String.fromCharCode(emu.memory.readU16(strPtr + i * 2));
-        emu.memory.writeU32(sizePtr, measureTextWidth(dc.ctx, getDCFont(emu, hdc), text));
+        emu.memory.writeU32(sizePtr, measureTextWidth(dc.ctx, getDCFont(emu, hdc), readTextW(emu, hdc, strPtr, count)));
         emu.memory.writeU32(sizePtr + 4, fontSize);
       } else {
         emu.memory.writeU32(sizePtr, count * Math.ceil(fontSize * 0.6));
@@ -157,36 +155,21 @@ export function registerText(emu: Emulator): void {
   gdi32.register('GetTextExtentPointW', 4, textExtentW);
   gdi32.register('GetTextExtentPoint32W', 4, textExtentW);
 
-  gdi32.register('GetTextExtentExPointA', 7, () => {
-    const hdc = emu.readArg(0);
-    const strPtr = emu.readArg(1);
-    const count = emu.readArg(2);
-    const maxExtent = emu.readArg(3);
-    const fitPtr = emu.readArg(4);
-    const dxPtr = emu.readArg(5);
-    const sizePtr = emu.readArg(6);
-    const dc = emu.getDC(hdc);
-    const fontSize = getFontSize(hdc);
-    let totalW = 0;
-    let fit = 0;
-    if (dc) {
-      applyFont(dc.ctx, getDCFont(emu, hdc));
-      for (let i = 0; i < count; i++) {
-        totalW = Math.ceil(dc.ctx.measureText(readTextA(emu, hdc, strPtr, i + 1)).width);
-        if (dxPtr) emu.memory.writeU32(dxPtr + i * 4, totalW);
-        if (maxExtent === 0 || totalW <= maxExtent) fit = i + 1;
-      }
-    } else {
-      const charW = Math.ceil(fontSize * 0.6);
-      for (let i = 0; i < count; i++) {
-        totalW = (i + 1) * charW;
-        if (dxPtr) emu.memory.writeU32(dxPtr + i * 4, totalW);
-        if (maxExtent === 0 || totalW <= maxExtent) fit = i + 1;
-      }
+  // (hdc, text, count, extent, fit, widths, size): the widths are those of the text up to each character
+  for (const wide of [false, true]) gdi32.register(`GetTextExtentExPoint${wide ? 'W' : 'A'}`, 7, () => {
+    const [hdc, strPtr, count, maxExtent, fitPtr, dxPtr, sizePtr] = [0, 1, 2, 3, 4, 5, 6].map(i => emu.readArg(i));
+    const dc = emu.getDC(hdc), fontSize = getFontSize(hdc), text = wide ? readTextW(emu, hdc, strPtr, count) : '';
+    let totalW = 0, fit = 0;
+    if (dc) applyFont(dc.ctx, getDCFont(emu, hdc));
+    for (let i = 0; i < count; i++) {
+      totalW = dc ? Math.ceil(dc.ctx.measureText(wide ? text.slice(0, i + 1) : readTextA(emu, hdc, strPtr, i + 1)).width) : (i + 1) * Math.ceil(fontSize * 0.6);
+      if (fitPtr && totalW > maxExtent) break; // without a place for the number the extent does not count
+      fit = i + 1;
+      if (dxPtr) emu.memory.writeU32(dxPtr + i * 4, totalW);
     }
     if (fitPtr) emu.memory.writeU32(fitPtr, fit);
     if (sizePtr) {
-      emu.memory.writeU32(sizePtr, totalW);
+      emu.memory.writeU32(sizePtr, !dc || !count ? totalW : Math.ceil(dc.ctx.measureText(wide ? text : readTextA(emu, hdc, strPtr, count)).width));
       emu.memory.writeU32(sizePtr + 4, fontSize);
     }
     return 1;
@@ -198,7 +181,7 @@ export function registerText(emu: Emulator): void {
     const [hdc, text, length, extent, results, flags] = [0, 1, 2, 3, 4, 5].map(i => emu.readArg(i)), { memory } = emu;
     const count = results ? Math.min(length, memory.readU32(results + COUNT)) : length;
     const ends = emu.allocHeap(count * 4 + 12), fitAt = ends + count * 4, sizeAt = fitAt + 4;
-    emu.callApi('GDI32.DLL:GetTextExtentExPointW', hdc, text, count, flags & GCP_MAXEXTENT ? extent : 0, fitAt, ends, sizeAt);
+    emu.callApi('GDI32.DLL:GetTextExtentExPointW', hdc, text, count, flags & GCP_MAXEXTENT ? extent : 0x7FFFFFFF, fitAt, ends, sizeAt);
     const [fit, width, height] = [0, 4, 8].map(at => memory.readU32(fitAt + at));
     const fields = results ? [OUT_STRING, ORDER, DX, CARET, GLYPHS].map(at => memory.readU32(results + at)) : [];
     for (let i = 0; results && i < count; i++) {
@@ -214,43 +197,6 @@ export function registerText(emu: Emulator): void {
     return ((height & 0xFFFF) << 16 | (width & 0xFFFF)) >>> 0;
   });
 
-  gdi32.register('GetTextExtentExPointW', 7, () => {
-    const hdc = emu.readArg(0);
-    const strPtr = emu.readArg(1);
-    const count = emu.readArg(2);
-    const maxExtent = emu.readArg(3);
-    const fitPtr = emu.readArg(4);
-    const dxPtr = emu.readArg(5);
-    const sizePtr = emu.readArg(6);
-    const dc = emu.getDC(hdc);
-    const fontSize = getFontSize(hdc);
-    let totalW = 0;
-    let fit = 0;
-    if (dc) {
-      applyFont(dc.ctx, getDCFont(emu, hdc));
-      for (let i = 0; i < count; i++) {
-        let s = '';
-        for (let j = 0; j <= i; j++) s += String.fromCharCode(emu.memory.readU16(strPtr + j * 2));
-        totalW = Math.ceil(dc.ctx.measureText(s).width);
-        if (dxPtr) emu.memory.writeU32(dxPtr + i * 4, totalW);
-        if (maxExtent === 0 || totalW <= maxExtent) fit = i + 1;
-      }
-    } else {
-      const charW = Math.ceil(fontSize * 0.6);
-      for (let i = 0; i < count; i++) {
-        totalW = (i + 1) * charW;
-        if (dxPtr) emu.memory.writeU32(dxPtr + i * 4, totalW);
-        if (maxExtent === 0 || totalW <= maxExtent) fit = i + 1;
-      }
-    }
-    if (fitPtr) emu.memory.writeU32(fitPtr, fit);
-    if (sizePtr) {
-      emu.memory.writeU32(sizePtr, totalW);
-      emu.memory.writeU32(sizePtr + 4, fontSize);
-    }
-    return 1;
-  });
-
   gdi32.register('SetTextCharacterExtra', 2, () => { // (hdc, pixels)
     const dc = emu.getDC(emu.readArg(0)), before = dc?.textCharExtra ?? 0;
     if (dc) dc.textCharExtra = emu.readArg(1) | 0;
@@ -259,7 +205,6 @@ export function registerText(emu: Emulator): void {
   gdi32.register('GetTextCharacterExtra', 1, () => emu.getDC(emu.readArg(0))?.textCharExtra ?? 0);
   gdi32.register('SetTextJustification', 3, () => 1);
   gdi32.register('GetNearestColor', 2, () => emu.readArg(1)); // return the color as-is
-  gdi32.register('TranslateCharsetInfo', 3, () => 0); // fail
   gdi32.register('GetFontAssocStatus', 1, () => 0); // no font association
 
 

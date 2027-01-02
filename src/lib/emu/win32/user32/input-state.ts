@@ -1,3 +1,5 @@
+import { mustPaint } from '../../update-area';
+import type { WindowInfo } from './types';
 import type { Emulator } from '../../emulator';
 import { getKeyboardLayout, loadSettings } from '../../../regional-settings';
 import { WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE } from '../types';
@@ -18,7 +20,7 @@ export function registerInputState(emu: Emulator): void {
   };
   const waiting = () => {
     let kinds = emu.messageQueue.reduce((all, { message }) => all | kindOf(message), 0);
-    if (emu.handles.findByType<{ needsPaint?: boolean; visible?: boolean; ownerThreadId?: number }>('window').some(([, wnd]) => wnd?.needsPaint && wnd.visible && emu.isOwnWindow(wnd))) kinds |= QS_PAINT;
+    if (emu.handles.findByType<WindowInfo>('window').some(([, wnd]) => mustPaint(emu, wnd) && wnd.visible && emu.isOwnWindow(wnd))) kinds |= QS_PAINT;
     return kinds & ~QS_SENDMESSAGE;
   };
   user32.register('GetQueueStatus', 1, () => { // high word: there now; low word: new since the last call

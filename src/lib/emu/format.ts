@@ -1,15 +1,16 @@
 /**
  * Unified C printf-style format string engine.
  *
- * Supports: %d %i %u %x %X %o %s %S %c %p %n %%
+ * Supports: %d %i %u %x %X %o %s %S %c %p %n %% %e %f %g %a
  * Flags:    - + 0 (space) #
  * Width:    number or *
  * Precision: .number or .*
- * Length:   h hh l ll (ignored for sizing — all ints are 32-bit in our emulator)
+ * Length:   h hh l ll w I32 I64
  *
  * `wide` controls whether %s reads UTF-16 and %S reads ANSI (wide=true)
  * or %s reads ANSI and %S reads UTF-16 (wide=false).
  */
+import { formatFloat } from './format-float';
 import { encodeMBCS } from './memory';
 
 import type { Memory } from './memory';
@@ -348,18 +349,17 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
       }
     }
 
-    // Length modifier (consumed but ignored — all ints are 32-bit)
-    if (i < fmt.length) {
-      if (fmt[i] === 'h') { i++; if (i < fmt.length && fmt[i] === 'h') i++; }
-      else if (fmt[i] === 'l') { i++; if (i < fmt.length && fmt[i] === 'l') i++; }
-      else if (fmt[i] === 'I') {
-        // MSVC extension: I32, I64
-        i++;
-        if (fmt[i] === '3' && fmt[i + 1] === '2') i += 2;
-        else if (fmt[i] === '6' && fmt[i + 1] === '4') i += 2;
-      }
-      else if (fmt[i] === 'w') i++; // MSVC wide modifier
-    }
+    // Length modifiers of this C runtime: h and l (w), and 64 bits with ll and I64
+    const size = /^(hh?|ll|l|I64|I32|I|w|L)/.exec(fmt.slice(i, i + 3))?.[0] ?? '', is64 = size === 'll' || size === 'I64';
+    i += size.length;
+    const readWide = (usual: boolean) => (size === 'h' ? false : size === 'l' || size === 'w' ? true : usual);
+    const readU64 = () => { const low = args.readU32() >>> 0; return BigInt(args.readU32() >>> 0) << 32n | BigInt(low); };
+    /** An argument without a sign */
+    const unsigned = () => {
+      if (is64) return readU64();
+      const value = args.readU32() >>> 0;
+      return BigInt(size === 'h' ? value & 0xFFFF : value);
+    };
     if (i >= fmt.length) break;
 
     const spec = fmt[i++];
@@ -374,29 +374,30 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
     switch (spec) {
       case 'd': case 'i': {
         isNumeric = true;
-        const n = args.readU32() | 0;
-        isNeg = n < 0;
-        val = Math.abs(n).toString();
+        const n = BigInt.asIntN(is64 ? 64 : size === 'h' ? 16 : 32, unsigned());
+        isNeg = n < 0n;
+        val = (isNeg ? -n : n).toString();
         break;
       }
-      case 'u': {
+      case 'u':
         isNumeric = true;
-        val = (args.readU32() >>> 0).toString();
+        val = unsigned().toString();
         break;
-      }
-      case 'o': {
+      case 'o':
         isNumeric = true;
-        const n = args.readU32() >>> 0;
-        val = n.toString(8);
+        val = unsigned().toString(8);
         if (flagHash && val[0] !== '0') val = '0' + val;
         break;
-      }
-      case 'x': case 'X': {
+      case 'x': case 'X':
         isNumeric = true;
-        const n = args.readU32() >>> 0;
-        val = n.toString(16);
+        val = unsigned().toString(16);
         if (spec === 'X') val = val.toUpperCase();
-        if (flagHash && n !== 0) val = (spec === 'X' ? '0X' : '0x') + val;
+        if (flagHash && !/^0+$/.test(val)) val = (spec === 'X' ? '0X' : '0x') + val;
+        break;
+      case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A': {
+        const number = new Float64Array(new BigUint64Array([readU64()]).buffer)[0];
+        isNeg = number < 0 || Object.is(number, -0);
+        val = formatFloat(number, spec, precision, flagHash);
         break;
       }
       case 'p': {
@@ -407,14 +408,14 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
       case 's': {
         // %s: wide context → read wide; ANSI context → read ANSI
         const p = args.readU32();
-        val = p ? (wide ? mem.readUTF16String(p) : mem.readCString(p)) : '(null)';
+        val = p ? (readWide(wide) ? mem.readUTF16String(p) : mem.readCString(p)) : '(null)';
         if (precision >= 0) val = cutTo(precision, val, wide);
         break;
       }
       case 'S': {
         // %S: opposite of %s
         const p = args.readU32();
-        val = p ? (wide ? mem.readCString(p) : mem.readUTF16String(p)) : '(null)';
+        val = p ? (readWide(!wide) ? mem.readUTF16String(p) : mem.readCString(p)) : '(null)';
         if (precision >= 0) val = cutTo(precision, val, wide);
         break;
       }
@@ -456,7 +457,7 @@ export function formatString(fmt: string, args: ArgReader, mem: Memory, wide: bo
 
     // Sign / space prefix for signed types
     let sign = '';
-    if (spec === 'd' || spec === 'i') {
+    if ('dieEfFgGaA'.includes(spec)) {
       if (isNeg) sign = '-';
       else if (flagPlus) sign = '+';
       else if (flagSpace) sign = ' ';

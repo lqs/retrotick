@@ -1,4 +1,5 @@
 import { invalidate } from '../../update-area';
+import { updateClientArea } from './window-position';
 import type { Emulator } from '../../emulator';
 import { WM_SIZE } from '../types';
 import { clientSize } from './_helpers';
@@ -34,6 +35,7 @@ function show(emu: Emulator, wnd: WindowInfo, bar: number, visible: boolean, res
   const changed = showBars(wnd, bar, visible);
   emu.notifyControlOverlays();
   if (!changed) return result;
+  updateClientArea(emu, wnd);
   invalidate(wnd, null, true);
   if (!wnd.wndProc) return result;
   const { cw, ch } = clientSize(wnd);

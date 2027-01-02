@@ -64,7 +64,7 @@ export function MenuDropdown({ items, onCommand, onClose, onOpenSubmenu, isSubme
             key={j}
             style={{
               display: 'flex', alignItems: 'center',
-              padding: '5px 6px 5px 22px', cursor: 'var(--win2k-cursor)', whiteSpace: 'nowrap',
+              padding: child.picture && !child.picture.beside ? 0 : '5px 6px 5px 22px', cursor: 'var(--win2k-cursor)', whiteSpace: 'nowrap',
               position: 'relative',
               background: highlighted ? '#0A246A' : undefined,
               ...(child.isGrayed ? disabledTextStyle : highlighted ? { color: '#FFF' } : {}),
@@ -89,10 +89,14 @@ export function MenuDropdown({ items, onCommand, onClose, onOpenSubmenu, isSubme
               if (openSub !== j) setHoverIdx(null);
             }}
           >
-            {child.isChecked && (
+            {child.isChecked && !child.picture && (
               <span style={{ position: 'absolute', left: '6px', width: '14px', textAlign: 'center' }}>{'\u2713'}</span>
             )}
-            <span style={{ flex: 1 }}>{formatMnemonic(child.text.split(COLUMN)[0])}</span>
+            {child.picture && (
+              <img src={highlighted ? child.picture.selected : child.picture.normal} width={child.picture.width} height={child.picture.height} draggable={false}
+                style={{ flex: '1 0 auto', imageRendering: 'pixelated', objectFit: 'fill', ...(child.picture.beside ? { position: 'absolute', left: '2px', top: `calc(50% - ${child.picture.height / 2}px)` } : {}) }} />
+            )}
+            {(!child.picture || child.picture.beside) && <span style={{ flex: 1 }}>{formatMnemonic(child.text.split(COLUMN)[0])}</span>}
             {COLUMN.test(child.text) && (
               <span style={{ marginLeft: '16px', opacity: 0.7 }}>{child.text.split(COLUMN)[1].trim()}</span>
             )}
@@ -137,7 +141,7 @@ export function MenuBar({ menus, onCommand, onFocus, onMenuOpen, onOpenSubmenu, 
     <div
       onPointerDown={(e) => { onFocus?.(); e.stopPropagation(); e.preventDefault(); }}
       style={{
-        display: 'flex', flexWrap: 'wrap', background: '#D4D0C8', padding: '1px',
+        display: 'flex', flexWrap: 'wrap', background: '#D4D0C8', padding: '0 1px 1px',
         userSelect: 'none', touchAction: 'none',
         font: '12px/1 "Tahoma",sans-serif', color: '#000',
       }}
@@ -146,7 +150,7 @@ export function MenuBar({ menus, onCommand, onFocus, onMenuOpen, onOpenSubmenu, 
         <div key={i} style={{ position: 'relative' }}>
           <div
             style={{
-              padding: '4px 6px', cursor: 'var(--win2k-cursor)', whiteSpace: 'nowrap',
+              padding: '3px 6px', cursor: 'var(--win2k-cursor)', whiteSpace: 'nowrap',
               ...(openIdx === i ? { background: '#0A246A', color: '#FFF' } : {}),
             }}
             onPointerDown={(e) => {

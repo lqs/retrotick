@@ -47,7 +47,7 @@ export function decodeDib(dibData: Uint8Array): {
   const pixelDataStart = headerSize + numColors * colorTableEntrySize;
 
   const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   ctx.imageSmoothingEnabled = false;
   const imgData = ctx.createImageData(width, height);
   const px = imgData.data;

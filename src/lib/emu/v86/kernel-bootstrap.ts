@@ -3,6 +3,8 @@
 // targets the kernel backend: per-process AddressSpace, int 0x2E API gate,
 // real Windows TEB/PEB addresses.
 
+import { noteLibrary } from '../window-canvas';
+import { programArguments, writeArguments } from '../win32/crt/arguments';
 import { Emulator, type DllStart, type LoadedLibrary } from '../emulator';
 import type { Memory } from '../memory';
 import { preloadStrings } from '../emu-thunks-pe';
@@ -277,7 +279,9 @@ export function createProcessOnKernel(
             case '_winmajor': cell = intCell(5); break;
             case '_winminor': cell = intCell(0); break;
             case '_winver': cell = intCell(0x0500); break;
-            case '__argc': cell = intCell(1); break;
+            case '__argc': cell = intCell(programArguments(emu).length); break;
+            case '__argv': cell = intCell(writeArguments(emu, false)); break;
+            case '__wargv': cell = intCell(writeArguments(emu, true)); break;
             default: return null;
         }
         dataCells.set(name, cell);
@@ -339,10 +343,13 @@ export function createProcessOnKernel(
             const va = m ? siblingByOrd.get(dll)?.get(parseInt(m[1], 10)) : sib.get(name);
             if (va !== undefined) return { dataVA: va };
         }
+        noteLibrary(emu, dll);
         const dataCell = dataExportCell(name);
         if (dataCell !== null) return { dataVA: dataCell };
         const key = `${dll}:${name}`;
-        const def = emu.apiDefs.get(key);
+        // The functions that tell where the C runtime has its variables
+        const variable = /^__p_/.test(name) && !emu.apiDefs.has(key) ? dataExportCell(name.slice(4)) : null;
+        const def = variable === null ? emu.apiDefs.get(key) : { handler: () => variable, stackBytes: 0 };
         const stackBytes = def ? def.stackBytes : 0;
         if (!def && !CDECL_DLLS.has(dll)) {
             console.warn(`[THUNK] No API definition for ${key} — defaulting to stackBytes=0`);

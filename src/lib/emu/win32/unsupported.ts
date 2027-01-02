@@ -8,7 +8,6 @@ const ERROR_CALL_NOT_IMPLEMENTED = 120;
 /** Calls whose part of Windows is not emulated, with their number of arguments and the answer that says so */
 const CALLS: Record<string, Record<string, [number, number]>> = {
   'ADVAPI32.DLL': { GetFileSecurityA: [5, 0], SetFileSecurityA: [3, 0] },
-  'COMDLG32.DLL': { ChooseColorA: [1, 0], ChooseColorW: [1, 0] },
   'DWMAPI.DLL': {
     DwmExtendFrameIntoClientArea: [2, DWM_E_COMPOSITIONDISABLED], DwmGetColorizationColor: [2, DWM_E_COMPOSITIONDISABLED],
     DwmGetWindowAttribute: [4, DWM_E_COMPOSITIONDISABLED], DwmSetWindowAttribute: [4, DWM_E_COMPOSITIONDISABLED],

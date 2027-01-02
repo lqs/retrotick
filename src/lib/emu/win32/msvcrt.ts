@@ -5,6 +5,10 @@ import { emuCompleteThunk } from '../emu-exec';
 import { registerCrtFileInfo } from './crt/file-info';
 import { registerCrtFiles } from './crt/files';
 import { registerCrtMisc } from './crt/misc';
+import { programArguments, writeArguments } from './crt/arguments';
+import { registerCrtThreads } from './crt/threads';
+import { registerCrtStrings } from './crt/strings';
+import { registerCrtMbstring } from './crt/mbstring';
 import { registerCrtTime } from './crt/time';
 import { raiseSehException } from './kernel32/process';
 
@@ -77,7 +81,6 @@ export function registerMsvcrt(emu: Emulator): void {
     return Number.isNaN(buf.getFloat64(0, true)) ? 1 : 0;
   });
 
-
   // void _assert(const char *expr, const char *file, unsigned line) — cdecl, [[noreturn]]
   msvcrt.register('_assert', 0, () => {
     const expr = emu.memory.readCString(emu.readArg(0));
@@ -123,18 +126,6 @@ export function registerMsvcrt(emu: Emulator): void {
   emu.crtData.set('_fmode', fmodeVar);
   msvcrt.register('__p__fmode', 0, () => fmodeVar);
   msvcrt.register('_fmode', 0, () => fmodeVar);
-  // __p___argc / __p___argv return pointers to argc/argv globals
-  const argcVar = emu.allocHeap(4);
-  emu.memory.writeU32(argcVar, 1); // argc = 1
-  msvcrt.register('__p___argc', 0, () => argcVar);
-  const argvPtr = emu.allocHeap(8);
-  const programPath = emu.exePath || emu.exeName;
-  const argvStr = emu.allocHeap(ansiLength(programPath) + 1);
-  emu.memory.writeCString(argvStr, programPath);
-  emu.memory.writeU32(argvPtr, argvStr);
-  emu.memory.writeU32(argvPtr + 4, 0);
-  msvcrt.register('__p___argv', 0, () => argvPtr);
-
   // __p__acmdln — returns pointer to char* _acmdln (the command line string pointer)
   // Must include program name prefix, matching GetCommandLineA behavior
   const acmdlnVar = emu.allocHeap(4);
@@ -143,9 +134,6 @@ export function registerMsvcrt(emu: Emulator): void {
   emu.memory.writeCString(cmdLineAddr, cmdStr);
   emu.memory.writeU32(acmdlnVar, cmdLineAddr);
   msvcrt.register('__p__acmdln', 0, () => acmdlnVar);
-
-  // _beginthreadex — stub that returns a pseudo-handle (thread not actually created)
-  msvcrt.register('_beginthreadex', 0, () => 0xBEEF0001);
 
   msvcrt.register('__set_app_type', 0, () => 0);
   msvcrt.register('_set_app_type', 0, () => 0);
@@ -172,54 +160,11 @@ export function registerMsvcrt(emu: Emulator): void {
     return ptr;
   });
 
-  // Parse command line into argv tokens
-  function parseCmdArgs(): string[] {
-    const cmd = emu.commandLine || '';
-    const args = [emu.exePath || emu.exeName];
-    // Simple split on spaces (good enough for /s, /c, etc.)
-    const parts = cmd.trim().split(/\s+/);
-    for (const p of parts) { if (p) args.push(p); }
-    return args;
-  }
-
-  msvcrt.register('__getmainargs', 0, () => {
-    const argcPtr = emu.readArg(0);
-    const argvPtr = emu.readArg(1);
-    const envPtr = emu.readArg(2);
-    const args = parseCmdArgs();
-    emu.memory.writeU32(argcPtr, args.length);
-    const argvArr = emu.allocHeap((args.length + 1) * 4);
-    for (let i = 0; i < args.length; i++) {
-      const s = emu.allocHeap(ansiLength(args[i]) + 1);
-      emu.memory.writeCString(s, args[i]);
-      emu.memory.writeU32(argvArr + i * 4, s);
-    }
-    emu.memory.writeU32(argvArr + args.length * 4, 0);
-    emu.memory.writeU32(argvPtr, argvArr);
-    const envArr = emu.allocHeap(4);
-    emu.memory.writeU32(envArr, 0);
-    emu.memory.writeU32(envPtr, envArr);
-    return 0;
-  });
-  msvcrt.register('__wgetmainargs', 0, () => {
-    const argcPtr = emu.readArg(0);
-    const argvPtr = emu.readArg(1);
-    const envPtr = emu.readArg(2);
-    const args = parseCmdArgs();
-    if (argcPtr) emu.memory.writeU32(argcPtr, args.length);
-    const argvArr = emu.allocHeap((args.length + 1) * 4);
-    for (let i = 0; i < args.length; i++) {
-      const s = emu.allocHeap((args[i].length + 1) * 2);
-      emu.memory.writeUTF16String(s, args[i]);
-      emu.memory.writeU32(argvArr + i * 4, s);
-    }
-    emu.memory.writeU32(argvArr + args.length * 4, 0);
-    if (argvPtr) emu.memory.writeU32(argvPtr, argvArr);
-    if (envPtr) {
-      const envArr = emu.allocHeap(4);
-      emu.memory.writeU32(envArr, 0);
-      emu.memory.writeU32(envPtr, envArr);
-    }
+  // (argc, argv, environment, expand wildcards, start info)
+  for (const wide of [false, true]) msvcrt.register(wide ? '__wgetmainargs' : '__getmainargs', 0, () => {
+    const environment = emu.allocHeap(4);
+    emu.memory.writeU32(environment, 0);
+    [programArguments(emu).length, writeArguments(emu, wide), environment].forEach((value, i) => { if (emu.readArg(i)) emu.memory.writeU32(emu.readArg(i), value); });
     return 0;
   });
   msvcrt.register('_configthreadlocale', 0, () => 0);
@@ -335,15 +280,6 @@ export function registerMsvcrt(emu: Emulator): void {
     const s1 = emu.memory.readCString(emu.readArg(0)).toLowerCase();
     const s2 = emu.memory.readCString(emu.readArg(1)).toLowerCase();
     return s1 < s2 ? -1 : s1 > s2 ? 1 : 0;
-  });
-
-  msvcrt.register('strstr', 0, () => {
-    const haystack = emu.readArg(0);
-    const needle = emu.readArg(1);
-    const hs = emu.memory.readCString(haystack);
-    const ns = emu.memory.readCString(needle);
-    const idx = hs.indexOf(ns);
-    return idx >= 0 ? haystack + idx : 0;
   });
 
   // MSVCRT wide string functions
@@ -912,24 +848,6 @@ export function registerMsvcrt(emu: Emulator): void {
     return parseInt(str, 10) || 0;
   });
 
-  msvcrt.register('_itow', 0, () => {
-    const val = emu.readArg(0) | 0;
-    const buf = emu.readArg(1);
-    const radix = emu.readArg(2);
-    const str = val.toString(radix || 10);
-    if (buf) emu.memory.writeUTF16String(buf, str);
-    return buf;
-  });
-
-  msvcrt.register('_ltow', 0, () => {
-    const val = emu.readArg(0) | 0;
-    const buf = emu.readArg(1);
-    const radix = emu.readArg(2);
-    const str = val.toString(radix || 10);
-    if (buf) emu.memory.writeUTF16String(buf, str);
-    return buf;
-  });
-
   msvcrt.register('wcscpy', 0, () => {
     const dst = emu.readArg(0);
     const src = emu.readArg(1);
@@ -1089,11 +1007,6 @@ export function registerMsvcrt(emu: Emulator): void {
     }
   };
   msvcrt.register('strrchr', 0, lastIndexOfByte);
-  msvcrt.register('_mbsrchr', 0, lastIndexOfByte); // no code page has lead bytes here, see IsDBCSLeadByte
-
-  msvcrt.register('_mbsinc', 0, () => emu.readArg(0) + 1);
-
-
 
   msvcrt.register('towupper', 0, () => {
     const ch = emu.readArg(0) & 0xFFFF;
@@ -1243,15 +1156,6 @@ export function registerMsvcrt(emu: Emulator): void {
 
   msvcrt.register('setlocale', 0, () => 0); // return NULL (fail)
 
-  msvcrt.register('_ultoa', 0, () => {
-    const val = emu.readArg(0) >>> 0;
-    const buf = emu.readArg(1);
-    const radix = emu.readArg(2) || 10;
-    const str = val.toString(radix);
-    if (buf) emu.memory.writeCString(buf, str);
-    return buf;
-  });
-
   // _setjmp3 — save CPU state into jmp_buf for setjmp/longjmp.
   // jmp_buf layout (MSVC _JUMP_BUFFER): Ebp(0), Ebx(4), Edi(8), Esi(12), Esp(16), Eip(20), ...
   // _setjmp3(buf, ...) — cdecl, nArgs=0
@@ -1383,16 +1287,6 @@ export function registerMsvcrt(emu: Emulator): void {
       }
     }
     return dest;
-  });
-
-  // _mbsstr — find substring (treat as strstr for SBCS)
-  msvcrt.register('_mbsstr', 0, () => {
-    const haystack = emu.readArg(0);
-    const needle = emu.readArg(1);
-    const h = emu.memory.readCString(haystack);
-    const n = emu.memory.readCString(needle);
-    const idx = h.indexOf(n);
-    return idx >= 0 ? haystack + idx : 0;
   });
 
   // void (*signal(int sig, void (*handler)(int)))(int) — install handler, return previous (SIG_DFL=0)
@@ -1595,10 +1489,6 @@ export function registerMsvcrt(emu: Emulator): void {
     return parsed | 0;
   };
 
-  msvcrt.register('strtol', 0, () => strtolImpl(a => emu.memory.readCString(a), 1));
-  msvcrt.register('strtoul', 0, () => strtolImpl(a => emu.memory.readCString(a), 1) >>> 0);
-  msvcrt.register('wcstol', 0, () => strtolImpl(a => emu.memory.readUTF16String(a), 2));
-
   // sscanf — cdecl varargs: sscanf(str, fmt, ...)
   msvcrt.register('sscanf', 0, () => {
     const strPtr = emu.readArg(0);
@@ -1625,6 +1515,15 @@ export function registerMsvcrt(emu: Emulator): void {
   registerCrtFileInfo(emu, value => emu.memory.writeU32(errnoVar, value));
   registerCrtTime(emu);
   registerCrtMisc(emu);
+  registerCrtThreads(emu);
+  registerCrtStrings(emu);
+  registerCrtMbstring(emu);
+  // Formatting with a list of arguments and no limit
+  for (const wide of [false, true]) msvcrt.register(wide ? 'vswprintf' : 'vsprintf', 0, () => {
+    const at = emu.readArg(1), format = wide ? emu.memory.readUTF16String(at) : emu.memory.readCString(at);
+    const text = formatString(format, vaListArgReader(emu.memory, emu.readArg(2)), emu.memory, wide);
+    return (wide ? writeWideN : writeNarrowN)(emu.readArg(0), Infinity, text);
+  });
 
   // Alias all MSVCRT.DLL entries to other MSVCR*.DLL variants and CRTDLL
   for (const [key, val] of emu.apiDefs.entries()) {

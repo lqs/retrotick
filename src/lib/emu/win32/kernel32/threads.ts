@@ -36,8 +36,9 @@ export function registerThreads(emu: Emulator): void {
   };
 
   kernel32.register('CreateThread', 6, () => { // (attributes, stackSize, start, param, flags, idPtr)
-    const stackSize = emu.readArg(1), entry = emu.readArg(2), param = emu.readArg(3);
-    const flags = emu.readArg(4), idPtr = emu.readArg(5);
+    return start(emu.readArg(2), emu.readArg(3), emu.readArg(1), emu.readArg(4), emu.readArg(5));
+  });
+  const start = (entry: number, param: number, stackSize: number, flags = 0, idPtr = 0): number => {
     firstCode ||= emu._kernelMakeComThunk!('thread start', 4, runThread);
     const thread = kernel().createThread(kernel().current!, firstCode, param, stackSize || DEFAULT_STACK_SIZE,
       (flags & CREATE_SUSPENDED) !== 0);
@@ -45,7 +46,9 @@ export function registerThreads(emu: Emulator): void {
     if (idPtr) emu.memory.writeU32(idPtr, thread.tid);
     console.log(`[THREAD] CreateThread tid=${thread.tid} start=0x${entry.toString(16)} param=0x${param.toString(16)}`);
     return emu.handles.alloc('thread', { ktid: thread.tid });
-  });
+  };
+  emu.startThread = start;
+  emu.endThread = endThread;
 
   kernel32.register('ExitThread', 1, () => endThread(emu.readArg(0)));
   kernel32.register('FreeLibraryAndExitThread', 2, () => endThread(emu.readArg(1)));

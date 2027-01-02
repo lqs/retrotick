@@ -86,7 +86,7 @@ export function HelpViewerWindow({
 
   const handleMaximize = useCallback(() => {
     const TASKBAR_HEIGHT = 30;
-    const CAPTION_H = 21;
+    const CAPTION_H = 19;
     if (maximized) {
       const saved = preMaxState.current;
       if (saved) { setWindowPos({ x: saved.x, y: saved.y }); setClientSize({ w: saved.w, h: saved.h }); preMaxState.current = null; }
@@ -94,7 +94,7 @@ export function HelpViewerWindow({
     } else {
       preMaxState.current = { x: windowPos.x, y: windowPos.y, w: clientSize.w, h: clientSize.h };
       setWindowPos({ x: 0, y: 0 });
-      setClientSize({ w: window.innerWidth, h: window.innerHeight - TASKBAR_HEIGHT - CAPTION_H - 1 });
+      setClientSize({ w: window.innerWidth, h: window.innerHeight - TASKBAR_HEIGHT - CAPTION_H });
       setMaximized(true);
     }
   }, [maximized, windowPos, clientSize]);

@@ -21,7 +21,7 @@ function syncScreen(emu: Emulator): void {
 
 function scheduleNext(emu: Emulator): void {
   if (emu._dosHalted) {
-    const delay = emu.dosDevices!.timerDelay();
+    const delay = emu.dosDevices!.nextInterruptDelay();
     if (delay > MIN_TIMEOUT_MS) setTimeout(emu.tick, delay); else scheduleImmediate(emu.tick);
   } else if (emu.dosSpeedFactor < 1) {
     requestAnimationFrame(emu.tick); // the shortened slice leaves the rest of the frame idle

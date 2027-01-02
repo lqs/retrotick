@@ -5,7 +5,7 @@
 // M2 drives a single process; the structure (procs[]/current) extends to the
 // concurrent multi-process scheduler in M6 without reshaping.
 
-import { takePaint } from '../update-area';
+import { mustPaint, takePaint } from '../update-area';
 import { InterruptControllers } from '../machine/pic';
 import { FrameAllocator } from './frame';
 import { AddressSpace, buildSharedKernelTables, type SharedKernel } from './addrspace';
@@ -414,14 +414,18 @@ export class KernelRuntime implements KernelMemHost {
             // (e.g. MSVCRT _EH_prolog) returns undefined after rewriting the guest
             // EIP/ESP/regs to divert control flow rather than RET normally.
             const gEip = cpu.instruction_pointer[0] >>> 0;
-            const gEsp = cpu.reg32[4] >>> 0;
+            const gEsp = cpu.reg32[4] >>> 0, gEdx = cpu.reg32[2];
             // Restore ring0 context so api_entry's popal/iret run on the kernel frame.
             cpu.reg32[4] = r0esp | 0;
             cpu.instruction_pointer[0] = ring0EIP | 0;
 
             if (this._stopRequested) { this._stopRequested = false; this.exitCurrent(); return; } // ExitProcess
             if (this._pendingThreadExit) { this._pendingThreadExit = false; if (this.current) this.exitThread(this.current); return; } // ExitThread
-            if (ret !== undefined) { this.writeRetEaxAt(r0esp, ret); return; } // normal
+            if (ret !== undefined) { // normal; 64-bit results have their upper half in EDX
+                this.writeRetEaxAt(r0esp, ret);
+                this.currentAS.writeU32(r0esp + 20, gEdx >>> 0);
+                return;
+            }
             const parking = this._pendingPark, redirected = !parking || this._parkRedirected;
             this._pendingPark = this._parkRedirected = false;
             if (!redirected) { this.blockCurrent(); return; } // async wait
@@ -893,7 +897,7 @@ export class KernelRuntime implements KernelMemHost {
                 if (emu.messageQueue && emu.messageQueue.length > 0) continue; // don't pile up
                 try {
                     for (const [h, w] of emu.handles.findByType('window')) {
-                        if (w && w.needsPaint && w.visible) {
+                        if (mustPaint(emu, w) && w.visible) {
                             // Clear like synthesizePaint does: deliver one WM_PAINT per
                             // invalidation. An animating app re-invalidates in its handler
                             // (needsPaint→true again) and keeps getting frames; a static

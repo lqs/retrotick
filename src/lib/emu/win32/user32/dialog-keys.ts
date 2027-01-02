@@ -1,11 +1,11 @@
 import type { Emulator } from '../../emulator';
-import { IDCANCEL, IDOK, VK_CANCEL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB, WM_COMMAND, WM_GETDLGCODE, WM_KEYDOWN, WS_CHILD, WS_DISABLED } from '../types';
-import { setFocus } from './activation';
+import { IDCANCEL, IDOK, VK_CANCEL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB, WM_COMMAND, WM_GETDLGCODE, WM_KEYDOWN, WS_DISABLED } from '../types';
+import { isInside, setFocus } from './activation';
 import { translateMessage } from './translate-message';
 import type { WindowInfo } from './types';
 
 const WS_TABSTOP = 0x10000, BS_TYPEMASK = 0x0F, BS_DEFPUSHBUTTON = 1;
-const DLGC_WANTTAB = 0x0002, DLGC_WANTALLKEYS = 0x0004;
+const ES_MULTILINE = 4, DLGC_WANTTAB = 0x0002, DLGC_WANTALLKEYS = 0x0004;
 
 const isButton = (wnd: WindowInfo): boolean => (wnd.classInfo.baseClassName || wnd.classInfo.className).toUpperCase() === 'BUTTON';
 const usable = (wnd: WindowInfo | null): wnd is WindowInfo => !!wnd?.visible && !(wnd.style & WS_DISABLED);
@@ -25,16 +25,6 @@ export function nextTabStop(emu: Emulator, dialog: number, from: number, back: b
   return (at < 0 ? stops[back ? stops.length - 1 : 0] : stops[(at + (back ? stops.length - 1 : 1)) % stops.length]) ?? 0;
 }
 
-function belongsTo(emu: Emulator, hwnd: number, dialog: number): boolean {
-  for (let at = hwnd; at; ) {
-    if (at === dialog) return true;
-    const wnd = emu.handles.get<WindowInfo>(at);
-    if (!wnd || !(wnd.style & WS_CHILD)) return false;
-    at = wnd.parent;
-  }
-  return false;
-}
-
 /** The button that Enter stands for: the one with the focus, or the default one */
 export function buttonForEnter(emu: Emulator, dialog: WindowInfo, focused: WindowInfo | null): WindowInfo | null {
   if (focused && isButton(focused) && (focused.style & BS_TYPEMASK) <= BS_DEFPUSHBUTTON) return focused;
@@ -42,11 +32,22 @@ export function buttonForEnter(emu: Emulator, dialog: WindowInfo, focused: Windo
   return children.find((child): child is WindowInfo => !!child && isButton(child) && (child.style & BS_TYPEMASK) === BS_DEFPUSHBUTTON) ?? null;
 }
 
+/** Move the focus within a dialog: what is in a text field is selected then */
+export function focusControl(emu: Emulator, hwnd: number): void {
+  const wnd = emu.handles.get<WindowInfo>(hwnd);
+  if (wnd && /^EDIT$/i.test(wnd.classInfo.baseClassName || wnd.classInfo.className) && !(wnd.style & ES_MULTILINE)) {
+    wnd.editSelStart = 0;
+    wnd.editSelEnd = (wnd.domInput?.value ?? wnd.title).length;
+    wnd.domInput?.setSelectionRange(0, wnd.editSelEnd);
+  }
+  setFocus(emu, hwnd);
+}
+
 /** IsDialogMessage(dialog, message): handles a message for a dialog without a loop of its own */
 export function isDialogMessage(emu: Emulator): number | undefined {
   const dialog = emu.readArg(0), at = emu.readArg(1), wnd = emu.handles.get<WindowInfo>(dialog);
   const [hwnd, message, wParam, lParam] = [0, 4, 8, 12].map(offset => emu.memory.readU32(at + offset));
-  if (!wnd || !hwnd || !belongsTo(emu, hwnd, dialog)) return 0;
+  if (!wnd || !hwnd || (hwnd !== dialog && !isInside(emu, hwnd, dialog))) return 0;
   const dispatch = (): number | undefined => {
     translateMessage(emu, hwnd, message, wParam, lParam);
     return emu._dispatchMessage!({ hwnd, message, wParam, lParam }, () => 1);
@@ -59,7 +60,7 @@ export function isDialogMessage(emu: Emulator): number | undefined {
     if (code & DLGC_WANTALLKEYS || (wParam === VK_TAB && code & DLGC_WANTTAB)) return dispatch();
     if (wParam === VK_TAB) {
       const next = nextTabStop(emu, dialog, hwnd, emu.isKeyDown(VK_SHIFT));
-      if (next) setFocus(emu, next);
+      if (next) focusControl(emu, next);
       return 1;
     }
     if (wParam === VK_RETURN) {

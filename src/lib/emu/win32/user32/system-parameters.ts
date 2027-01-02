@@ -1,3 +1,4 @@
+import { workArea } from './monitors';
 import type { Emulator } from '../../emulator';
 
 const SPI_GETICONTITLELOGFONT = 0x1F;
@@ -32,7 +33,7 @@ export function registerSystemParameters(emu: Emulator): void {
     };
     switch (action) {
       case SPI_GETWORKAREA:
-        put(0, 0, emu.screenWidth, emu.screenHeight);
+        put(...workArea(emu));
         return 1;
       case SPI_GETWHEELSCROLLLINES:
         put(WHEEL_LINES);

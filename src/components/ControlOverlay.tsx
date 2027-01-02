@@ -7,21 +7,24 @@ import { scrollByUser } from '../lib/emu/win32/user32/scroll-bars';
 import { COMBO_BOX_HEIGHT } from '../lib/emu/win32/user32/_helpers';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import type { TreeViewItem, ListViewItem, ListViewColumn } from '../lib/emu/win32/user32/types';
-import { PBS_SMOOTH, WM_COMMAND, WS_BORDER, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
+import { PBS_SMOOTH, SS_BITMAP, SS_ICON, SS_REALSIZECONTROL, SS_TYPEMASK, WM_COMMAND, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE } from '../lib/emu/win32/types';
 import { boxesPath } from '../lib/emu/rect-list';
 import { encodeMBCS } from '../lib/emu/memory';
 import { Button } from './win2k/Button';
 import { Checkbox } from './win2k/Checkbox';
 import { Radio } from './win2k/Radio';
+import { SCROLL_CORNER_CLASS } from '../lib/emu/win32/user32/scroll-bars';
+import { isRichEdit } from '../lib/emu/win32/user32/rich-edit';
+import { CARET_CLASS } from '../lib/emu/win32/user32/caret';
 import { GroupBox } from './win2k/GroupBox';
 import { Edit } from './win2k/Edit';
-import { RichEdit } from './win2k/RichEdit';
 import { Trackbar } from './win2k/Trackbar';
 import { ScrollBar } from './win2k/ScrollBar';
 import { Progress } from './win2k/Progress';
 import { Animation } from './win2k/Animation';
 import { TabControl } from './win2k/TabControl';
 import { Static } from './win2k/Static';
+import { StaticImage } from './win2k/StaticImage';
 import { formatMnemonic } from '../lib/format';
 import { ComboBox } from './win2k/ComboBox';
 import { OwnerDrawnItems } from './OwnerDrawnItems';
@@ -40,6 +43,10 @@ export function effectiveClass(ctrl: ControlOverlay): string {
 // --- Companion Canvas ---
 // A transparent canvas layered on top of a control overlay for custom drawing (WM_DRAWITEM / WM_PAINT).
 // pointer-events: none so mouse events pass through to the overlay underneath.
+
+/** The small picture before the text of an item */
+const ItemImage = ({ url }: { url?: string }) =>
+  <img src={url} width={16} height={16} draggable={false} style={{ verticalAlign: 'middle', marginRight: '2px', imageRendering: 'pixelated', visibility: url ? undefined : 'hidden' }} />;
 
 function CompanionCanvas({ ctrl, emuRef }: { ctrl: ControlOverlay; emuRef: { current: Emulator | null } }) {
   const ref = useCallback((el: HTMLCanvasElement | null) => {
@@ -101,6 +108,17 @@ export function renderControlOverlay(
     zIndex: 100, // above MDI children (z-index 15+) so toolbar/statusbar aren't covered
     clipPath: ctrl.uncovered && boxesPath(ctrl.uncovered),
   };
+
+  if (ctrl.className === SCROLL_CORNER_CLASS) return <div style={{ ...posStyle, background: '#D4D0C8' }} />;
+  if (ctrl.className === CARET_CLASS) {
+    // The key starts the blinking anew wherever the caret goes
+    return (
+      <div key={`caret:${ctrl.x},${ctrl.y},${ctrl.height}`} style={{
+        ...posStyle, pointerEvents: 'none', mixBlendMode: 'difference', background: ctrl.image ? `url(${ctrl.image})` : ctrl.bgColor ?? undefined,
+        animation: `caret-blink ${ctrl.trackPos * 2}ms step-end infinite`,
+      }} />
+    );
+  }
 
   /** The window that hears of the control, which may be a dialog inside another */
   const parentOf = (emu: Emulator) => emu.handles.get<WindowInfo>(ctrl.childHwnd)?.parent ?? 0;
@@ -282,7 +300,7 @@ export function renderControlOverlay(
     // GroupBox
     if (bsType === 7) {
       return (
-        <div key={ctrl.childHwnd} style={{ ...posStyle, zIndex: 99, background: ctrl.bgColor, color: ctrl.textColor }}>
+        <div key={ctrl.childHwnd} style={{ ...posStyle, pointerEvents: 'none', color: ctrl.textColor }}>
           <GroupBox label={formatMnemonic(ctrl.title)} fontCSS={ctrlFont(ctrl)} bgColor={ctrl.bgColor}>{null}</GroupBox>
           <CompanionCanvas ctrl={ctrl} emuRef={emuRef} />
         </div>
@@ -329,41 +347,9 @@ export function renderControlOverlay(
   }
 
   if (effectiveClass(ctrl) === 'STATIC') {
-    const ssType = ctrl.style & 0x1F;
-    // SS_ICON (0x03) / SS_BITMAP (0x0E) — resolve live emulator handles to image content
-    let imageContent: ComponentChildren = undefined;
-    if (ssType === 0x03) {
-      const emu = emuRef.current;
-      if (emu) {
-        const wnd = emu.handles.get<WindowInfo>(ctrl.childHwnd);
-        if (wnd?.hImage) {
-          const icon = emu.handles.get<{ dataUrl?: string }>(wnd.hImage);
-          if (icon?.dataUrl) {
-            imageContent = <img src={icon.dataUrl} style={{ imageRendering: 'pixelated' }} />;
-          }
-        }
-      }
-    } else if (ssType === 0x0E) {
-      const emu = emuRef.current;
-      if (emu) {
-        const wnd = emu.handles.get<WindowInfo>(ctrl.childHwnd);
-        if (wnd?.hImage) {
-          const bmp = emu.handles.get<import('../lib/emu/win32/gdi32/types').BitmapInfo>(wnd.hImage);
-          if (bmp?.canvas) {
-            const canvasRef = (el: HTMLCanvasElement | null) => {
-              if (!el) return;
-              if (el.width !== bmp.width || el.height !== bmp.height) {
-                el.width = bmp.width;
-                el.height = bmp.height;
-              }
-              const ctx2d = el.getContext('2d');
-              if (ctx2d) ctx2d.drawImage(bmp.canvas, 0, 0);
-            };
-            imageContent = <canvas ref={canvasRef} style={{ width: `${bmp.width}px`, height: `${bmp.height}px`, imageRendering: 'pixelated' }} />;
-          }
-        }
-      }
-    }
+    const ssType = ctrl.style & SS_TYPEMASK, handles = emuRef.current?.handles;
+    const hImage = ssType === SS_ICON || ssType === SS_BITMAP ? handles?.get<WindowInfo>(ctrl.childHwnd)?.hImage : 0;
+    const imageContent = hImage ? <StaticImage info={handles!.get(hImage)} stretched={!!(ctrl.style & SS_REALSIZECONTROL)} /> : undefined;
     return (
       <div key={ctrl.childHwnd} style={{ ...posStyle, color: ctrl.textColor }}>
         <Static style={ctrl.style} text={ctrl.title} fontCSS={ctrlFont(ctrl)} bgColor={ctrl.bgColor} imageContent={imageContent} />
@@ -371,10 +357,11 @@ export function renderControlOverlay(
     );
   }
 
-  if (effectiveClass(ctrl) === 'EDIT') {
+  if (effectiveClass(ctrl) === 'EDIT' || isRichEdit(effectiveClass(ctrl))) {
     const multiline = !!(ctrl.style & 0x0004); // ES_MULTILINE
     const password = !!(ctrl.style & 0x0020);   // ES_PASSWORD
     const readonly = !!(ctrl.style & 0x0800);   // ES_READONLY
+    const ES_NOHIDESEL = 0x100;
     const sunken = !!(ctrl.exStyle & WS_EX_CLIENTEDGE);
     const thinBorder = !sunken && !!(ctrl.style & WS_BORDER);
     const onTextChange = (text: string) => {
@@ -396,10 +383,11 @@ export function renderControlOverlay(
         if (emu.dialogState && wnd.controlId !== undefined) {
           emu.dialogState.info.controlValues.set(wnd.controlId, text);
         }
-        // Notify parent of EN_CHANGE
-        const EN_CHANGE = 0x0300, id = wnd.controlId ?? 0;
-        if (emu.isNE) emu.postMessage(wnd.parent, WM_COMMAND, id, ((EN_CHANGE << 16) | ctrl.childHwnd) >>> 0);
-        else emu.postMessage(wnd.parent, WM_COMMAND, ((EN_CHANGE << 16) | id) >>> 0, ctrl.childHwnd);
+        const EN_UPDATE = 0x0400, EN_CHANGE = 0x0300, id = wnd.controlId ?? 0;
+        for (const event of [EN_UPDATE, EN_CHANGE]) {
+          if (emu.isNE) emu.postMessage(wnd.parent, WM_COMMAND, id, ((event << 16) | ctrl.childHwnd) >>> 0);
+          else emu.postMessage(wnd.parent, WM_COMMAND, ((event << 16) | id) >>> 0, ctrl.childHwnd);
+        }
       }
     };
     const onEditRef = (el: HTMLTextAreaElement | HTMLInputElement | null) => {
@@ -419,30 +407,12 @@ export function renderControlOverlay(
         }
       }
     };
+    const windows = emuRef.current?.handles, own = windows?.get<WindowInfo>(ctrl.childHwnd), other = windows?.get<WindowInfo>(emuRef.current!.focusedWindow);
+    // Another control of the same dialog may have the focus
+    const takesFocus = !other || other === own || other.parent !== own?.parent || !(other.style & WS_CHILD);
     return (
       <div key={ctrl.childHwnd} style={posStyle}>
-        <Edit fontCSS={ctrlFont(ctrl)} fontColor={ctrl.textColor} bgColor={ctrl.bgColor} text={ctrl.title} multiline={multiline} password={password} readonly={readonly} sunken={sunken} thinBorder={thinBorder} onTextChange={onTextChange} onRef={onEditRef} />
-      </div>
-    );
-  }
-
-  if (['RICHEDIT20W', 'RICHEDIT20A', 'RICHEDIT'].includes(effectiveClass(ctrl))) {
-    const readonly = !!(ctrl.style & 0x0800);   // ES_READONLY
-    const onTextChange = (text: string) => {
-      const emu = emuRef.current;
-      if (!emu) return;
-      const wnd = emu.handles.get<WindowInfo>(ctrl.childHwnd);
-      if (wnd) {
-        wnd.title = text;
-        const EN_CHANGE = 0x0300;
-        const WM_COMMAND = 0x0111;
-        const wParam = ((EN_CHANGE << 16) | (wnd.controlId || 0)) >>> 0;
-        emu.postMessage(wnd.parent, WM_COMMAND, wParam, ctrl.childHwnd);
-      }
-    };
-    return (
-      <div key={ctrl.childHwnd} style={posStyle}>
-        <RichEdit fontCSS={ctrlFont(ctrl)} text={ctrl.title} readonly={readonly} onTextChange={onTextChange} />
+        <Edit takesFocus={takesFocus} showsSelection={!!(ctrl.style & ES_NOHIDESEL)} selection={own?.editSelEnd === undefined ? undefined : [own.editSelStart ?? 0, own.editSelEnd]} fontCSS={ctrlFont(ctrl)} fontColor={ctrl.textColor} bgColor={ctrl.bgColor} text={ctrl.title} multiline={multiline} password={password} readonly={readonly} sunken={sunken} thinBorder={thinBorder} onTextChange={onTextChange} onRef={onEditRef} />
       </div>
     );
   }
@@ -920,12 +890,10 @@ export function renderControlOverlay(
           }
         }
       }
-      // Toggle selection and set focus on clicked item
-      const newState = ((oldState ^ LVIS_SELECTED) | LVIS_FOCUSED);
+      const newState = (e.ctrlKey ? oldState ^ LVIS_SELECTED : oldState | LVIS_SELECTED) | LVIS_FOCUSED;
       item.state = newState;
-      sendItemChanged(emu, idx, newState, oldState, item.lParam || 0);
-      // Send NM_CLICK
-      sendNMClick(emu, NM_CLICK, idx, 0);
+      if (newState !== oldState) sendItemChanged(emu, idx, newState, oldState, item.lParam || 0);
+      if (e.type === 'click') sendNMClick(emu, NM_CLICK, idx, 0);
       const mainWnd = emu.handles.get<WindowInfo>(getParentHwnd(emu));
       if (mainWnd) invalidate(mainWnd);
     };
@@ -959,6 +927,14 @@ export function renderControlOverlay(
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const at = items.findIndex(item => (item.state || 0) & LVIS_FOCUSED);
+      const to = { ArrowUp: at < 0 ? 0 : at - 1, ArrowDown: at + 1, Home: 0, End: items.length - 1 }[e.key];
+      if (to !== undefined) {
+        e.preventDefault();
+        if (items[to] && to !== at) onItemClick(to, e as unknown as MouseEvent);
+        (e.currentTarget as HTMLElement).children[to]?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
       if (e.key !== 'Enter') return;
       const emu = emuRef.current;
       if (!emu) return;
@@ -992,7 +968,7 @@ export function renderControlOverlay(
             ))}
           </div>
         )}
-        <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }} tabIndex={0}
+        <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', outline: 'none' }} tabIndex={0}
           onKeyDown={(e: Event) => onKeyDown(e as KeyboardEvent)}
           onClick={(e: Event) => {
             if (e.target === e.currentTarget) {
@@ -1030,9 +1006,9 @@ export function renderControlOverlay(
                 {columns.length > 0 ? columns.map((col: ListViewColumn, j: number) => (
                   <div key={j} style={{
                     width: `${col.width}px`, padding: '0 4px', fontSize: '11px',
-                    overflow: 'hidden', whiteSpace: 'nowrap', flexShrink: 0,
-                    textAlign: (col.fmt & 0x3) === 1 ? 'right' : (col.fmt & 0x3) === 2 ? 'center' : 'left',
-                  }}>{j === 0 ? item.text : (item.subItems?.[j - 1] ?? '')}</div>
+                    overflow: 'hidden', whiteSpace: 'nowrap', flexShrink: 0, boxSizing: 'border-box', display: 'flex', alignItems: 'center',
+                    justifyContent: (col.fmt & 0x3) === 1 ? 'flex-end' : (col.fmt & 0x3) === 2 ? 'center' : 'flex-start',
+                  }}>{j === 0 && ctrl.listImageUrls && <ItemImage url={ctrl.listImageUrls[item.imageIndex ?? 0]} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.3 }}>{j === 0 ? item.text : (item.subItems?.[j - 1] ?? '')}</span></div>
                 )) : (
                   <div style={{ padding: '0 4px', fontSize: '11px', overflow: 'hidden', whiteSpace: 'nowrap' }}>{item.text}</div>
                 )}

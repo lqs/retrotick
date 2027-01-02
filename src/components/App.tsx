@@ -22,6 +22,9 @@ import { WelcomeWindow } from './WelcomeWindow';
 import { RegionalSettingsWindow } from './RegionalSettingsWindow';
 import { DosSettingsWindow } from './DosSettingsWindow';
 import { GeneralSettingsWindow } from './GeneralSettingsWindow';
+import { MediaPlayerWindow, type MediaFile } from './MediaPlayerWindow';
+import { isMediaFile } from '../lib/media/media-files';
+import { MEDIA_ICON_16 } from './win2k/file-icons';
 import { Desktop } from './Desktop';
 import { Taskbar } from './win2k/Taskbar';
 import { FOLDER_ICON_16, EXE_ICON_16 } from './DesktopIcon';
@@ -32,7 +35,7 @@ import { MessageBox, MB_OK, MB_YESNO, MB_ICONQUESTION, MB_ICONERROR, IDYES } fro
 import { exportWorkbench, importWorkbench, downloadWorkbench, pickWorkbenchFile, type WorkbenchProgress } from '../lib/workbench';
 import { downloadSingleFile, downloadItemsAsZip, shouldDownloadAsZip, type DownloadItem } from '../lib/download';
 import { ProgressDialog } from './win2k/ProgressDialog';
-import { ProcessRegistry } from '../lib/emu/emulator';
+import { ProcessRegistry } from '../lib/emu/process-registry';
 import type { Emulator } from '../lib/emu/emulator';
 import { displayName, listFileMetadata } from '../lib/file-store';
 import { openStoredFile } from '../lib/open-program';
@@ -114,6 +117,7 @@ export function App() {
   const [showRegionalSettings, setShowRegionalSettings] = useState(false);
   const [showDosSettings, setShowDosSettings] = useState(false);
   const [showGeneralSettings, setShowGeneralSettings] = useState(false);
+  const [mediaPlayer, setMediaPlayer] = useState<{ file: MediaFile | null } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{ text: string; onYes: () => void } | null>(null);
   const [infoDialog, setInfoDialog] = useState<{ text: string; isError?: boolean } | null>(null);
   const [workbenchProgress, setWorkbenchProgress] = useState<{ caption: string; progress: WorkbenchProgress } | null>(null);
@@ -130,6 +134,7 @@ export function App() {
   const regionalSettingsId = useRef(-2);
   const dosSettingsId = useRef(-3);
   const generalSettingsId = useRef(-4);
+  const mediaPlayerId = useRef(-5);
   const nextAppId = useRef(1);
   const processRegistry = useRef(new ProcessRegistry()).current;
   const closeHandlers = useRef(new Map<number, () => void>());
@@ -197,10 +202,20 @@ export function App() {
     focusApp(id);
   }, [focusApp]);
 
+  const showMediaPlayer = useCallback((file?: MediaFile) => {
+    setMediaPlayer(player => (file ? { file } : player ?? { file: null }));
+    setMinimizedApps(prev => { const s = new Set(prev); s.delete(mediaPlayerId.current); return s; });
+    focusApp(mediaPlayerId.current);
+  }, [focusApp]);
+
   const handleViewResources = useCallback(async (arrayBuffer: ArrayBuffer, fileName?: string) => {
     // .hlp files take a separate path
     if (fileName && fileName.toLowerCase().endsWith('.hlp')) {
       handleOpenHelp(arrayBuffer, fileName);
+      return;
+    }
+    if (fileName && isMediaFile(fileName)) {
+      showMediaPlayer({ name: fileName, data: arrayBuffer });
       return;
     }
     if (isRegFile(fileName)) {
@@ -270,7 +285,7 @@ export function App() {
     } catch (err: unknown) {
       console.error('Failed to parse PE:', err instanceof Error ? err.message : String(err));
     }
-  }, [createUrl, focusApp]);
+  }, [createUrl, focusApp, handleOpenHelp, showMediaPlayer]);
 
   const handleOpenFolder = useCallback((path: string) => {
     const id = nextAppId.current++;
@@ -284,6 +299,7 @@ export function App() {
     setResourceViewers(prev => prev.filter(a => a.id !== id));
     setHelpViewers(prev => prev.filter(a => a.id !== id));
     setOpenFolders(prev => prev.filter(a => a.id !== id));
+    if (id === mediaPlayerId.current) setMediaPlayer(null);
     setLoadingAppIds(prev => { const s = new Set(prev); s.delete(id); return s; });
     setWindowTitles(prev => { const m = new Map(prev); m.delete(id); return m; });
     setWindowIcons(prev => { const m = new Map(prev); m.delete(id); return m; });
@@ -448,6 +464,13 @@ export function App() {
       iconElement: EXE_ICON_16,
       minimized: minimizedApps.has(app.id),
     })),
+    ...(mediaPlayer ? [{
+      id: mediaPlayerId.current,
+      title: mediaPlayer.file?.name ?? t().mediaPlayer,
+      iconUrl: null as string | null | undefined,
+      iconElement: MEDIA_ICON_16,
+      minimized: minimizedApps.has(mediaPlayerId.current),
+    }] : []),
     ...openFolders.map(folder => ({
       id: folder.id,
       title: windowTitles.get(folder.id) || displayName(folder.path),
@@ -629,6 +652,19 @@ export function App() {
             minimized={minimizedApps.has(generalSettingsId.current)}
           />
         )}
+        {mediaPlayer && (
+          <MediaPlayerWindow
+            file={mediaPlayer.file}
+            ensureAudioContext={ensureAudioContext}
+            onOpen={showMediaPlayer}
+            onClose={() => handleStopApp(mediaPlayerId.current)}
+            onFocus={() => handleFocusApp(mediaPlayerId.current)}
+            onMinimize={() => handleTaskbarMinimize(mediaPlayerId.current)}
+            zIndex={getZIndex(mediaPlayerId.current)}
+            focused={focusedAppId === mediaPlayerId.current}
+            minimized={minimizedApps.has(mediaPlayerId.current)}
+          />
+        )}
         {showDisplayProperties && (
           <DisplayPropertiesDialog
             current={bgSettings}
@@ -644,6 +680,7 @@ export function App() {
         onMinimizeApp={handleTaskbarMinimize}
         onCloseApp={handleRequestClose}
         onShowWelcome={() => { setShowWelcome(true); focusApp(welcomeId.current); setMinimizedApps(prev => { const s = new Set(prev); s.delete(welcomeId.current); return s; }); }}
+        onShowMediaPlayer={() => showMediaPlayer()}
         onShowRegionalSettings={() => { setShowRegionalSettings(true); focusApp(regionalSettingsId.current); setMinimizedApps(prev => { const s = new Set(prev); s.delete(regionalSettingsId.current); return s; }); }}
         onShowDosSettings={() => { setShowDosSettings(true); focusApp(dosSettingsId.current); setMinimizedApps(prev => { const s = new Set(prev); s.delete(dosSettingsId.current); return s; }); }}
         onShowGeneralSettings={() => { setShowGeneralSettings(true); focusApp(generalSettingsId.current); setMinimizedApps(prev => { const s = new Set(prev); s.delete(generalSettingsId.current); return s; }); }}
@@ -656,6 +693,7 @@ export function App() {
             ...runningApps.map(a => a.id),
             ...resourceViewers.map(v => v.id),
             ...openFolders.map(f => f.id),
+            ...(mediaPlayer ? [mediaPlayerId.current] : []),
             ...(showWelcome ? [welcomeId.current] : []),
             ...(showRegionalSettings ? [regionalSettingsId.current] : []),
             ...(showDosSettings ? [dosSettingsId.current] : []),

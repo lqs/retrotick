@@ -3,6 +3,7 @@ import type { DCInfo } from './win32/gdi32/types';
 import type { WindowInfo } from './win32/user32/types';
 import { getNonClientMetrics } from './win32/user32/_helpers';
 import { resetSurface } from './window-surface';
+import { getChildFrameDC } from './win32/gdi32/window-dc';
 import { STOCK_BASE } from './win32/gdi32/_helpers';
 import { resetWindowDC } from './win32/gdi32/dc-state';
 import { BLACK_PEN, OPAQUE, R2_COPYPEN, WHITE_BRUSH } from './win32/types';
@@ -37,10 +38,10 @@ function frameOf(emu: Emulator, { width, height }: WindowInfo): Frame {
   return frame;
 }
 
-/** DC for a whole window with its frame. Only the main window has a frame that can be drawn on. */
+/** DC for a whole window with its frame. Of top-level windows only the main one has a frame that can be drawn on. */
 export function getFrameDC(emu: Emulator, hwnd: number): number {
   const wnd = hwnd === emu.mainWindow ? emu.handles.get<WindowInfo>(hwnd) : null;
-  if (!wnd || !emu.canvas || wnd.fullscreen) return emu.getWindowDC(hwnd);
+  if (!wnd || !emu.canvas || wnd.fullscreen) return getChildFrameDC(emu, hwnd) || emu.getWindowDC(hwnd);
   const { bw, captionH, menuH } = metricsOf(emu, wnd);
   if (!bw && !captionH && !menuH) return emu.getWindowDC(hwnd);
 

@@ -1,9 +1,15 @@
-import type { PathInfo } from './path';
+import type { PathInfo } from './figures';
 import type { Shape } from './region-shape';
 export interface DCInfo {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
   hwnd: number;
+  /** Of a whole child window, not only of its client area */
+  withFrame?: boolean;
+  /** Obtained with GetDC while BeginPaint had one for the same window */
+  besidePaint?: boolean;
+  /** It draws on a window that LockWindowUpdate holds */
+  overLock?: boolean;
   selectedBitmap: number;
   /** The selected bitmap has one bit per pixel */
   monochrome?: boolean;
@@ -72,6 +78,8 @@ export interface BitmapInfo {
   ctx: OffscreenCanvasRenderingContext2D;
   imageData?: ImageData;
   monochrome?: boolean;
+  /** The DC that it is selected into */
+  holder?: number;
   dibBitsPtr?: number;  // emulator memory address of DIB section pixel data
   dibBpp?: number;      // bits per pixel of DIB section
   dibMasks?: [number, number, number]; // red, green and blue of a 16-bit pixel; 5 bits each by default
@@ -88,6 +96,8 @@ export interface PenInfo {
   color: number;
   /** One pixel wide, whatever the scale */
   cosmetic?: boolean;
+  /** Lengths of the lines and gaps of a pen of the style PS_USERSTYLE */
+  dashes?: number[];
 }
 
 export interface BrushInfo {

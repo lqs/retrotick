@@ -2,7 +2,7 @@ import type { Emulator, WinMsg } from '../../emulator';
 import type { WindowInfo } from './types';
 import { drawOwnerButton, isOwnerDrawButton } from '../../emu-render';
 import { emuCompleteThunk } from '../../emu-exec';
-import { takePaint } from '../../update-area';
+import { mustPaint, takePaint } from '../../update-area';
 import { MWMO_WAITALL, PM_REMOVE, WM_PAINT, WM_QUIT } from '../types';
 import { paintPlainControl } from './control-colors';
 import { runMessageHooks } from './hooks';
@@ -31,7 +31,7 @@ export function registerMessageRetrieval(emu: Emulator): void {
     emu._paintSynthBudget--;
     // Check all windows for needsPaint flag
     for (const [handle, wnd] of emu.handles.findByType('window') as [number, WindowInfo][]) {
-      if (!wnd || !wnd.needsPaint || !emu.isOwnWindow(wnd)) continue;
+      if (!mustPaint(emu, wnd) || !emu.isOwnWindow(wnd)) continue;
       if (wnd.wndProc) {
         if (peek || !wants(handle, WM_PAINT)) {
           if (wants(handle, WM_PAINT)) return { hwnd: handle, message: WM_PAINT, wParam: 0, lParam: 0 };
@@ -204,9 +204,9 @@ export function registerMessageRetrieval(emu: Emulator): void {
     // WaitMessage blocks until a message is available.
     if (emu.messageQueue.length > 0 || emu.sentWaiting) return 1;
     // If any window needs repainting, return immediately so PeekMessage can synthesize WM_PAINT
-    const mustPaint = () => [...emu.handles.findByType('window') as [number, WindowInfo][]].some(([, wnd]) => wnd?.needsPaint && wnd.wndProc && emu.isOwnWindow(wnd));
+    const hasToPaint = () => [...emu.handles.findByType('window') as [number, WindowInfo][]].some(([, wnd]) => mustPaint(emu, wnd) && wnd.wndProc && emu.isOwnWindow(wnd));
     // (but not more of them than it gives in one go: the others come after a pause)
-    if (emu._paintSynthBudget > 0 && mustPaint()) return 1;
+    if (emu._paintSynthBudget > 0 && hasToPaint()) return 1;
     // Queue is empty — wait for a message or next frame
     const stackBytes = emu._currentThunkStackBytes;
     emu.waitingForMessage = true;
@@ -222,7 +222,7 @@ export function registerMessageRetrieval(emu: Emulator): void {
     emu._onMessageAvailable = resumeWith1;
     const look = () => {
       if ((waitThread ? waitThread._onMessageAvailable : emu._onMessageAvailable) !== resumeWith1) return;
-      if (emu.messageQueue.length || mustPaint() || !emu.running || emu.halted) resumeWith1(); else requestAnimationFrame(look);
+      if (emu.messageQueue.length || hasToPaint() || !emu.running || emu.halted) resumeWith1(); else requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
     return undefined;
@@ -230,7 +230,7 @@ export function registerMessageRetrieval(emu: Emulator): void {
 
   const hasInput = () => emu.messageQueue.length > 0 || emu.sentWaiting ||
     ([...emu.handles.findByType('window')] as [number, WindowInfo][]).some(([, wnd]) =>
-      wnd?.needsPaint && emu.isOwnWindow(wnd) && (wnd.wndProc || (wnd.needsErase && wnd.classInfo.hbrBackground)));
+      mustPaint(emu, wnd) && emu.isOwnWindow(wnd) && (wnd.wndProc || (wnd.needsErase && wnd.classInfo.hbrBackground)));
   const waitForInput = (all: boolean, timeout: number): number | undefined => {
     const count = emu.readArg(0), handles = emu.readArg(1);
     return emu._waitForInput!(Array.from({ length: count }, (_, i) => emu.memory.readU32(handles + i * 4)), all, timeout, hasInput);

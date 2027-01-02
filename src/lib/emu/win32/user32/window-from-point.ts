@@ -1,5 +1,5 @@
 import type { Emulator } from '../../emulator';
-import { WS_DISABLED, WS_EX_TRANSPARENT, WS_VISIBLE } from '../types';
+import { WS_DISABLED, WS_EX_TRANSPARENT } from '../types';
 import { clientInset, clientOrigin } from './_helpers';
 import { secondaryWindows } from './top-level';
 import type { WindowInfo } from './types';
@@ -10,7 +10,7 @@ const CWP_SKIPINVISIBLE = 1, CWP_SKIPDISABLED = 2, CWP_SKIPTRANSPARENT = 4;
 function deepestChild(emu: Emulator, wnd: WindowInfo, x: number, y: number): number {
   for (const hwnd of wnd.childList ?? []) {
     const child = emu.handles.get<WindowInfo>(hwnd);
-    if (!child || !(child.style & WS_VISIBLE) || child.style & WS_DISABLED) continue;
+    if (!child || !child.visible || child.style & WS_DISABLED) continue;
     const inX = x - child.x, inY = y - child.y;
     if (inX >= 0 && inY >= 0 && inX < child.width && inY < child.height) return deepestChild(emu, child, inX, inY);
   }
@@ -39,7 +39,7 @@ export function childFromPoint(emu: Emulator, hwnd: number, x: number, y: number
   return (wnd.childList ?? []).find(handle => {
     const child = emu.handles.get<WindowInfo>(handle);
     if (!child || x < child.x || y < child.y || x >= child.x + child.width || y >= child.y + child.height) return false;
-    return !(skip & CWP_SKIPINVISIBLE && !(child.style & WS_VISIBLE)) && !(skip & CWP_SKIPDISABLED && child.style & WS_DISABLED)
+    return !(skip & CWP_SKIPINVISIBLE && !child.visible) && !(skip & CWP_SKIPDISABLED && child.style & WS_DISABLED)
       && !(skip & CWP_SKIPTRANSPARENT && child.exStyle & WS_EX_TRANSPARENT);
   }) ?? hwnd;
 }

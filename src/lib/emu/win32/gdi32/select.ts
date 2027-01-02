@@ -8,7 +8,7 @@ import {
   PS_SOLID, PS_NULL,
 } from '../types';
 import { STOCK_BASE } from './_helpers';
-import { reapplyOffset } from './dc-state';
+import { leaveBitmap, reapplyOffset } from './dc-state';
 
 export function registerSelect(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
@@ -53,29 +53,17 @@ export function registerSelect(emu: Emulator): void {
     if (objType === 'bitmap' || stockIdx === -1 && !objType) {
       const bmp = emu.handles.get<BitmapInfo>(hObj);
       if (bmp && bmp.width && bmp.height && bmp.canvas) {
-        // In Windows, bitmaps can only be selected into memory (compat) DCs, not window DCs
-        if (dc.canvas === emu.canvas) return 0;
+        if (dc.hwnd || dc.canvas === emu.canvas) return 0; // only memory DCs draw on bitmaps
+        if (bmp.holder && bmp.holder !== hdc && emu.handles.get<DCInfo>(bmp.holder)?.selectedBitmap === hObj) return 0;
         const old = dc.selectedBitmap;
-        // Sync DC canvas content back to the old bitmap before deselecting
-        if (old) {
-          const oldBmp = emu.handles.get<BitmapInfo>(old);
-          if (oldBmp && oldBmp.canvas && dc.canvas.width > 0 && dc.canvas.height > 0) {
-            oldBmp.canvas.width = dc.canvas.width;
-            oldBmp.canvas.height = dc.canvas.height;
-            const oldCtx = oldBmp.canvas.getContext('2d')!;
-            oldCtx.drawImage(dc.canvas, 0, 0);
-            oldBmp.ctx = oldCtx;
-          }
-        }
+        if (old === hObj) return old;
+        leaveBitmap(emu, dc);
+        bmp.holder = hdc;
         dc.selectedBitmap = hObj;
         dc.monochrome = bmp.monochrome;
-        dc.canvas.width = bmp.width;
-        dc.canvas.height = bmp.height;
-        // Draw the bitmap content onto the DC
-        dc.ctx = (dc.canvas as OffscreenCanvas).getContext('2d')!;
-        dc.ctx.imageSmoothingEnabled = false;
-        dc.ctx.drawImage(bmp.canvas, 0, 0);
-        dc.clip = dc.clipSavedAt = undefined; // went with the canvas state
+        dc.canvas = bmp.canvas; // drawing on the DC changes the bitmap itself
+        dc.ctx = bmp.ctx;
+        dc.clip = dc.clipSavedAt = undefined;
         reapplyOffset(dc);
         return old;
       }

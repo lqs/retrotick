@@ -1,9 +1,13 @@
 import { startPaint } from './update-region';
 import { destroyWindow } from './destroy-window';
 import { cursorParent, setClassCursor } from './cursor';
+import { reportPlace, shrinkToClient } from './window-position';
+import { systemStateCommand } from './show-window';
+import { paintFrame } from './child-frame';
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
-import { setFocus } from './activation';
+import { isInside, setFocus } from './activation';
+import { focusControl, nextTabStop } from './dialog-keys';
 import {
   WM_CLOSE, WM_DESTROY, WM_PAINT, WM_ERASEBKGND, WM_SYSCOMMAND,
   WM_NCCREATE, WM_NCDESTROY, WM_NCCALCSIZE, WM_NCPAINT, WM_NCACTIVATE,
@@ -15,7 +19,7 @@ import {
   WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_COMPAREITEM, WM_VKEYTOITEM, WM_CHARTOITEM,
   WM_QUERYDRAGICON, WM_INITDIALOG, WM_COMMAND,
   WA_INACTIVE, HTCLIENT, SYS_COLORS, COLOR_BTNFACE, IDCANCEL,
-  WM_GETFONT, WM_MOUSEWHEEL,
+  WM_GETFONT, WM_MOUSEWHEEL, WM_SETFOCUS,
 } from '../types';
 
 /** Window data of the dialog class */
@@ -43,25 +47,9 @@ export function registerWndProc(emu: Emulator): void {
         const scCmd = wParam & 0xFFF0;
         const scWnd = emu.handles.get<WindowInfo>(hwnd);
         if (scCmd === SC_CLOSE) {
-          if (scWnd?.wndProc) {
-            emu.callWndProc(scWnd.wndProc, hwnd, WM_CLOSE, 0, 0);
-          }
-        } else if (scCmd === SC_MINIMIZE) {
-          if (scWnd) {
-            scWnd.minimized = true;
-            scWnd.maximized = false;
-          }
-        } else if (scCmd === SC_MAXIMIZE) {
-          if (scWnd) {
-            scWnd.maximized = true;
-            scWnd.minimized = false;
-          }
-        } else if (scCmd === SC_RESTORE) {
-          if (scWnd) {
-            scWnd.minimized = false;
-            scWnd.maximized = false;
-          }
-        }
+          // The program may ask whether to save, so this has to be a call that can wait
+          if (scWnd?.wndProc) return emu.tailCallWndProc(scWnd.wndProc, hwnd, WM_CLOSE, 0, 0, () => 0);
+        } else if (scWnd && [SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE].includes(scCmd)) systemStateCommand(emu, scWnd, scCmd);
         return 0;
       }
       case WM_CLOSE: {
@@ -72,11 +60,15 @@ export function registerWndProc(emu: Emulator): void {
         return 1;
       case WM_NCDESTROY:
         return 0;
-      case WM_NCCALCSIZE:
+      case WM_NCCALCSIZE: {
+        const wnd = emu.handles.get<WindowInfo>(hwnd);
+        if (wnd) shrinkToClient(emu, wnd, lParam);
         return 0;
+      }
       case WM_NCACTIVATE:
         return 1;
       case WM_NCPAINT:
+        paintFrame(emu, hwnd);
         return 0;
       case WM_NCHITTEST:
         return HTCLIENT;
@@ -134,8 +126,12 @@ export function registerWndProc(emu: Emulator): void {
       case WM_SHOWWINDOW:
       case WM_SIZE:
       case WM_WINDOWPOSCHANGING:
-      case WM_WINDOWPOSCHANGED:
         return 0;
+      case WM_WINDOWPOSCHANGED: {
+        const wnd = emu.handles.get<WindowInfo>(hwnd);
+        if (wnd) reportPlace(emu, wnd, lParam);
+        return 0;
+      }
       default:
         return 0;
     }
@@ -186,6 +182,19 @@ export function registerWndProc(emu: Emulator): void {
     }
 
     if (message === WM_GETFONT) return wnd?.hFont ?? 0;
+
+    // A dialog hands the focus to one of its controls, the one that had it last
+    if (wnd && message === WM_ACTIVATE && (wParam & 0xFFFF) === WA_INACTIVE) {
+      if (isInside(emu, emu.focusedWindow, hwnd)) wnd.dialogFocus = emu.focusedWindow;
+      return 0;
+    }
+    if (wnd && (message === WM_ACTIVATE || message === WM_SETFOCUS) && !wnd.minimized) {
+      const last = wnd.dialogFocus && isInside(emu, wnd.dialogFocus, hwnd) ? wnd.dialogFocus : 0, inside = isInside(emu, emu.focusedWindow, hwnd) ? emu.focusedWindow : 0;
+      wnd.dialogFocus = undefined;
+      if (last || inside) setFocus(emu, last || inside);
+      else focusControl(emu, nextTabStop(emu, hwnd, 0, false) || hwnd);
+      return 0;
+    }
 
     // For dialogs, WM_ERASEBKGND uses COLOR_BTNFACE (via WM_CTLCOLORDLG default)
     if (message === WM_ERASEBKGND && wnd) {

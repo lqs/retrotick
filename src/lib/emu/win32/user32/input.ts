@@ -1,22 +1,24 @@
 import type { Emulator } from '../../emulator';
 import { loadSettings, getKeyboardLayout } from '../../../regional-settings';
+import { WM_CAPTURECHANGED } from '../types';
+import type { WindowInfo } from './types';
 import { keyName, keyToAscii, mapVirtualKey, oemKeyScan, vkKeyScan } from '../../key-translation';
 
 export function registerInput(emu: Emulator): void {
   const user32 = emu.registerDll('USER32.DLL');
 
-  // Mouse capture
+  /** Give the mouse to a window; the one that had it is told */
+  const capture = (hwnd: number, answer: (before: number) => number): number | undefined => {
+    const before = emu.capturedWindow, wnd = emu.handles.get<WindowInfo>(before);
+    emu.capturedWindow = hwnd;
+    return wnd?.wndProc && before !== hwnd ? emu.tailCallWndProc(wnd.wndProc, before, WM_CAPTURECHANGED, 0, hwnd, () => answer(before)) : answer(before);
+  };
   user32.register('SetCapture', 1, () => {
     const hwnd = emu.readArg(0);
-    console.log(`[SetCapture] hwnd=0x${hwnd.toString(16)}`);
-    emu.capturedWindow = hwnd;
-    return 0;
+    return hwnd && !emu.handles.get<WindowInfo>(hwnd) ? 0 : capture(hwnd, before => before);
   });
 
-  user32.register('ReleaseCapture', 0, () => {
-    emu.capturedWindow = 0;
-    return 1;
-  });
+  user32.register('ReleaseCapture', 0, () => capture(0, () => 1));
 
   user32.register('GetCapture', 0, () => {
     return emu.capturedWindow;

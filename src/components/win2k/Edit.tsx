@@ -1,4 +1,5 @@
 import { useRef, useEffect, useLayoutEffect } from 'preact/hooks';
+import { InactiveSelection } from './inactive-selection';
 
 interface EditProps {
   text?: string;
@@ -10,6 +11,11 @@ interface EditProps {
   sunken?: boolean;
   thinBorder?: boolean;
   bgColor?: string | null;
+  /** Take the focus when it appears */
+  takesFocus?: boolean;
+  /** Selected text can be seen without the focus too */
+  showsSelection?: boolean;
+  selection?: [start: number, end: number];
   onTextChange?: (text: string) => void;
   onRef?: (el: HTMLTextAreaElement | HTMLInputElement | null) => void;
 }
@@ -17,7 +23,7 @@ interface EditProps {
 /** The browser ends lines with \n alone */
 const normalize = (text: string): string => text.replace(/\r\n?/g, '\n');
 
-export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, sunken, thinBorder, bgColor, onTextChange, onRef }: EditProps) {
+export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, sunken, thinBorder, bgColor, takesFocus = true, selection, showsSelection, onTextChange, onRef }: EditProps) {
   const bg = bgColor || (readonly ? '#D4D0C8' : '#FFF');
   const borderStyle = sunken
     ? { border: '1px solid', borderColor: '#808080 #FFF #FFF #808080', boxShadow: 'inset 1px 1px 0 #404040, inset -1px -1px 0 #D4D0C8' }
@@ -60,11 +66,9 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
 
   // Auto-focus editable Edit controls on mount
   useEffect(() => {
-    if (editable && ref.current) {
-      ref.current.focus();
-      // focus() moves cursor to end — reset to beginning (EM_SETSEL will override if needed)
-      ref.current.setSelectionRange(0, 0);
-    }
+    if (editable && takesFocus) ref.current?.focus();
+    // Otherwise the cursor is at the end
+    ref.current?.setSelectionRange(...selection ?? [0, 0]);
   }, []);
 
   // Expose DOM element to parent via onRef callback. A layout effect, so that the
@@ -81,7 +85,8 @@ export function Edit({ text, fontCSS, fontColor, multiline, password, readonly, 
   } : undefined;
 
   if (multiline) {
-    return <textarea ref={textareaRef} readOnly={!editable} onInput={onInput} style={commonStyle} />;
+    const area = <textarea ref={textareaRef} readOnly={!editable} onInput={onInput} style={commonStyle} />;
+    return showsSelection ? <div style={{ position: 'relative', width: '100%', height: '100%' }}>{area}<InactiveSelection field={textareaRef} /></div> : area;
   }
 
   const inputProps = { ref: inputRef, readOnly: !editable, onInput, style: commonStyle };

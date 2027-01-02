@@ -17,6 +17,23 @@ const CLR_NONE = 0xFFFFFFFF, BLACK = 0, WHITE = 0xFFFFFF;
 
 const textOf = (item: ListViewItem, part: number): string => (part ? item.subItems?.[part - 1] : item.text) ?? '';
 
+/** A text from the program, or the wish to be asked for it */
+function giveText(item: ListViewItem, part: number, text: string | null): void {
+  const given = item.given ??= new Set();
+  if (text === null) { given.delete(part); item.asked = false; } else { given.add(part); setText(item, part, text); }
+}
+
+/** A list is painted: ask for the texts that are still unknown */
+export function fetchNewTexts(emu: Emulator, wnd: WindowInfo): void {
+  if (!wnd.listItems || isPaintedListView(wnd)) return;
+  const before = wnd.listItems.filter(item => !item.asked);
+  for (const item of before) {
+    const index = wnd.listItems.indexOf(item);
+    if (index >= 0) fetchTexts(emu, wnd.hwnd, wnd, index, 0);
+  }
+  if (before.length) emu.notifyControlOverlays();
+}
+
 function setText(item: ListViewItem, part: number, text: string): void {
   if (part) (item.subItems ??= [])[part - 1] = text; else item.text = text;
 }
@@ -27,7 +44,9 @@ function fetchTexts(emu: Emulator, hwnd: number, wnd: WindowInfo, index: number,
   // Kept, as programs may refresh the list with every tick of a timer
   const about = wnd._redrawNm ??= emu.allocHeap(LV.SIZEOF_NMHDR + LV.SIZEOF_LVITEM), buffer = wnd._redrawTextBuf ??= emu.allocHeap(TEXT_BUFFER);
   const at = about + LV.SIZEOF_NMHDR;
+  item.asked = true;
   for (let part = firstPart; part < Math.max(1, wnd.listColumns!.length); part++) {
+    if (item.given?.has(part)) continue;
     [hwnd, wnd.controlId ?? 0, wide ? LV.LVN_GETDISPINFOW : LV.LVN_GETDISPINFOA,
       LV.LVIF_TEXT, index, part, 0, 0, buffer, GETDISPINFO_CHARS, 0, item.lParam ?? 0]
       .forEach((value, i) => memory.writeU32(about + i * 4, value >>> 0));
@@ -75,7 +94,7 @@ export function listViewMessage(
     [...bytes, 0].forEach((byte, i) => memory.writeU8(address + i, byte));
     return bytes.length;
   };
-  const refresh = () => { if (painted) { updateRows(emu, wnd); invalidate(wnd); } };
+  const refresh = () => { if (painted) updateRows(emu, wnd); invalidate(wnd); };
 
   switch (message) {
     case LV.LVM_INSERTCOLUMNA:
@@ -127,7 +146,8 @@ export function listViewMessage(
       const mask = field(0), text = field(ITEM_TEXT), at = Math.max(0, Math.min(field(ITEM_INDEX) | 0, items.length));
       wnd.listWide = wideText;
       const callback = !!(mask & LV.LVIF_TEXT) && text === LV.LPSTR_TEXTCALLBACK;
-      const item: ListViewItem = { text: mask & LV.LVIF_TEXT && !callback ? read(text) : '' };
+      const item: ListViewItem = { text: '' };
+      giveText(item, 0, callback ? null : mask & LV.LVIF_TEXT ? read(text) : '');
       if (mask & LV.LVIF_PARAM) item.lParam = field(ITEM_PARAM);
       if (mask & LV.LVIF_IMAGE) item.imageIndex = field(ITEM_IMAGE) | 0;
       if (mask & LV.LVIF_STATE) item.state = field(ITEM_STATE) & field(ITEM_STATE_MASK);
@@ -145,7 +165,7 @@ export function listViewMessage(
       if (!item) return 0;
       if (mask & LV.LVIF_TEXT) {
         const text = field(ITEM_TEXT);
-        if (text !== LV.LPSTR_TEXTCALLBACK) setText(item, part, read(text));
+        giveText(item, part, text === LV.LPSTR_TEXTCALLBACK ? null : read(text));
       }
       if (mask & LV.LVIF_PARAM && !part) item.lParam = field(ITEM_PARAM);
       if (mask & LV.LVIF_IMAGE && !part) item.imageIndex = field(ITEM_IMAGE) | 0;
@@ -239,9 +259,8 @@ export function listViewMessage(
     case LV.LVM_GETCOUNTPERPAGE: return visibleRows(emu, wnd);
     case LV.LVM_UPDATE:
     case LV.LVM_REDRAWITEMS:
-      // The first column was given with the item
       if (painted) invalidate(wnd);
-      else if (columns.length > 1) items.forEach((_, i) => fetchTexts(emu, hwnd, wnd, i, 1));
+      else for (let i = Math.max(0, index), last = message === LV.LVM_UPDATE ? index : lParam; i <= last && i < items.length; i++) fetchTexts(emu, hwnd, wnd, i, 0);
       emu.notifyControlOverlays();
       return 1;
     case LV.LVM_SETIMAGELIST: {

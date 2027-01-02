@@ -5,6 +5,8 @@ import type { Emulator } from './emulator';
 /** The colors of the system: the first and the last ten */
 const FIRST = [0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0, 0xC0DCC0, 0xA6CAF0];
 const LAST = [0xFFFBF0, 0xA0A0A4, 0x808080, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF];
+/** The colors of the default palette */
+export const STATIC_COLORS: readonly number[] = [...FIRST, ...LAST];
 const COLORS = 256, LEVELS = 6, LEVEL_STEP = 51;
 
 const cube = Array.from({ length: LEVELS ** 3 }, (_, i) =>

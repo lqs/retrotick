@@ -59,3 +59,13 @@ html {
   max-height: 400px;
   overflow: auto;
 }
+
+@keyframes caret-blink {
+  50% { visibility: hidden; }
+}
+
+/* The focus mark of Windows */
+button:focus-visible {
+  outline: 1px dotted #000;
+  outline-offset: -4px;
+}

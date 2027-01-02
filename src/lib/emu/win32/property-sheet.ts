@@ -1,6 +1,7 @@
 import type { Emulator } from '../emulator';
 import type { WindowInfo } from './user32/types';
-import { layoutSheet, preparePage, type PageTemplate } from './prop-sheet-layout';
+import { clientSize } from './user32/_helpers';
+import { layoutSheet, preparePage, type PageTemplate, type SheetLayout } from './prop-sheet-layout';
 import * as c from './prop-sheet-constants';
 import { loadString } from './user32/resource';
 import { IDCANCEL, IDOK, WM_COMMAND, WM_INITDIALOG, WM_NOTIFY, WS_DISABLED } from './types';
@@ -14,6 +15,27 @@ interface Page { id: number; data: number; template: PageTemplate; title: string
 const SIZEOF_MSG = 28;
 const SW_HIDE = 0, SW_SHOWNA = 8;
 const DEFAULT_BASE_X = 6, DEFAULT_BASE_Y = 13; // dialog units of the 8 point dialog font
+const pixelsX = (units: number) => Math.round(units * DEFAULT_BASE_X / 4), pixelsY = (units: number) => Math.round(units * DEFAULT_BASE_Y / 8);
+
+/** Put everything where it belongs, whatever a hook has done to the window since it was created from the template */
+function arrange(emu: Emulator, wnd: WindowInfo, { items, width, height }: SheetLayout): void {
+  const { cw, ch } = clientSize(wnd);
+  wnd.width += pixelsX(width) - cw;
+  wnd.height += pixelsY(height) - ch;
+  for (const item of items) {
+    const control = emu.handles.get<WindowInfo>(wnd.children?.get(item.id) ?? 0);
+    if (control) Object.assign(control, { x: pixelsX(item.x), y: pixelsY(item.y), width: pixelsX(item.cx), height: pixelsY(item.cy) });
+  }
+}
+
+function pageCallback(emu: Emulator, data: number, message: number, then: Then): Result {
+  const callback = emu.memory.readU32(data + c.PSP.flags) & c.PSP_USECALLBACK ? emu.memory.readU32(data + c.PSP.callback) : 0;
+  return callback ? emu.tailCall(callback, [0, message, data], then) : then(1);
+}
+
+/** Pages with the fields of version 5.80 hear when they come into being */
+const announcePage = (emu: Emulator, data: number, then: () => Result): Result =>
+  (emu.memory.readU32(data) > c.SIZEOF_PROPSHEETPAGE_V1 ? pageCallback(emu, data, c.PSPCB_ADDREF, then) : then());
 
 /** A property sheet or wizard. Programs show message boxes and dialogs from the
  *  notifications, so every call into the program is a tail call. */
@@ -78,16 +100,17 @@ class Sheet {
   private createPage(page: Page, then: () => Result): Result {
     if (page.hwnd) return then();
     const { memory } = this.emu;
-    return this.api('CreateDialogIndirectParamA',
+    // The callback may hook the creation of the window, so nothing else may be created after it
+    return pageCallback(this.emu, page.data, c.PSPCB_CREATE, allowed => (!allowed ? then() : this.api('CreateDialogIndirectParamA',
       [memory.readU32(page.data + c.PSP.instance), page.template.address, this.hwnd, memory.readU32(page.data + c.PSP.dlgProc), page.data], hwnd => {
         page.hwnd = hwnd;
         const wnd = this.window(hwnd);
         if (wnd) {
-          wnd.x = Math.round(this.pageX * DEFAULT_BASE_X / 4);
-          wnd.y = Math.round(this.pageY * DEFAULT_BASE_Y / 8);
+          wnd.x = pixelsX(this.pageX);
+          wnd.y = pixelsY(this.pageY);
         }
         return then();
-      });
+      })));
   }
 
   /** Show a page, or the one it sends us to */
@@ -252,6 +275,8 @@ class Sheet {
 export function registerPropertySheet(emu: Emulator): void {
   const comctl32 = emu.registerDll('COMCTL32.DLL'), { memory } = emu;
   const sheets = new Map<number, Sheet>();
+  /** Layout of the sheet that is being created */
+  let opening: SheetLayout | null = null;
   const thunk = (dll: string, name: string) => emu._kernelGetProcThunk?.(dll, name) ?? 0;
   const string = (address: number, instance: number, wide: boolean) =>
     (!address ? '' : address < 0x10000 ? loadString(emu, instance, address) : wide ? memory.readUTF16String(address) : memory.readCString(address));
@@ -259,7 +284,11 @@ export function registerPropertySheet(emu: Emulator): void {
   // Dialog procedure of the sheets
   comctl32.register('PropertySheetDlgProc', 4, () => {
     const [hwnd, message, wParam, lParam] = [0, 1, 2, 3].map(i => emu.readArg(i));
-    if (message === WM_INITDIALOG) return 1;
+    if (message === WM_INITDIALOG) {
+      const wnd = emu.handles.get<WindowInfo>(hwnd);
+      if (wnd && opening) arrange(emu, wnd, opening);
+      return 1;
+    }
     return sheets.get(hwnd)?.handle(message, wParam, lParam) ?? (sheets.has(hwnd) ? undefined : 0);
   });
 
@@ -268,10 +297,6 @@ export function registerPropertySheet(emu: Emulator): void {
     const size = memory.readU32(source), copy = emu.allocHeap(size);
     for (let i = 0; i < size; i++) memory.writeU8(copy + i, memory.readU8(source + i));
     return copy;
-  };
-  const pageCallback = (data: number, message: number, then: Then): Result => {
-    const callback = memory.readU32(data + c.PSP.flags) & c.PSP_USECALLBACK ? memory.readU32(data + c.PSP.callback) : 0;
-    return callback ? emu.tailCall(callback, [0, message, data], then) : then(1);
   };
 
   const propertySheet = (wide: boolean) => (): Result => {
@@ -307,9 +332,9 @@ export function registerPropertySheet(emu: Emulator): void {
       (callback ? emu.tailCall(callback, [hwnd, message, lParam], then) : then());
     const first = flags & c.PSH_USEPSTARTPAGE ? 0 : Math.min(field(c.PSH.startPage), pages.length - 1);
     const createAll = (index: number, then: () => Result): Result =>
-      (index < pages.length && flags & c.PSH_PROPSHEETPAGE ? pageCallback(pages[index].data, c.PSPCB_CREATE, () => createAll(index + 1, then)) : then());
+      (index < pages.length && flags & c.PSH_PROPSHEETPAGE ? announcePage(emu, pages[index].data, () => createAll(index + 1, then)) : then());
     const releaseAll = (index: number, then: () => Result): Result =>
-      (index < pages.length ? pageCallback(pages[index].data, c.PSPCB_RELEASE, () => releaseAll(index + 1, then)) : then());
+      (index < pages.length ? pageCallback(emu, pages[index].data, c.PSPCB_RELEASE, () => releaseAll(index + 1, then)) : then());
 
     const owner = parent ? emu.handles.get<WindowInfo>(parent) : null;
     const wasDisabled = !!owner && (owner.style & WS_DISABLED) !== 0;
@@ -337,9 +362,11 @@ export function registerPropertySheet(emu: Emulator): void {
           });
         })));
     };
-    return createAll(0, () => tell(0, c.PSCB_PRECREATE, layout.template, () =>
-      emu.tailCall(thunk('USER32.DLL', 'CreateDialogIndirectParamA'),
-        [instance, layout.template, parent, thunk('COMCTL32.DLL', 'PropertySheetDlgProc'), 0], opened)));
+    return createAll(0, () => tell(0, c.PSCB_PRECREATE, layout.template, () => {
+      opening = layout;
+      return emu.tailCall(thunk('USER32.DLL', 'CreateDialogIndirectParamA'),
+        [instance, layout.template, parent, thunk('COMCTL32.DLL', 'PropertySheetDlgProc'), 0], opened);
+    }));
   };
   comctl32.register('PropertySheetA', 1, propertySheet(false));
   comctl32.register('PropertySheet', 1, propertySheet(false));
@@ -347,12 +374,12 @@ export function registerPropertySheet(emu: Emulator): void {
 
   const createPage = (): Result => {
     const data = copyPage(emu.readArg(0));
-    return pageCallback(data, c.PSPCB_CREATE, allowed => (allowed ? data : 0));
+    return announcePage(emu, data, () => data);
   };
   comctl32.register('CreatePropertySheetPageA', 1, createPage);
   comctl32.register('CreatePropertySheetPageW', 1, createPage);
   comctl32.register('DestroyPropertySheetPage', 1, () => {
     const data = emu.readArg(0);
-    return pageCallback(data, c.PSPCB_RELEASE, () => 1);
+    return pageCallback(emu, data, c.PSPCB_RELEASE, () => 1);
   });
 }

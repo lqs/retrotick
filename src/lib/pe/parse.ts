@@ -1,6 +1,8 @@
 import type { PEInfo, MZHeader, ResourceDirEntry, SectionHeader } from './types';
 import { readUint16, readUint32, readAscii, readUtf16, rvaToFileOffset, RT_TYPES } from './read';
 
+const IMAGE_DOS_SIGNATURE = 0x5A4D; // 'MZ'
+
 export function parseResourceDirectory(
   dv: DataView,
   rsrcBaseOffset: number,
@@ -98,7 +100,7 @@ function parseNE(arrayBuffer: ArrayBuffer, e_lfanew: number): PEInfo {
 
   if (resTableRel === 0) {
     return {
-      dosHeader: { e_magic: 0x5A4D, e_lfanew },
+      dosHeader: { e_magic: IMAGE_DOS_SIGNATURE, e_lfanew },
       coffHeader: { machine: 0, numberOfSections: 0, timeDateStamp: 0, sizeOfOptionalHeader: 0, characteristics: 0 },
       optionalHeader: { magic: 0, isPE32Plus: false, subsystem: 0, dataDirectories: [] },
       sections, resources: null, isNE: true,
@@ -184,7 +186,7 @@ function parseNE(arrayBuffer: ArrayBuffer, e_lfanew: number): PEInfo {
   const neEncoding = detectNEEncoding(arrayBuffer, resources);
 
   return {
-    dosHeader: { e_magic: 0x5A4D, e_lfanew },
+    dosHeader: { e_magic: IMAGE_DOS_SIGNATURE, e_lfanew },
     coffHeader: { machine: 0, numberOfSections: 0, timeDateStamp: 0, sizeOfOptionalHeader: 0, characteristics: 0 },
     optionalHeader: { magic: 0, isPE32Plus: false, subsystem: 0, dataDirectories: [] },
     sections, resources, isNE: true, neEncoding,
@@ -208,7 +210,7 @@ function parseMZ(dv: DataView, arrayBuffer: ArrayBuffer): PEInfo {
   };
 
   return {
-    dosHeader: { e_magic: 0x5A4D, e_lfanew: 0 },
+    dosHeader: { e_magic: IMAGE_DOS_SIGNATURE, e_lfanew: 0 },
     coffHeader: { machine: 0, numberOfSections: 0, timeDateStamp: 0, sizeOfOptionalHeader: 0, characteristics: 0 },
     optionalHeader: { magic: 0, isPE32Plus: false, subsystem: 0, dataDirectories: [] },
     sections: [],
@@ -218,7 +220,9 @@ function parseMZ(dv: DataView, arrayBuffer: ArrayBuffer): PEInfo {
   };
 }
 
+/** A file named .com; one that starts like an EXE file is loaded as such, as the system does whatever the name */
 export function parseCOM(arrayBuffer: ArrayBuffer): PEInfo {
+  if (arrayBuffer.byteLength >= 2 && readUint16(new DataView(arrayBuffer), 0) === IMAGE_DOS_SIGNATURE) return parsePE(arrayBuffer);
   return {
     dosHeader: { e_magic: 0, e_lfanew: 0 },
     coffHeader: { machine: 0, numberOfSections: 0, timeDateStamp: 0, sizeOfOptionalHeader: 0, characteristics: 0 },
@@ -233,7 +237,7 @@ export function parsePE(arrayBuffer: ArrayBuffer): PEInfo {
   const dv = new DataView(arrayBuffer);
 
   const e_magic = readUint16(dv, 0);
-  if (e_magic !== 0x5A4D) {
+  if (e_magic !== IMAGE_DOS_SIGNATURE) {
     throw new Error('Not a valid DOS executable (missing MZ signature)');
   }
   const e_lfanew = readUint32(dv, 0x3C);

@@ -74,6 +74,8 @@ export function trackSamples(track: AudioTrack): number {
 /** Plays a track in pieces, so that a long one need not be decoded at once */
 export class AudioPlayer {
   private readonly data: Uint8Array;
+  /** When the track was at 0, by the clock of the AudioContext; pieces placed by another clock leave gaps */
+  private origin = 0;
   private readonly playing = new Set<AudioBufferSourceNode>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -101,12 +103,14 @@ export class AudioPlayer {
     const piece = blocks * track.blockAlign, seconds = (blocks * samplesPerBlock) / track.sampleRate;
     const start = performance.now() / 1000 - position; // when the track was at 0
     let next = Math.floor(position / seconds);
+    this.origin = ctx.currentTime - position;
     const fill = (): void => {
       if (next * piece >= data.length) return this.endTimer();
       if (ctx.state !== 'running') return;
       const now = performance.now() / 1000 - start;
+      if (Math.abs(ctx.currentTime - this.origin - now) > MAX_DRIFT_SECONDS) this.origin = ctx.currentTime - now;
       while (next * seconds < now + AHEAD_SECONDS && next * piece < data.length) {
-        this.schedule(data.subarray(next * piece, (next + 1) * piece), next * seconds - now);
+        this.schedule(data.subarray(next * piece, (next + 1) * piece), next * seconds + this.origin - ctx.currentTime);
         next++;
       }
     };
@@ -139,4 +143,4 @@ export class AudioPlayer {
     this.playing.clear();
   }
 }
-const PIECE_SECONDS = 1, AHEAD_SECONDS = 2, FILL_INTERVAL_MS = 250;
+const MAX_DRIFT_SECONDS = 0.1, PIECE_SECONDS = 1, AHEAD_SECONDS = 2, FILL_INTERVAL_MS = 250;

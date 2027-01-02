@@ -1,237 +1,25 @@
-import { encodeMBCS } from '../memory';
 import type { Emulator } from '../emulator';
-import { pickFile } from './file-picker';
-import type { WindowInfo } from './user32/types';
+import { chooseColor } from './comdlg/choose-color';
+import { chooseFont } from './comdlg/choose-font';
+import { lastDialogError } from './comdlg/common';
+import { chooseFileName, fileTitle } from './comdlg/file-names';
+import { registerFindText } from './comdlg/find-text';
+import { registerPrintDialogs } from './comdlg/print-dialogs';
 
 export function registerComdlg32(emu: Emulator): void {
-  const comdlg32 = emu.registerDll('COMDLG32.DLL');
-
-  // OPENFILENAME struct offsets (32-bit)
-  const OFN_lpstrFilter = 0x0C;
-  const OFN_lpstrFile = 0x1C;
-  const OFN_nMaxFile = 0x20;
-  const OFN_lpstrTitle = 0x30;
-  const OFN_nFileOffset = 0x38;
-  const OFN_nFileExtension = 0x3A;
-
-  function parseFilter(filterPtr: number, isWide: boolean): string {
-    if (!filterPtr) return '';
-    // Filter is pairs of null-terminated strings (description\0pattern\0...\0\0)
-    const parts: string[] = [];
-    let ptr = filterPtr;
-    for (let i = 0; i < 20; i++) { // safety limit
-      const s = isWide ? emu.memory.readUTF16String(ptr) : emu.memory.readCString(ptr);
-      if (!s) break;
-      parts.push(s);
-      ptr += isWide ? (s.length + 1) * 2 : s.length + 1;
-    }
-    return parts.join('|');
-  }
-
-  function writePathToBuffer(path: string, filePtr: number, nMaxFile: number, isWide: boolean): void {
-    if (!filePtr || nMaxFile <= 0) return;
-    if (isWide) {
-      const toWrite = path.substring(0, nMaxFile - 1);
-      for (let i = 0; i < toWrite.length; i++) emu.memory.writeU16(filePtr + i * 2, toWrite.charCodeAt(i));
-      emu.memory.writeU16(filePtr + toWrite.length * 2, 0);
-    } else {
-      emu.memory.writeAnsi(filePtr, path, nMaxFile);
-    }
-  }
-
-  function setOfnOffsets(lpOfn: number, path: string): void {
-    const lastSlash = path.lastIndexOf('\\');
-    emu.memory.writeU16(lpOfn + OFN_nFileOffset, lastSlash + 1);
-    const lastDot = path.lastIndexOf('.');
-    emu.memory.writeU16(lpOfn + OFN_nFileExtension, lastDot >= 0 ? lastDot + 1 : 0);
-  }
-
-  function doGetOpenFileName(isWide: boolean): number | undefined {
-    const lpOfn = emu.readArg(0);
-    if (!lpOfn) return 0;
-
-    const filterPtr = emu.memory.readU32(lpOfn + OFN_lpstrFilter);
-    const filePtr = emu.memory.readU32(lpOfn + OFN_lpstrFile);
-    const nMaxFile = emu.memory.readU32(lpOfn + OFN_nMaxFile);
-    const titlePtr = emu.memory.readU32(lpOfn + OFN_lpstrTitle);
-
-    const filter = parseFilter(filterPtr, isWide);
-    const title = titlePtr ? (isWide ? emu.memory.readUTF16String(titlePtr) : emu.memory.readCString(titlePtr)) : '';
-
-    if (!emu.onShowCommonDialog) return 0;
-
-    const complete = emu.suspendCall(true);
-    pickFile(emu, { save: false, filter: filter || undefined }, path => {
-      if (path) {
-        writePathToBuffer(path, filePtr, nMaxFile, isWide);
-        setOfnOffsets(lpOfn, path);
-      }
-      complete(() => (path ? 1 : 0));
-    });
-    return undefined;
-  }
-
-  function doGetSaveFileName(isWide: boolean): number | undefined {
-    const lpOfn = emu.readArg(0);
-    if (!lpOfn) return 0;
-
-    const filterPtr = emu.memory.readU32(lpOfn + OFN_lpstrFilter);
-    const filePtr = emu.memory.readU32(lpOfn + OFN_lpstrFile);
-    const nMaxFile = emu.memory.readU32(lpOfn + OFN_nMaxFile);
-    const titlePtr = emu.memory.readU32(lpOfn + OFN_lpstrTitle);
-
-    const filter = parseFilter(filterPtr, isWide);
-    const title = titlePtr ? (isWide ? emu.memory.readUTF16String(titlePtr) : emu.memory.readCString(titlePtr)) : '';
-
-    let defaultName = '';
-    if (filePtr) {
-      defaultName = isWide ? emu.memory.readUTF16String(filePtr) : emu.memory.readCString(filePtr);
-    }
-
-    if (!emu.onShowCommonDialog) return 0;
-
-    const complete = emu.suspendCall(true);
-    pickFile(emu, { save: true, filter: filter || undefined, defaultName: defaultName || undefined }, path => {
-      if (path) {
-        writePathToBuffer(path, filePtr, nMaxFile, isWide);
-        setOfnOffsets(lpOfn, path);
-      }
-      complete(() => (path ? 1 : 0));
-    });
-    return undefined;
-  }
-
-  comdlg32.register('GetOpenFileNameA', 1, () => doGetOpenFileName(false));
-  comdlg32.register('GetSaveFileNameA', 1, () => doGetSaveFileName(false));
-  comdlg32.register('GetOpenFileNameW', 1, () => doGetOpenFileName(true));
-  comdlg32.register('GetSaveFileNameW', 1, () => doGetSaveFileName(true));
-  comdlg32.register('ChooseFontW', 1, () => 0);
-  // FINDREPLACEW struct offsets (Win32)
-  const FR_lStructSize      = 0x00; // DWORD
-  const FR_hwndOwner        = 0x04; // HWND
-  const FR_hInstance        = 0x08; // HINSTANCE
-  const FR_Flags            = 0x0C; // DWORD
-  const FR_lpstrFindWhat    = 0x10; // LPWSTR
-  const FR_lpstrReplaceWith = 0x14; // LPWSTR
-  const FR_wFindWhatLen     = 0x18; // WORD
-  const FR_wReplaceWithLen  = 0x1A; // WORD
-
-  // FINDREPLACE flags
-  const FR_DOWN      = 0x00000001;
-  const FR_MATCHCASE = 0x00000004;
-  const FR_FINDNEXT  = 0x00000008;
-  const FR_DIALOGTERM = 0x00000040;
-
-  const FINDMSGSTRING = 'commdlg_FindReplace';
-
-  function findEditChild(hwndOwner: number): number {
-    const owner = emu.handles.get<WindowInfo>(hwndOwner);
-    if (!owner?.childList) return 0;
-    for (const childHwnd of owner.childList) {
-      const child = emu.handles.get<WindowInfo>(childHwnd);
-      if (child?.classInfo?.className?.toUpperCase() === 'EDIT') return childHwnd;
-    }
-    return 0;
-  }
-
-  comdlg32.register('FindTextW', 1, () => {
-    const lpFr = emu.readArg(0);
-    console.log(`[FIND] FindTextW lpFr=0x${lpFr.toString(16)}`);
-    if (!lpFr) return 0;
-
-    const hwndOwner = emu.memory.readU32(lpFr + FR_hwndOwner);
-    const editHwnd = findEditChild(hwndOwner);
-
-    // Store the FINDREPLACEW pointer for later use
-    emu.findReplacePtr = lpFr;
-
-    // Create a fake dialog window handle for the Find dialog
-    const findDlgHwnd = emu.handles.alloc('window', {
-      classInfo: { className: '#32770' }, // standard dialog class
-      title: 'Find', visible: true, style: 0,
-      x: 0, y: 0, width: 0, height: 0,
-    } as WindowInfo);
-
-    // Show the HTML Find dialog
-    emu.onShowCommonDialog?.({
-      type: 'find',
-      editHwnd,
-      onClose: () => {
-        // Set FR_DIALOGTERM flag and notify owner
-        if (emu.findReplacePtr) {
-          const flags = emu.memory.readU32(emu.findReplacePtr + FR_Flags);
-          emu.memory.writeU32(emu.findReplacePtr + FR_Flags, (flags & ~FR_FINDNEXT) | FR_DIALOGTERM);
-          if (emu.registerWindowMessage) {
-            const msgId = emu.registerWindowMessage(FINDMSGSTRING);
-            emu.postMessage(hwndOwner, msgId, 0, emu.findReplacePtr);
-          }
-          emu.findReplacePtr = 0;
-        }
-        emu.handles.free(findDlgHwnd);
-      },
-    });
-
-    return findDlgHwnd;
-  });
-
-  // There is no dialog for replacing
-  comdlg32.register('ReplaceTextA', 1, () => 0);
-  comdlg32.register('FindTextA', 1, () => {
-    // Notepad uses FindTextW, but register A variant as stub
-    return 0;
-  });
-
-  comdlg32.register('ReplaceTextW', 1, () => {
-    const lpFr = emu.readArg(0);
-    if (!lpFr) return 0;
-
-    const hwndOwner = emu.memory.readU32(lpFr + FR_hwndOwner);
-    const editHwnd = findEditChild(hwndOwner);
-
-    emu.findReplacePtr = lpFr;
-
-    const findDlgHwnd = emu.handles.alloc('window', {
-      classInfo: { className: '#32770' },
-      title: 'Replace', visible: true, style: 0,
-      x: 0, y: 0, width: 0, height: 0,
-    } as WindowInfo);
-
-    emu.onShowCommonDialog?.({
-      type: 'find-replace',
-      editHwnd,
-      onClose: () => {
-        if (emu.findReplacePtr) {
-          const flags = emu.memory.readU32(emu.findReplacePtr + FR_Flags);
-          emu.memory.writeU32(emu.findReplacePtr + FR_Flags, (flags & ~FR_FINDNEXT) | FR_DIALOGTERM);
-          if (emu.registerWindowMessage) {
-            const msgId = emu.registerWindowMessage(FINDMSGSTRING);
-            emu.postMessage(hwndOwner, msgId, 0, emu.findReplacePtr);
-          }
-          emu.findReplacePtr = 0;
-        }
-        emu.handles.free(findDlgHwnd);
-      },
-    });
-
-    return findDlgHwnd;
-  });
-  comdlg32.register('PrintDlgA', 1, () => 0); // cancelled
-  comdlg32.register('PrintDlgW', 1, () => 0);
-  comdlg32.register('PrintDlgExW', 1, () => 1); // E_FAIL
-  for (const wide of [false, true]) {
-    comdlg32.register(`GetFileTitle${wide ? 'W' : 'A'}`, 3, () => { // (path, buffer, size)
-      const path = emu.readArg(0), buffer = emu.readArg(1), size = emu.readArg(2) & 0xFFFF;
-      const title = !path ? '' : (wide ? emu.memory.readUTF16String(path) : emu.memory.readCString(path)).replace(/^.*[\\/:]/, '');
-      if (!title || /[*?]/.test(title)) return 0xFFFFFFFF;
-      const bytes = wide ? null : encodeMBCS(title), needed = (bytes?.length ?? title.length) + 1;
-      if (!buffer || size < needed) return needed;
-      if (bytes) {
-        emu.memory.copyFrom(buffer, bytes);
-        emu.memory.writeU8(buffer + bytes.length, 0);
-      } else emu.memory.writeUTF16String(buffer, title);
-      return 0;
+  const comdlg32 = emu.registerDll('COMDLG32.DLL'), { memory } = emu;
+  for (const suffix of ['A', 'W'] as const) {
+    const wide = suffix === 'W';
+    comdlg32.register(`GetOpenFileName${suffix}`, 1, () => chooseFileName(emu, emu.readArg(0), suffix, false));
+    comdlg32.register(`GetSaveFileName${suffix}`, 1, () => chooseFileName(emu, emu.readArg(0), suffix, true));
+    comdlg32.register(`ChooseColor${suffix}`, 1, () => chooseColor(emu, emu.readArg(0), false));
+    comdlg32.register(`ChooseFont${suffix}`, 1, () => chooseFont(emu, emu.readArg(0), suffix));
+    comdlg32.register(`GetFileTitle${suffix}`, 3, () => { // (path, buffer, size)
+      const path = emu.readArg(0);
+      return fileTitle(emu, !path ? '' : wide ? memory.readUTF16String(path) : memory.readCString(path), emu.readArg(1), emu.readArg(2) & 0xFFFF, wide);
     });
   }
-  comdlg32.register('PageSetupDlgW', 1, () => 0);
-  comdlg32.register('CommDlgExtendedError', 0, () => 0);
+  comdlg32.register('CommDlgExtendedError', 0, () => lastDialogError(emu));
+  registerFindText(emu);
+  registerPrintDialogs(emu);
 }

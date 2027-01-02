@@ -1,6 +1,6 @@
 import type { Emulator } from '../../emulator';
 import type { Win16Module } from '../../emulator';
-import { AtomTable } from '../atom-table';
+import { AtomTable } from '../../atom-table';
 import type { SelectorRun } from '../../ne-heap';
 import { registerKernelSelectors } from './selectors';
 import { registerKernelMemory } from './memory';

@@ -7,7 +7,7 @@ const PT_KIND = PT_LINETO | PT_BEZIERTO;
 /** As GetPath has it: each figure starts with a PT_MOVETO, curves are three PT_BEZIERTO in a row */
 export interface PathPoint extends Point { type: number }
 /** A figure without curves */
-export interface Outline { points: Point[]; closed: boolean }
+export interface Outline { points: Point[]; closed: boolean; /** Some of its lines stand for curves */ curved?: boolean }
 
 export const kindOfPoint = ({ type }: PathPoint): number => type & PT_KIND;
 
@@ -33,11 +33,12 @@ export function outlinesOf(path: PathPoint[]): Outline[] {
     if (kind === PT_MOVETO) outlines.push(figure = { points: [point], closed: false });
     else if (kind === PT_BEZIERTO && i + 2 < path.length) {
       flattenCurve([figure.points[figure.points.length - 1], point, path[i + 1], path[i + 2]], added => figure.points.push(added));
+      figure.curved = true;
       i += 2;
     } else figure.points.push(point);
     if (path[i].type & PT_CLOSEFIGURE) figure.closed = true;
   }
-  return outlines.map(({ points, closed }) => ({ points: points.map(({ x, y }) => ({ x, y })), closed }));
+  return outlines.map(({ points, closed, curved }) => ({ points: points.map(({ x, y }) => ({ x, y })), closed, curved }));
 }
 
 export const pathOf = (outlines: Outline[]): PathPoint[] => outlines.flatMap(({ points, closed }) =>

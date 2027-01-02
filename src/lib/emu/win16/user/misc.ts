@@ -1,10 +1,11 @@
-import { invalidate } from '../../update-area';
+import { invalidate, lockUpdate } from '../../update-area';
 import { directoryListing } from './directory-listing';
 import { WM_SETTEXT } from '../../win32/types';
 import { getFrameDC } from '../../frame-dc';
 import { readTextA } from '../../win32/gdi32/_helpers';
 import { DT_CALCRECT, SYS_COLORS } from '../../win32/types';
 import { drawText } from '../../win32/user32/draw-text';
+import { workArea } from '../../win32/user32/monitors';
 import { systemMetric } from '../../win32/user32/system-metrics';
 import { narrowHandle, wideHandle } from '../shared';
 import { cursorPosition, movePointerTo, setCursor, showCursor } from '../../win32/user32/cursor';
@@ -88,8 +89,9 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // ───────────────────────────────────────────────────────────────────────────
   user.register('SetCapture', 2, () => {
     const hWnd = emu.readArg16(0);
+    const before = emu.capturedWindow;
     emu.capturedWindow = hWnd;
-    return hWnd;
+    return before;
   }, 18);
 
   // Ordinal 19: ReleaseCapture() — 0 bytes
@@ -638,7 +640,7 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
     const [uAction, _uParam, lpvParam] = emu.readPascalArgs16([2, 2, 4, 2]);
     // SPI_GETWORKAREA = 48
     if (uAction === 48 && lpvParam) {
-      h.writeRect(lpvParam, 0, 0, 640, 480);
+      h.writeRect(lpvParam, ...workArea(emu));
     }
     return 1;
   }, 483);
@@ -1063,10 +1065,10 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
 
 
   // SetCaretBlinkTime(uMSeconds) — 2 bytes
-  user.register('SetCaretBlinkTime', 2, () => 0, 168);
+  user.register('SetCaretBlinkTime', 2, () => { emu.callApi('USER32.DLL:SetCaretBlinkTime', emu.readArg16(0)); return 0; }, 168);
 
   // GetCaretBlinkTime() — 0 bytes
-  user.register('GetCaretBlinkTime', 0, () => 530, 169);
+  user.register('GetCaretBlinkTime', 0, () => emu.caretBlinkTime, 169);
 
   // ArrangeIconicWindows(hWnd) — 2 bytes
   user.register('ArrangeIconicWindows', 2, () => 0, 170);
@@ -1186,16 +1188,10 @@ export function registerWin16UserMisc(emu: Emulator, user: Win16Module, h: Win16
   // (286 is already registered as ord_286)
 
   // LockWindowUpdate(hWndLock) — 2 bytes
-  user.register('LockWindowUpdate', 2, () => 1, 294);
+  user.register('LockWindowUpdate', 2, () => (lockUpdate(emu, emu.readArg16(0)) ? 1 : 0), 294);
 
   // GetClipCursor(lpRect) — 4 bytes
   user.register('GetClipCursor', 4, () => 0, 309);
-
-  // GetWindowPlacement(hWnd, lpwndpl) — 6 bytes
-  user.register('GetWindowPlacement', 6, () => 0, 370);
-
-  // SetWindowPlacement(hWnd, lpwndpl) — 6 bytes
-  user.register('SetWindowPlacement', 6, () => 1, 371);
 
   // SubtractRect(lprcDst:4, lprcSrc1:4, lprcSrc2:4) — 12 bytes
   // Computes lprcDst = lprcSrc1 minus the intersection with lprcSrc2.

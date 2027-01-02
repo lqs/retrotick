@@ -1,11 +1,14 @@
 import type { Emulator } from '../../emulator';
 import type { PaletteInfo, DCInfo } from './types';
-import { deviceDepth, SYSTEM_PALETTE } from '../../device-palette';
+import { deviceDepth, STATIC_COLORS, SYSTEM_PALETTE } from '../../device-palette';
 import { DEFAULT_PALETTE } from '../types';
 import { refreshPalettePixels, STOCK_BASE } from './_helpers';
 
 export function registerPalette(emu: Emulator): void {
   const gdi32 = emu.registerDll('GDI32.DLL');
+
+  const defaultPalette: PaletteInfo = { entries: Uint8Array.from(STATIC_COLORS.flatMap(color => [color >> 16, (color >> 8) & 0xFF, color & 0xFF, 0])), count: STATIC_COLORS.length };
+  const paletteOf = (handle: number) => (handle === STOCK_BASE + DEFAULT_PALETTE ? defaultPalette : emu.handles.get<PaletteInfo>(handle));
 
   gdi32.register('CreatePalette', 1, () => {
     // LOGPALETTE: WORD palVersion, WORD palNumEntries, PALETTEENTRY[palNumEntries]
@@ -45,7 +48,7 @@ export function registerPalette(emu: Emulator): void {
     const iStart = emu.readArg(1);
     const nEntries = emu.readArg(2);
     const lpEntries = emu.readArg(3);
-    const pal = emu.handles.get<PaletteInfo>(hPal);
+    const pal = paletteOf(hPal);
     if (!pal) return 0;
     if (!lpEntries) return pal.count;
     const count = Math.max(0, Math.min(nEntries, pal.count - iStart));
@@ -116,7 +119,7 @@ export function registerPalette(emu: Emulator): void {
     // GetNearestPaletteIndex(hPal, crColor)
     const hPal = emu.readArg(0);
     const crColor = emu.readArg(1);
-    const pal = emu.handles.get<PaletteInfo>(hPal);
+    const pal = paletteOf(hPal);
     if (!pal) return 0;
     const r = crColor & 0xFF;
     const g = (crColor >> 8) & 0xFF;

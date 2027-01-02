@@ -20,6 +20,8 @@ export const LVFI_PARAM = 1, LVFI_STRING = 2, LVFI_PARTIAL = 8, LVFI_WRAP = 0x20
 export const LVHT_NOWHERE = 1, LVHT_ONITEMLABEL = 4;
 export const LPSTR_TEXTCALLBACK = 0xFFFFFFFF, I_IMAGECALLBACK = -1;
 
+/** Image lists: for the large icons and for the other views */
+export const LVSIL_NORMAL = 0, LVSIL_SMALL = 1;
 export const LVS_TYPEMASK = 3, LVS_REPORT = 1, LVS_SINGLESEL = 4, LVS_OWNERDRAWFIXED = 0x0400, LVS_OWNERDATA = 0x1000;
 export const LVS_NOCOLUMNHEADER = 0x4000;
 

@@ -3,11 +3,11 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'preact/
 import type { Emulator, PopupWindow } from '../lib/emu/emulator';
 import type { WindowInfo } from '../lib/emu/win32/user32/index';
 import {
-  SC_CLOSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
-  WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WS_BORDER, WS_DISABLED, WS_DLGFRAME, WS_THICKFRAME,
+  SC_CLOSE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL,
+  WM_RBUTTONUP, WM_SYSCOMMAND, WS_BORDER, WS_DISABLED, WS_DLGFRAME, WS_THICKFRAME,
 } from '../lib/emu/win32/types';
 import { renderControlOverlay } from './ControlOverlay';
-import { postPointerMessage, postWheelMessage } from './surface-input';
+import { postPointerMessage, pressMessage, postWheelMessage } from './surface-input';
 import { Window } from './win2k/Window';
 
 /** A top-level window other than the main one, with its own surface. */
@@ -93,9 +93,7 @@ export function PopupFrame({ popup, emuRef, originX, originY, focused, lang }: {
           onPointerDown={(e) => {
             e.preventDefault();
             if (!document.pointerLockElement) e.currentTarget.setPointerCapture(e.pointerId);
-            const dbl = e.detail >= 2;
-            if (e.button === 0) post(e, dbl ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN);
-            else if (e.button === 2) post(e, dbl ? WM_RBUTTONDBLCLK : WM_RBUTTONDOWN);
+            if (e.button === 0 || e.button === 2) post(e, pressMessage(e));
           }}
           onPointerMove={(e) => post(e, WM_MOUSEMOVE)}
           onPointerUp={(e) => {

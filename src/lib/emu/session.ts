@@ -1,3 +1,4 @@
+import { AtomTable } from './atom-table';
 import type { Emulator } from './emulator';
 import type { Thread } from './thread';
 import { DdeExchange } from './win32/user32/ddeml/exchange';
@@ -26,6 +27,8 @@ export class Session {
   private unanswered = new Map<Emulator, Set<() => void>>();
 
   readonly dde = new DdeExchange();
+  /** The global atoms */
+  readonly atoms = new AtomTable();
 
   /** A program for 32-bit Windows starts */
   add(emu: Emulator): void {

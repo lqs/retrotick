@@ -1,6 +1,5 @@
 import type { Emulator } from '../../emulator';
 import { saveOpenFiles } from './file-mapping';
-import type { ChildProcessHandle } from '../../start-program';
 import type { KernelRuntime } from '../../v86/kernel-runtime';
 import { ERROR_INVALID_HANDLE } from '../types';
 
@@ -94,52 +93,6 @@ export function registerProcess(emu: Emulator): void {
 
   kernel32.register('GetCurrentThreadId', 0, () => {
     return emu.currentThread ? emu.currentThread.id : 1;
-  });
-
-  kernel32.register('TerminateProcess', 2, () => {
-    const hProcess = emu.readArg(0);
-    const uExitCode = emu.readArg(1);
-
-    // Check if this is the current process (pseudo-handle or no valid child)
-    const CURRENT_PROCESS_PSEUDO = 0xFFFFFFFF;
-    if (hProcess === CURRENT_PROCESS_PSEUDO || hProcess === 0) {
-      saveOpenFiles(emu);
-      emu.exitCode = uExitCode;
-      emu.exitedNormally = true;
-      emu.halted = true;
-      return 1;
-    }
-
-    // v86-managed process (Task Manager terminating another process): route to the
-    // kernel scheduler to zombify it and tear down its UI.
-    const kinfo = emu.handles.get<{ kpid?: number }>(hProcess);
-    if (kinfo && kinfo.kpid !== undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const krt = emu._v86Runtime as any;
-      const ok = krt?.terminateProcess?.(kinfo.kpid, uExitCode);
-      console.log(`[PROCESS] TerminateProcess: v86 pid=0x${kinfo.kpid.toString(16)} ok=${ok}`);
-      return ok ? 1 : 0;
-    }
-
-    const child = emu.handles.get<Partial<ChildProcessHandle>>(hProcess);
-    if (child?.childExited !== undefined) {
-      if (!child.childExited) child.terminate?.();
-      return 1;
-    }
-
-    // Check if it's a handle to a child process or the current process
-    const info = emu.handles.get<{ threadId?: number; name?: string }>(hProcess);
-    if (!info) {
-      // Unknown handle — treat as current process for safety
-      emu.exitCode = uExitCode;
-      emu.exitedNormally = true;
-      emu.halted = true;
-      return 1;
-    }
-
-    // It's a child process handle — just close it, don't halt the emulator
-    console.log(`[PROCESS] TerminateProcess: child process handle=0x${hProcess.toString(16)} exitCode=${uExitCode}`);
-    return 1;
   });
 
   const threadOf = (handle: number) => {
@@ -310,8 +263,6 @@ export function registerProcess(emu: Emulator): void {
   kernel32.register('GetErrorMode', 0, () => emu.errorMode);
   // Thread/priority stubs
   kernel32.register('GetCurrentThread', 0, () => CURRENT_THREAD);
-  kernel32.register('GetPriorityClass', 1, () => 0x20); // NORMAL_PRIORITY_CLASS
-  kernel32.register('SetPriorityClass', 2, () => 1);
   kernel32.register('GetThreadPriority', 1, () => 0); // THREAD_PRIORITY_NORMAL
   kernel32.register('SetThreadPriority', 2, () => 1);
   kernel32.register('SetThreadPriorityBoost', 2, () => 1);
@@ -327,46 +278,8 @@ export function registerProcess(emu: Emulator): void {
     const v = emu.windowsVersion;
     return (v.major << 16) | v.minor;
   })
-  kernel32.register('OpenProcess', 3, () => {
-    const _dwDesiredAccess = emu.readArg(0);
-    const _bInheritHandle = emu.readArg(1);
-    const dwProcessId = emu.readArg(2);
-    // A v86-managed process (Task Manager opening another running process to
-    // terminate it): tag the handle with its kernel pid so TerminateProcess can
-    // route to the scheduler rather than no-op.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const krt = emu._v86Runtime as any;
-    if (krt && krt.procByPid && krt.procByPid(dwProcessId)) {
-      return emu.handles.alloc('process', { kpid: dwProcessId, processId: dwProcessId });
-    }
-    return emu.handles.alloc('process', { processId: dwProcessId });
-  });
   kernel32.register('SetProcessAffinityMask', 2, () => 1);
   kernel32.register('SetProcessShutdownParameters', 2, () => 1);
-  kernel32.register('GetThreadTimes', 5, () => {
-    // Write zeroes into the 4 FILETIME out params
-    const creationTime = emu.readArg(1);
-    const exitTime = emu.readArg(2);
-    const kernelTime = emu.readArg(3);
-    const userTime = emu.readArg(4);
-    for (const ptr of [creationTime, exitTime, kernelTime, userTime]) {
-      if (ptr) { emu.memory.writeU32(ptr, 0); emu.memory.writeU32(ptr + 4, 0); }
-    }
-    return 1;
-  });
-
-  // GetProcessTimes(hProcess, lpCreationTime, lpExitTime, lpKernelTime, lpUserTime)
-  kernel32.register('GetProcessTimes', 5, () => {
-    const creationTime = emu.readArg(1);
-    const exitTime = emu.readArg(2);
-    const kernelTime = emu.readArg(3);
-    const userTime = emu.readArg(4);
-    for (const ptr of [creationTime, exitTime, kernelTime, userTime]) {
-      if (ptr) { emu.memory.writeU32(ptr, 0); emu.memory.writeU32(ptr + 4, 0); }
-    }
-    return 1;
-  });
-
   // SetDllDirectoryW(LPCWSTR): return TRUE (success)
   kernel32.register('SetDllDirectoryW', 1, () => 1);
 

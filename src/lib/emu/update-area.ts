@@ -1,5 +1,5 @@
 import type { Emulator } from './emulator';
-import { WS_CHILD, WS_CLIPCHILDREN } from './win32/types';
+import { DESKTOP_WINDOW, WS_CHILD, WS_CLIPCHILDREN } from './win32/types';
 import type { WindowInfo } from './win32/user32/types';
 import { intersect, isEmpty, type Box } from './rect-list';
 import { clientInset, clientSize, shownHeight } from './win32/user32/_helpers';
@@ -10,6 +10,24 @@ const client = (wnd: WindowInfo): Shape => {
   return shapeOf([[0, 0, cw, ch]]);
 };
 
+/** Whether LockWindowUpdate keeps a window from being drawn */
+export function isLocked(emu: Emulator, wnd: WindowInfo): boolean {
+  if (!emu.lockedWindow) return false;
+  if (emu.lockedWindow === DESKTOP_WINDOW) return true;
+  for (let at: WindowInfo | null | undefined = wnd; at; at = at.parent ? emu.handles.get<WindowInfo>(at.parent) : null) if (at.hwnd === emu.lockedWindow) return true;
+  return false;
+}
+
+/** Whether a window gets WM_PAINT */
+export const mustPaint = (emu: Emulator, wnd: WindowInfo | null | undefined): wnd is WindowInfo => !!wnd?.needsPaint && !isLocked(emu, wnd);
+
+/** LockWindowUpdate: what would have been drawn meanwhile is painted afterwards */
+export function lockUpdate(emu: Emulator, hwnd: number): boolean {
+  if (hwnd && (emu.lockedWindow || (hwnd !== DESKTOP_WINDOW && !emu.handles.get(hwnd)))) return false;
+  emu.lockedWindow = hwnd;
+  return true;
+}
+
 /** Mark a window to be painted, all of it or only the given area of its client area */
 export function invalidate(wnd: WindowInfo, area: Shape | null = null, erase = false): void {
   if (!area) wnd.invalid = undefined;
@@ -17,6 +35,7 @@ export function invalidate(wnd: WindowInfo, area: Shape | null = null, erase = f
   else if (wnd.invalid) wnd.invalid = combine(wnd.invalid, area, inEither);
   if (!area || area.length || wnd.needsPaint) wnd.needsPaint = true;
   if (erase) wnd.needsErase = true;
+  if (erase && !area && wnd.style & WS_CHILD) wnd.needsFrame = true;
 }
 
 /** The area still to be painted, including what the WM_PAINT being handled is for */

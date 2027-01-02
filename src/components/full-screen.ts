@@ -25,7 +25,7 @@ function fit(width: number, height: number, shown: number): Stage {
  * Showing one program on the whole screen, as large as its proportions allow. Only the user
  * starts this; it ends when a program that had the screen for itself goes back to a window.
  */
-export function useFullScreen({ root, picture, width, height, takesScreen, focused, dialogOpen, onBeyond }: {
+export function useFullScreen({ root, picture, width, height, takesScreen, focused, dialogOpen, onBeyond, held }: {
   root: RefObject<HTMLDivElement | null>;
   /** What the program draws on, if it is a canvas of its own */
   picture: RefObject<HTMLCanvasElement | null>;
@@ -37,6 +37,8 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
   dialogOpen: boolean;
   /** The mouse moved on against an edge, by so many pixels of the program */
   onBeyond: (dx: number, dy: number) => void;
+  /** Where the program believes the pointer to be, in pixels of its picture, while it holds the pointer in one place */
+  held: (() => { x: number; y: number }) | null;
 }): { active: boolean; toggle: () => void; movePointer: (dx: number, dy: number) => boolean; rootStyle: CSSProperties; stageStyle: CSSProperties; pictureRendering: 'pixelated' | 'auto' } {
   const [active, setActive] = useState(false);
   const [stage, setStage] = useState<Stage>({ left: 0, top: 0, scale: 1 });
@@ -57,6 +59,13 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
   }, []);
   const movePointer = useCallback((dx: number, dy: number): boolean =>
     pointer.current?.move(dx * area.current.scale, dy * area.current.scale) ?? false, []);
+  /** In a window, which the user may move */
+  const windowArea = useCallback(() => {
+    const canvas = picture.current;
+    if (!canvas) return area.current;
+    const { left, top, right, bottom, width: shown } = canvas.getBoundingClientRect();
+    return area.current = { left, top, right, bottom, scale: shown / canvas.width || 1 };
+  }, []);
   const toggle = useCallback(() => {
     if (document.fullscreenElement) leave();
     else enter().catch(() => { /* the browser does not allow it */ });
@@ -110,10 +119,15 @@ export function useFullScreen({ root, picture, width, height, takesScreen, focus
   }, [active, width, height]);
 
   useEffect(() => {
-    if (!active || dialogOpen || !root.current) return;
-    const locked = pointer.current = lockPointer(root.current, () => area.current, (dx, dy) => beyond.current(dx, dy));
+    if (!(active || (held && focused)) || dialogOpen || !root.current) return;
+    const place = held && !active ? () => {
+      const { left, top, scale } = windowArea(), { x, y } = held();
+      return { x: left + x * scale, y: top + y * scale };
+    } : undefined;
+    const locked = pointer.current = lockPointer(root.current, place ? windowArea : () => area.current, (dx, dy) => beyond.current(dx, dy), place);
     return () => { pointer.current = null; locked.end(); };
-  }, [active, dialogOpen]);
+    // The full screen keeps its lock whatever the program does
+  }, [active, dialogOpen, !active && focused && held]);
 
   return {
     active, toggle, movePointer,

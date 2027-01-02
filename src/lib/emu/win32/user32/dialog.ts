@@ -3,6 +3,7 @@ import { invalidate } from '../../update-area';
 import { type Emulator, type DialogControlInfo, type ControlOverlay, getNextCascadePos } from '../../emulator';
 import { announceDialogWindow, sendControlCreate } from './create-messages';
 import { loadMenu } from './menu-data';
+import { loadStaticImage } from './static-images';
 import type { WindowInfo } from './types';
 import { extractDialogs, parseDialogTemplate } from '../../../pe';
 import type { DialogTemplate } from '../../../pe/types';
@@ -10,7 +11,7 @@ import { emuFindResourceEntryForModule } from '../../emu-load';
 import { renderChildControls } from '../../emu-render';
 import { IDCANCEL, WM_ERASEBKGND, WM_INITDIALOG, WM_PAINT, WS_CHILD, WS_VISIBLE } from '../types';
 import { setFocus } from './activation';
-import { isDialogMessage, nextTabStop } from './dialog-keys';
+import { focusControl, isDialogMessage, nextTabStop } from './dialog-keys';
 import { endModalDialog, runModalLoop } from './modal-loop';
 import { getNonClientMetrics } from './_helpers';
 
@@ -225,7 +226,7 @@ export function registerDialog(emu: Emulator): void {
         style: item.style, exStyle: item.exStyle,
         title: item.text, visible: (item.style & WS_VISIBLE) !== 0, hMenu: 0,
         extraBytes: new Uint8Array(Math.max(0, ctrlCls.cbWndExtra)),
-        userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id,
+        userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id, unicode: ctrlCls.unicode ?? !ctrlCls.hInstance,
       };
       const childHwnd = emu.handles.alloc('window', childWnd);
       childWnd.hwnd = childHwnd;
@@ -233,31 +234,15 @@ export function registerDialog(emu: Emulator): void {
       if (!wnd.childList) wnd.childList = [];
       wnd.childList.push(childHwnd);
 
-      // Auto-load images for SS_ICON and SS_BITMAP controls with resource ordinal titles
-      if (item.className.toUpperCase() === 'STATIC' && item.titleOrdinal) {
-        const ssType = item.style & 0x1F;
-        const SS_ICON = 3, SS_BITMAP = 0x0E;
-        if (ssType === SS_ICON) {
-          const hIcon = emu.loadIconResource(item.titleOrdinal);
-          if (hIcon) {
-            childWnd.hImage = hIcon;
-            // Windows auto-sizes SS_ICON to match actual icon dimensions
-            const iconInfo = emu.handles.get<{ width?: number; height?: number }>(hIcon);
-            if (iconInfo?.width && iconInfo?.height) {
-              childWnd.width = iconInfo.width;
-              childWnd.height = iconInfo.height;
-            }
-          }
-        } else if (ssType === SS_BITMAP) {
-          const hBmp = emu.loadBitmapResource(item.titleOrdinal);
-          if (hBmp) childWnd.hImage = hBmp;
-        }
-      }
+      loadStaticImage(emu, childWnd, hInstance, item.titleOrdinal ?? item.text);
       sendControlCreate(emu, childHwnd, childWnd);
     }
 
-    return emu.tailCallWndProc(defDlgThunk || dlgProc, hwnd, WM_INITDIALOG, hwndParent, lParam, () =>
-      showModalDialog(dlg, wnd, clientW, clientH, capturedStackBytes));
+    return emu.tailCallWndProc(wnd.wndProc || dlgProc, hwnd, WM_INITDIALOG, nextTabStop(emu, hwnd, 0, false), lParam, chooseFocus => {
+      const first = chooseFocus && emu.handles.get(hwnd) === wnd && !wnd.endedDialog ? nextTabStop(emu, hwnd, 0, false) : 0;
+      if (first) focusControl(emu, first);
+      return showModalDialog(dlg, wnd, clientW, clientH, capturedStackBytes);
+    });
   };
 
   /** Second half of runModalDialog, once the dialog has initialised itself */
@@ -404,7 +389,7 @@ export function registerDialog(emu: Emulator): void {
   const showDialog = (hwnd: number, wnd: WindowInfo, chooseFocus: number): number | undefined => {
     const exists = () => emu.handles.get<WindowInfo>(hwnd) === wnd;
     const focus = () => {
-      if (chooseFocus && exists() && wnd.visible && !(wnd.style & WS_CHILD)) setFocus(emu, nextTabStop(emu, hwnd, 0, false));
+      if (chooseFocus && exists() && wnd.visible && !(wnd.style & WS_CHILD)) focusControl(emu, nextTabStop(emu, hwnd, 0, false));
       return hwnd;
     };
     const show = !wnd.visible && wnd.style & WS_VISIBLE && exists() ? emu._kernelGetProcThunk?.('USER32.DLL', 'ShowWindow') : 0;
@@ -535,7 +520,7 @@ export function registerDialog(emu: Emulator): void {
         style: item.style, exStyle: item.exStyle,
         title: item.text, visible: (item.style & WS_VISIBLE) !== 0, hMenu: 0,
         extraBytes: new Uint8Array(Math.max(0, ctrlCls.cbWndExtra)),
-        userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id,
+        userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id, unicode: ctrlCls.unicode ?? !ctrlCls.hInstance,
       };
       const childHwnd = emu.handles.alloc('window', childWnd);
       childWnd.hwnd = childHwnd;
@@ -543,6 +528,7 @@ export function registerDialog(emu: Emulator): void {
       if (!wnd.childList) wnd.childList = [];
       wnd.childList.push(childHwnd);
 
+      loadStaticImage(emu, childWnd, hInstance, item.titleOrdinal ?? item.text);
       sendControlCreate(emu, childHwnd, childWnd);
 
       if (i < 5) {
@@ -599,8 +585,9 @@ export function registerDialog(emu: Emulator): void {
     }
 
     const finish = (chooseFocus = 0) => showDialog(hwnd, wnd, chooseFocus);
-    if (!wndProc) return finish();
-    return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
+    if (!wnd.wndProc) return finish();
+    // A hook may have given it another procedure by now
+    return emu.tailCallWndProc(wnd.wndProc, hwnd, WM_INITDIALOG, nextTabStop(emu, hwnd, 0, false), lParam, finish);
   };
   user32.register('CreateDialogParamW', 5, () => createDialogParamImpl(true));
   user32.register('CreateDialogParamA', 5, () => createDialogParamImpl(false));
@@ -827,7 +814,7 @@ export function registerDialog(emu: Emulator): void {
       }
     }
 
-    const items: { style: number; exStyle: number; x: number; y: number; cx: number; cy: number; id: number; className: string; text: string }[] = [];
+    const items: { style: number; exStyle: number; x: number; y: number; cx: number; cy: number; id: number; className: string; text: string; titleOrdinal: number | null }[] = [];
     for (let i = 0; i < count; i++) {
       align4();
       let s: number, ex: number, ix: number, iy: number, icx: number, icy: number, id: number;
@@ -853,7 +840,7 @@ export function registerDialog(emu: Emulator): void {
       let text = '';
       if (typeof ttl === 'string') text = ttl;
 
-      items.push({ style: s, exStyle: ex, x: ix, y: iy, cx: icx, cy: icy, id, className: cn, text });
+      items.push({ style: s, exStyle: ex, x: ix, y: iy, cx: icx, cy: icy, id, className: cn, text, titleOrdinal: ttl && typeof ttl === 'object' ? ttl.ordinal : null });
     }
 
     return { style, exStyle, x, y, cx, cy, title, className, menuName, font, items };
@@ -952,13 +939,14 @@ export function registerDialog(emu: Emulator): void {
         style: item.style, exStyle: item.exStyle,
         title: item.text, visible: (item.style & WS_VISIBLE) !== 0, hMenu: 0,
         extraBytes: new Uint8Array(Math.max(0, ctrlCls.cbWndExtra)),
-        userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id,
+        userData: 0, controlId: item.id, ownerThreadId: emu.currentThread?.id, unicode: ctrlCls.unicode ?? !ctrlCls.hInstance,
       };
       const childHwnd = emu.handles.alloc('window', childWnd);
       childWnd.hwnd = childHwnd;
       (wnd.children ??= new Map()).set(item.id, childHwnd);
       if (!wnd.childList) wnd.childList = [];
       wnd.childList.push(childHwnd);
+      loadStaticImage(emu, childWnd, hInstance, item.titleOrdinal ?? item.text);
       sendControlCreate(emu, childHwnd, childWnd);
     }
 
@@ -981,8 +969,9 @@ export function registerDialog(emu: Emulator): void {
     if (isTopLevel) emu.promoteToMainWindow(hwnd, wnd as WindowInfo);
 
     const finish = (chooseFocus = 0) => showDialog(hwnd, wnd, chooseFocus);
-    if (!wndProc) return finish();
-    return emu.tailCallWndProc(wndProc, hwnd, WM_INITDIALOG, hwndParent, lParam, finish);
+    if (!wnd.wndProc) return finish();
+    // A hook may have given it another procedure by now
+    return emu.tailCallWndProc(wnd.wndProc, hwnd, WM_INITDIALOG, nextTabStop(emu, hwnd, 0, false), lParam, finish);
   });
 
   const sendDlgItemMessage = (sender: 'SendMessageA' | 'SendMessageW') => () => {

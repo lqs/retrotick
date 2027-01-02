@@ -1,3 +1,4 @@
+import { BIOS_BASE } from './bios-rom';
 import type { X86Cpu as CPU } from '../backend';
 import type { Emulator } from '../emulator';
 import { XMS_STUB_SEG, XMS_STUB_OFF } from './xms';
@@ -123,6 +124,9 @@ export function handleInt1A(cpu: CPU, emu: Emulator): boolean {
   }
 }
 
+/** A part of the ROM that stays empty */
+const EMPTY_MESSAGE_TABLES_OFF = 0xD200;
+
 // --- INT 2Fh: Multiplex ---
 export function handleInt2F(cpu: CPU, emu: Emulator): boolean {
   const ax = cpu.getReg16(EAX);
@@ -132,19 +136,19 @@ export function handleInt2F(cpu: CPU, emu: Emulator): boolean {
   if (ah === 0x12 && al === 0x2E) {
     // SYSMSG interface — DL selects subfunction
     const dl = cpu.reg[EDX] & 0xFF;
-    if (!emu._sysmsgTablesAddr) {
-      const base = ((emu.heapPtr + 0xF) & ~0xF);
-      emu.heapPtr = base + 256;
-      emu._sysmsgTablesAddr = base;
-      for (let i = 0; i < 256; i++) cpu.mem.writeU8(base + i, 0);
-    }
     if (dl === 0x08) {
       return true;
     }
     const idx = (dl >>> 1) & 0x03;
-    const tableAddr = emu._sysmsgTablesAddr + idx * 32;
+    const tableAddr = BIOS_BASE + EMPTY_MESSAGE_TABLES_OFF + idx * 32;
     cpu.es = (tableAddr >>> 4) & 0xFFFF;
     cpu.setReg16(EDI, tableAddr & 0x0F);
+    return true;
+  }
+
+  if (ax === 0x1680) { // the program has nothing to do until the next interrupt
+    cpu.setReg8(EAX, 0);
+    emu._dosHalted = emu.isDOS;
     return true;
   }
 

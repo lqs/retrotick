@@ -1,12 +1,13 @@
-import { findDrum } from './drums';
+import { findDrum } from './drum-sets';
 import { createChorus, createReverb } from './effects';
-import type { RealLayer } from './real-tones';
+import { isReal, type Layer, type RealLayer } from './layer';
+import { Parts, type Part } from './parts';
 import type { MidiEvent } from './smf';
 import { SoundStore, type Sound } from './sound-store';
-import { hzOf, isReal, soundOfDrum, soundOfTone, type SoundKey } from './sounds';
-import { LEVELS, TONES, type Layer } from './tones';
+import { hzOf, soundOfDrum, soundOfTone, type SoundKey } from './sounds';
+import { LEVELS, TONES } from './tone-map';
 
-const CHANNELS = 16, DRUM_CHANNEL = 9, MAX_VOICES = 128;
+const MAX_VOICES = 128;
 const VOLUME = 0.75;
 const VIBRATO_HZ = 5.6, VIBRATO_DELAY = 0.35;
 
@@ -15,9 +16,17 @@ export interface MidiOutput {
   /** Send a message that takes effect after `delayMs` */
   send(data: number[], delayMs: number): void;
   silence(): void;
+  /** Release all keys at the end of a song; what rings on may be heard */
+  letRing?(): void;
   /** Get the sounds of a song ready that is about to play; resolves when it can start */
   prepare?(events: MidiEvent[]): Promise<void>;
 }
+
+/** Nobody plays a note twice in exactly the same way */
+const UNEVEN_CENTS = 5, UNEVEN_DB = 1, UNEVEN_DRUM_CENTS = 24, UNEVEN_DRUM_DB = 1.6;
+const uneven = (range: number): number => (Math.random() - 0.5) * range;
+/** Notes that are at most this many seconds apart are played without a new attack; it starts where the sound is fully there */
+const GAP = 0.03, CHORD = 0.05, AFTER_ATTACK = 0.16, SLUR = 0.035, WIDEST_SLUR = 12;
 
 /** What has to be ready before a song starts, and how long it waits for that */
 const READY_MS = 1500, LONGEST_WAIT_MS = 3000;
@@ -34,6 +43,9 @@ interface Voice {
   /** Its key is up, but the pedal holds it */
   held: boolean;
   start: number;
+  releasedAt?: number;
+  tone?: number;
+  velocity?: number;
   group?: number;
   /** How many of its sounds play, and how many are still being computed */
   playing?: number;
@@ -48,8 +60,6 @@ class Channel {
   private readonly panner: StereoPannerNode;
   private readonly reverb: GainNode;
   private readonly chorus: GainNode;
-  program = 0;
-  drums = false;
   pedal = false;
   /** Changes of the filter, envelope and vibrato (NRPN), -64 to 63 */
   edits: Record<number, number> = {};
@@ -59,7 +69,7 @@ class Channel {
   private tuning = 0;
   private parameter: [kind: 'rpn' | 'nrpn', msb: number, lsb: number] = ['rpn', 127, 127];
 
-  constructor(context: BaseAudioContext, readonly number: number, dry: AudioNode, reverb: AudioNode, chorus: AudioNode, readonly vibrato: AudioNode) {
+  constructor(context: BaseAudioContext, readonly part: Part, dry: AudioNode, reverb: AudioNode, chorus: AudioNode, readonly vibrato: AudioNode) {
     this.input = new GainNode(context);
     this.panner = new StereoPannerNode(context);
     this.reverb = new GainNode(context);
@@ -78,8 +88,6 @@ class Channel {
   tune(detune: AudioParam): void { this.bend.connect(detune); this.wheel.connect(detune); }
 
   reset(time: number): void {
-    this.program = 0;
-    this.drums = this.number === DRUM_CHANNEL;
     this.edits = {};
     this.bendRange = 2;
     this.tuning = 0;
@@ -134,47 +142,51 @@ const EDIT_CUTOFF = 0x20, EDIT_RESONANCE = 0x21, EDIT_ATTACK = 0x63, EDIT_DECAY 
 /** Twice as much for every 16 steps */
 const factor = (edit = 0): number => 2 ** (edit / 16);
 
+const CONTROL_PEDAL = 64, CONTROL_NOTES_OFF = 123;
+/** What one synthesizer computed, the others need not */
+let sounds: SoundStore | undefined;
+
 /** A General MIDI and GS synthesizer, whose sounds are computed when they are first played */
 export class GsSynth implements MidiOutput {
   private readonly dry: GainNode;
+  private readonly parts = new Parts();
   private readonly channels: Channel[];
-  private readonly sounds = new SoundStore();
+  private readonly sounds = (sounds ??= new SoundStore());
   private voices: Voice[] = [];
 
-  constructor(private readonly context: BaseAudioContext) {
+  constructor(private readonly context: BaseAudioContext, output: AudioNode = context.destination) {
     this.dry = new GainNode(context, { gain: VOLUME });
     // Keeps loud passages from clipping
     const limiter = new DynamicsCompressorNode(context, { threshold: -8, knee: 6, ratio: 12, attack: 0.002, release: 0.15 });
-    this.dry.connect(limiter).connect(context.destination);
+    this.dry.connect(limiter).connect(output);
     const reverb = createReverb(context, this.dry), chorus = createChorus(context, this.dry);
     const vibrato = new OscillatorNode(context, { frequency: VIBRATO_HZ });
     vibrato.start();
-    this.channels = Array.from({ length: CHANNELS }, (_, i) => new Channel(context, i, this.dry, reverb, chorus, vibrato));
+    this.channels = this.parts.all.map(part => new Channel(context, part, this.dry, reverb, chorus, vibrato));
   }
 
   send(data: number[], delayMs: number): void {
     const time = this.context.currentTime + Math.max(0, delayMs) / 1000, [status, first, second] = data;
+    if (this.parts.send(data)) { for (const channel of this.channels) channel.reset(time); return; }
     if (status >= 0xF0) { this.system(data, time); return; }
     const channel = this.channels[status & 0xF];
     switch (status & 0xF0) {
       case 0x80: this.keyUp(channel, first, time); break;
       case 0x90: if (second) this.keyDown(channel, first, second, time); else this.keyUp(channel, first, time); break;
       case 0xB0: this.controller(channel, first, second, time); break;
-      case 0xC0: channel.program = first; break;
       case 0xE0: channel.setBend((first + second * 128 - 8192) / 8192, time); break;
     }
   }
 
   prepare(events: MidiEvent[]): Promise<void> {
-    const programs = this.channels.map(() => 0), first: Promise<unknown>[] = [], start = events.find(({ data }) => (data[0] & 0xF0) === 0x90)?.ms ?? 0;
+    const parts = new Parts(), first: Promise<unknown>[] = [], start = events.find(({ data }) => (data[0] & 0xF0) === 0x90)?.ms ?? 0;
     this.sounds.cancel();
-    for (const { ms, data: [status, key, velocity] } of events) {
-      const channel = status & 0xF, kind = status & 0xF0;
-      if (kind === 0xC0) programs[channel] = key;
-      if (kind !== 0x90 || !velocity) continue;
-      const program = programs[channel];
-      const keys = channel === DRUM_CHANNEL ? [soundOfDrum(program, key, velocity)]
-        : TONES[program].map((layer, i) => soundOfTone(program, i, key + (layer.semitones ?? 0), velocity));
+    for (const { ms, data } of events) {
+      parts.send(data);
+      const [status, key, velocity] = data;
+      if ((status & 0xF0) !== 0x90 || !velocity) continue;
+      const { drums, program, tone } = parts.all[status & 0xF];
+      const keys = drums ? [soundOfDrum(program, key, velocity)] : TONES[tone].map((layer, i) => soundOfTone(tone, i, key + (layer.semitones ?? 0), velocity));
       for (const sound of keys) {
         const ready = this.sounds.request(sound);
         if (ms <= start + READY_MS) first.push(ready);
@@ -188,21 +200,18 @@ export class GsSynth implements MidiOutput {
     this.voices = [];
   }
 
+  letRing(): void {
+    const now = this.context.currentTime;
+    for (const channel of this.channels) { channel.control(CONTROL_PEDAL, 0, now); if (!channel.part.drums) this.controller(channel, CONTROL_NOTES_OFF, 0, now); }
+  }
+
   private system(data: number[], time: number): void {
     const message = data.map(byte => byte.toString(16).padStart(2, '0')).join(' ');
-    // GM on, GM2 on and GS reset
-    if (/^f0 7e .. 09 0[13] f7/.test(message) || /^f0 41 .. 42 12 40 00 7f 00/.test(message)) {
-      for (const channel of this.channels) channel.reset(time);
-    } else if (/^f0 7f .. 04 01/.test(message)) {
-      this.dry.gain.setValueAtTime(VOLUME * (data[6] / 127) ** 2, time);
-    } else if (/^f0 41 .. 42 12 40 1. 15/.test(message)) { // use a part for rhythm
-      const part = data[6] & 0xF;
-      this.channels[part === 0 ? DRUM_CHANNEL : part <= DRUM_CHANNEL ? part - 1 : part].drums = data[8] > 0;
-    }
+    if (/^f0 7f .. 04 01/.test(message)) this.dry.gain.setValueAtTime(VOLUME * (data[6] / 127) ** 2, time);
   }
 
   private controller(channel: Channel, controller: number, value: number, time: number): void {
-    const voices = this.voices.filter(v => v.channel === channel.number);
+    const voices = this.voices.filter(v => v.channel === channel.part.number);
     if (controller === 121) channel.resetControllers(time);
     else if (controller === 120) for (const voice of voices) this.release(voice, time, 0.01);
     else if (controller >= 123) for (const voice of voices) this.release(voice, time);
@@ -211,28 +220,52 @@ export class GsSynth implements MidiOutput {
   }
 
   private keyUp(channel: Channel, key: number, time: number): void {
-    const voice = this.voices.find(v => v.channel === channel.number && v.key === key && !v.released && !v.held);
-    if (!voice || channel.drums) return;
+    const voice = this.voices.find(v => v.channel === channel.part.number && v.key === key && !v.released && !v.held);
+    if (!voice || channel.part.drums) return;
     if (channel.pedal) voice.held = true; else this.release(voice, time);
   }
 
   private release(voice: Voice, time: number, seconds?: number): void {
     if (voice.released) return;
     voice.released = true;
+    voice.releasedAt = time;
     for (const release of voice.releases) {
       const length = seconds ?? release.seconds;
       release.gain.setTargetAtTime(0, Math.max(time, voice.start), length / 4);
     }
     const longest = seconds ?? Math.max(0, ...voice.releases.map(r => r.seconds));
     for (const source of voice.sources) source.stop(Math.max(time, voice.start) + longest * 2);
+    if (voice.tone !== undefined && seconds === undefined) this.lift(voice, voice.tone, time);
+  }
+
+  /** What is heard when a key goes up */
+  private lift({ channel, key, velocity = 0 }: Voice, tone: number, time: number): void {
+    TONES[tone].forEach((layer, i) => {
+      if (!layer.atRelease) return;
+      const voice: Voice = { channel, key: -1, sources: [], releases: [], released: false, held: false, start: time };
+      this.voices.push(voice);
+      this.sound(voice, this.channels[channel], layer, tone, i, key, velocity, time, false);
+      this.leave(voice);
+    });
+  }
+
+  /** Whether the same breath or bow goes on from the note before to this one */
+  private slurred(own: Voice): boolean {
+    return this.voices.some(v => v !== own && v.channel === own.channel && v.tone === own.tone && v.key !== own.key && Math.abs(v.key - own.key) <= WIDEST_SLUR
+      && v.start < own.start - CHORD && (v.releasedAt ?? Infinity) > own.start - GAP);
   }
 
   private keyDown(channel: Channel, key: number, velocity: number, time: number): void {
     if (this.voices.length >= MAX_VOICES) this.release(this.voices.find(v => v.released) ?? this.voices[0], time, 0.02);
-    const voice: Voice = { channel: channel.number, key, sources: [], releases: [], released: false, held: false, start: time };
+    const voice: Voice = { channel: channel.part.number, key, sources: [], releases: [], released: false, held: false, start: time };
     this.voices.push(voice);
-    if (channel.drums) this.strike(voice, channel, key, velocity, time);
-    else TONES[channel.program].forEach((layer, i) => this.sound(voice, channel, layer, i, key, velocity, time));
+    const { drums, tone } = channel.part;
+    if (drums) this.strike(voice, channel, key, velocity, time);
+    else {
+      Object.assign(voice, { tone, velocity });
+      const slurred = this.slurred(voice);
+      TONES[tone].forEach((layer, i) => { if (!layer.atRelease) this.sound(voice, channel, layer, tone, i, key, velocity, time, slurred); });
+    }
     if (!voice.sources.length && !voice.waiting) this.voices.pop();
   }
 
@@ -261,12 +294,13 @@ export class GsSynth implements MidiOutput {
   }
 
   private strike(voice: Voice, channel: Channel, key: number, velocity: number, start: number): void {
-    const { context } = this, drum = findDrum(channel.program, key);
+    const { context } = this, { program } = channel.part, drum = findDrum(program, key);
     if (!drum) return;
     if (drum.group) for (const other of this.voices) if (other !== voice && other.group === drum.group) this.release(other, start, 0.03);
     voice.group = drum.group;
-    this.whenReady(voice, soundOfDrum(channel.program, key, velocity), start, ({ buffer }, time) => {
-      const source = new AudioBufferSourceNode(context, { buffer }), gain = new GainNode(context, { gain: drum.gain * (velocity / 127) ** 2 });
+    this.whenReady(voice, soundOfDrum(program, key, velocity), start, ({ buffer }, time) => {
+      const source = new AudioBufferSourceNode(context, { buffer, detune: uneven(UNEVEN_DRUM_CENTS) });
+      const gain = new GainNode(context, { gain: drum.gain * (velocity / 127) ** 2 * 10 ** (uneven(UNEVEN_DRUM_DB) / 20) });
       source.connect(gain).connect(new StereoPannerNode(context, { pan: drum.pan })).connect(channel.input);
       source.start(time);
       voice.releases.push({ gain: gain.gain, seconds: 0.05 });
@@ -274,17 +308,17 @@ export class GsSynth implements MidiOutput {
     });
   }
 
-  private sound(voice: Voice, channel: Channel, layer: Layer | RealLayer, index: number, key: number, velocity: number, start: number): void {
-    const { context } = this, { edits, program } = channel, pitch = key + (layer.semitones ?? 0);
-    const formula = isReal(layer) ? null : layer;
-    this.whenReady(voice, soundOfTone(program, index, pitch, velocity), start + (formula?.delay ?? 0), ({ buffer, hz, loop, loopStart }, time) => {
+  private sound(voice: Voice, channel: Channel, layer: Layer | RealLayer, tone: number, index: number, key: number, velocity: number, start: number, slurred: boolean): void {
+    const { context } = this, { edits } = channel, pitch = key + (layer.semitones ?? 0);
+    const formula = isReal(layer) ? null : layer, { delay = 0 } = layer;
+    this.whenReady(voice, soundOfTone(tone, index, pitch, velocity), start + delay, ({ buffer, hz, loop, loopStart }, time) => {
       const source = new AudioBufferSourceNode(context, {
-        buffer, loop, loopStart, loopEnd: buffer.duration, playbackRate: hz ? hzOf(pitch) / hz : 1, detune: layer.cents ?? 0,
+        buffer, loop, loopStart, loopEnd: buffer.duration, playbackRate: hz ? hzOf(pitch) / hz : 1, detune: (layer.cents ?? 0) + uneven(UNEVEN_CENTS),
       });
       channel.tune(source.detune);
       let last: AudioNode = source;
 
-      // Measured sounds are darker by themselves when they are played softly
+      // Modelled sounds are darker by themselves when they are played softly
       if (formula || edits[EDIT_CUTOFF] || edits[EDIT_RESONANCE]) {
         const base = formula ? (formula.cutoff ?? 11000) * 2 ** ((velocity - 100) / 50 + (pitch - 60) / 36) : 9000 * 2 ** ((velocity - 100) / 50);
         const cutoff = Math.min(18000, base * factor(edits[EDIT_CUTOFF]));
@@ -296,8 +330,8 @@ export class GsSynth implements MidiOutput {
         last = last.connect(filter);
       }
 
-      const { attack = 0.002, release = 0.25, tremolo = 0 } = layer, { decay, sustain = 1, vibrato = 0 } = formula ?? {};
-      const level = (layer.gain ?? 1) * 10 ** ((LEVELS[program] ?? 0) / 20) * (velocity / 127) ** 2, rise = attack * factor(edits[EDIT_ATTACK]);
+      const goesOn = slurred && !!layer.legato && loop, { attack = 0.002, release = 0.25, tremolo = 0, decay, sustain = 1, vibrato = 0 } = layer;
+      const level = (layer.gain ?? 1) * 10 ** (((LEVELS[tone] ?? 0) + uneven(UNEVEN_DB)) / 20) * (velocity / 127) ** 2, rise = (goesOn ? SLUR : attack) * factor(edits[EDIT_ATTACK]);
       const envelope = new GainNode(context, { gain: 0 });
       envelope.gain.setValueAtTime(0, time);
       envelope.gain.linearRampToValueAtTime(level, time + rise);
@@ -320,12 +354,26 @@ export class GsSynth implements MidiOutput {
       last = last.connect(off);
       if (layer.pan) last = last.connect(new StereoPannerNode(context, { pan: layer.pan }));
       last.connect(channel.input);
-      source.start(time);
+      source.start(time, goesOn ? Math.min(AFTER_ATTACK, loopStart) : 0);
       voice.releases.push({ gain: off.gain, seconds: release * factor(edits[EDIT_RELEASE]) });
       return source;
     });
   }
 }
+
+/** A synthesizer for one player alone, with a volume of its own */
+export function borrowSynth(context: AudioContext): { synth: MidiOutput; volume: AudioParam; giveBack: () => void } {
+  const found = idle.findIndex(({ output }) => output.context === context);
+  let one = idle.splice(found, found < 0 ? 0 : 1)[0];
+  if (!one) {
+    const output = new GainNode(context);
+    output.connect(context.destination);
+    one = { synth: new GsSynth(context, output), output };
+  }
+  const { synth, output } = one;
+  return { synth, volume: output.gain, giveBack: () => { synth.silence(); idle.push({ synth, output }); } };
+}
+const idle: { synth: GsSynth; output: GainNode }[] = [];
 
 const synths = new WeakMap<AudioContext, GsSynth>();
 

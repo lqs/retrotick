@@ -1,5 +1,7 @@
 // Shared file-type icons (16px and 32px) for desktop and file dialogs.
 
+import { isMediaFile } from '../../lib/media/media-files';
+
 // --- Text file icon: white page with blue text lines ---
 
 const TEXT_ICON_32 = (
@@ -99,6 +101,23 @@ function HlpBookIcon({ size }: { size: number }) {
 const HLP_ICON_32 = <HlpBookIcon size={32}/>;
 const HLP_ICON_16 = <HlpBookIcon size={16}/>;
 
+// --- Media icon: page with a note ---
+
+function MediaIcon({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
+      <path d="M3 0h18l8 8v23a1 1 0 01-1 1H3a1 1 0 01-1-1V1a1 1 0 011-1z" fill="#fff" stroke="#808080" stroke-width="1"/>
+      <path d="M21 0v7a1 1 0 001 1h7" fill="#e0e0e0" stroke="#808080" stroke-width="1"/>
+      <path d="M11 11l12-3v13h-2v-7l-8 2v8h-2z" fill="#000080"/>
+      <ellipse cx="10" cy="24" rx="3.5" ry="2.8" fill="#000080"/>
+      <ellipse cx="20" cy="21.5" rx="3.5" ry="2.8" fill="#000080"/>
+    </svg>
+  );
+}
+
+const MEDIA_ICON_32 = <MediaIcon size={32}/>;
+const MEDIA_ICON_16 = <MediaIcon size={16}/>;
+
 // --- Folder icon ---
 
 const FOLDER_ICON_32 = (
@@ -155,6 +174,7 @@ export function fileIcon32(name: string, opts: FileIconOptions = {}): preact.JSX
   if (opts.iconUrl) return <img src={opts.iconUrl} draggable={false} style={{ width: '32px', height: '32px', objectFit: 'contain', imageRendering: 'pixelated' }} />;
   if (isExeByExtension(name)) return EXE_ICON_32;
   if (isHlpFile(name)) return HLP_ICON_32;
+  if (isMediaFile(name)) return MEDIA_ICON_32;
   if (isTextFile(name)) return TEXT_ICON_32;
   return GENERIC_ICON_32;
 }
@@ -165,9 +185,10 @@ export function fileIcon16(name: string, opts: FileIconOptions = {}): preact.JSX
   if (opts.iconUrl) return <img src={opts.iconUrl} draggable={false} style={{ width: '16px', height: '16px', objectFit: 'contain', imageRendering: 'pixelated' }} />;
   if (isExeByExtension(name)) return EXE_ICON_16;
   if (isHlpFile(name)) return HLP_ICON_16;
+  if (isMediaFile(name)) return MEDIA_ICON_16;
   if (isTextFile(name)) return TEXT_ICON_16;
   return GENERIC_ICON_16;
 }
 
 // Re-export individual icons for backward compat (Taskbar etc.)
-export { FOLDER_ICON_16, EXE_ICON_16, FOLDER_ICON_32, EXE_ICON_32, GENERIC_ICON_32, TEXT_ICON_16, TEXT_ICON_32, HLP_ICON_16, HLP_ICON_32 };
+export { FOLDER_ICON_16, EXE_ICON_16, FOLDER_ICON_32, EXE_ICON_32, GENERIC_ICON_32, TEXT_ICON_16, TEXT_ICON_32, HLP_ICON_16, HLP_ICON_32, MEDIA_ICON_16 };

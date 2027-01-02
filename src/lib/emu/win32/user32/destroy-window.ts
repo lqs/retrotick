@@ -1,6 +1,8 @@
+import { closeFindDialog } from '../comdlg/find-text16';
 import { placeOf, uncover } from '../../update-area';
 import type { Emulator } from '../../emulator';
 import { WM_DESTROY, WM_NCDESTROY, WS_CHILD } from '../types';
+import { promoteRemaining } from './top-level';
 import { releaseActivation } from './activation';
 import type { WindowInfo } from './types';
 
@@ -29,6 +31,8 @@ export function destroyWindow(emu: Emulator, hwnd: number): boolean {
     unlink(target);
   };
   const unlink = (target: WindowInfo) => {
+    if (emu.capturedWindow === target.hwnd) emu.capturedWindow = 0;
+    if (emu.lockedWindow === target.hwnd) emu.lockedWindow = 0;
     const parent = emu.handles.get<WindowInfo>(target.parent);
     const index = parent?.childList?.indexOf(target.hwnd) ?? -1;
     if (index >= 0) parent!.childList!.splice(index, 1);
@@ -37,15 +41,20 @@ export function destroyWindow(emu: Emulator, hwnd: number): boolean {
       console.log(`[WND] mainWindow 0x${target.hwnd.toString(16)} destroyed, clearing`);
       emu.mainWindow = 0;
     }
-    releaseActivation(emu, target.hwnd, target);
+    if (emu.caret?.hwnd === target.hwnd) emu.caret = null;
+    closeFindDialog(emu, target.hwnd);
+    if (emu.focusedWindow === target.hwnd) emu.focusedWindow = 0;
     const hdc = emu.windowDCs.get(target.hwnd);
     if (hdc) { emu.handles.free(hdc); emu.windowDCs.delete(target.hwnd); }
     emu.handles.free(target.hwnd);
   };
-  const place = placeOf(wnd);
+  const place = placeOf(wnd), wasMain = hwnd === emu.mainWindow && wnd.visible;
+  // Another window is active, and has the focus, before this one hears that it ends
+  releaseActivation(emu, hwnd, wnd);
   announce(wnd);
   remove(wnd);
   uncover(emu, wnd, place);
+  if (wasMain && !emu.mainWindow) promoteRemaining(emu);
   if (wnd.visible && emu.mainWindow) emu.notifyControlOverlays();
   return true;
 }

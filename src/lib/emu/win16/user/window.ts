@@ -7,6 +7,7 @@ import { getClientSize, getNonClientMetrics } from '../../win32/user32/_helpers'
 import type { Win16UserHelpers } from './index';
 import { loadMenu16 } from './shared-user';
 import { promoteShownWindow, refreshSecondaryWindow } from '../../win32/user32/top-level';
+import { registerPlacement } from './placement';
 import { programWndProc, systemClassOfProc } from './system-classes';
 
 
@@ -285,8 +286,7 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 42: ShowWindow(hWnd, nCmdShow) — 4 bytes
   // ───────────────────────────────────────────────────────────────────────────
-  user.register('ShowWindow', 4, () => {
-    const [hWnd, nCmdShow] = emu.readPascalArgs16([2, 2]);
+  const showWindow = (hWnd: number, nCmdShow: number): number => {
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     if (!wnd) { console.log(`[WIN16] ShowWindow: wnd not found!`); return 0; }
 
@@ -328,7 +328,8 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
       emu.notifyControlOverlays();
     } else if (!(wnd.style & WS_CHILD)) emu.notifyControlOverlays();
     return wasVisible ? 1 : 0;
-  }, 42);
+  };
+  user.register('ShowWindow', 4, () => { const [hWnd, nCmdShow] = emu.readPascalArgs16([2, 2]); return showWindow(hWnd, nCmdShow); }, 42);
 
   // Ordinal 43: CloseWindow(hWnd) — 2 bytes (minimizes the window)
   user.register('CloseWindow', 2, () => {
@@ -390,8 +391,7 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 56: MoveWindow(hWnd, x, y, w, h, bRepaint) — 12 bytes
   // ───────────────────────────────────────────────────────────────────────────
-  user.register('MoveWindow', 12, () => {
-    const [hWnd, x, y, w, height, bRepaint] = emu.readPascalArgs16([2, 2, 2, 2, 2, 2]);
+  const moveWindow = (hWnd: number, x: number, y: number, w: number, height: number, bRepaint: number): number => {
     const wnd = emu.handles.get<WindowInfo>(hWnd);
     if (wnd) {
       let mx = (x << 16 >> 16), my = (y << 16 >> 16);
@@ -450,7 +450,9 @@ export function registerWin16UserWindow(emu: Emulator, user: Win16Module, h: Win
       emu.notifyControlOverlays();
     }
     return 1;
-  }, 56);
+  };
+  user.register('MoveWindow', 12, () => { const [hWnd, x, y, w, height, bRepaint] = emu.readPascalArgs16([2, 2, 2, 2, 2, 2]); return moveWindow(hWnd, x, y, w, height, bRepaint); }, 56);
+  registerPlacement(emu, user, { move: moveWindow, show: showWindow });
 
   // ───────────────────────────────────────────────────────────────────────────
   // Ordinal 57: RegisterClass(lpWndClass_ptr) — 4 bytes

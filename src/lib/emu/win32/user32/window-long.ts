@@ -1,6 +1,7 @@
 import type { Emulator } from '../../emulator';
 import type { WindowInfo } from './types';
-import { getClientSize } from './_helpers';
+import { currentStyle, getClientSize } from './_helpers';
+import { WS_VISIBLE } from '../types';
 import { refreshSecondaryWindow } from './top-level';
 
 const GWL_WNDPROC = -4;
@@ -19,7 +20,7 @@ export function registerWindowLong(emu: Emulator): void {
     const wnd = emu.handles.get<WindowInfo>(hwnd);
     if (!wnd) return 0;
 
-    if (index === -16) return wnd.style; // GWL_STYLE
+    if (index === -16) return currentStyle(wnd); // GWL_STYLE
     if (index === -20) return wnd.exStyle; // GWL_EXSTYLE
     if (index === -21) return wnd.userData; // GWL_USERDATA
     if (index === GWL_WNDPROC) return procedureOf(wnd, wide);
@@ -56,10 +57,13 @@ export function registerWindowLong(emu: Emulator): void {
     let old = 0;
     if (index === GWL_WNDPROC) {
       old = procedureOf(wnd, wide);
+      wnd.unicode = wide;
       wnd.wndProc = value === emu._builtinWndProcA || value === emu._builtinWndProcW ? 0 : value;
     }
     else if (index === -16) {
-      old = wnd.style; wnd.style = value;
+      old = currentStyle(wnd);
+      wnd.style = value;
+      wnd.visible = !!(value & WS_VISIBLE);
       if (hwnd === emu.mainWindow) {
         const { cw, ch } = getClientSize(wnd.style, wnd.hMenu !== 0, wnd.width, wnd.height);
         emu.setupCanvasSize(cw, ch);

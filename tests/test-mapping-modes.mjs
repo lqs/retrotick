@@ -70,7 +70,7 @@ const filled = dc => stock(dc, BLACK_BRUSH, NULL_PEN), outlined = dc => stock(dc
 // ---- Boxes
 let dc = filled(scaledPicture(3));
 gdi('Rectangle', dc, 2, 4, 12, 9);
-eq(drawn(dc), [6, 12, 36, 27, 450], 'filled rectangle, three pixels a unit');
+eq(drawn(dc), [6, 12, 35, 26, 29 * 14], 'filled rectangle, three pixels a unit: without a pen one pixel less');
 dc = outlined(scaledPicture(3));
 gdi('Rectangle', dc, 2, 4, 12, 9);
 eq(drawn(dc), [6, 12, 36, 27, 2 * 30 + 2 * 13], 'a pen of width 0 stays one pixel wide');
@@ -89,7 +89,7 @@ eq(drawn(dc), [20, 35, 40, 50, 300 - 16 * 9], 'FrameRect is one unit wide');
 // ---- An axis that grows upwards
 dc = filled(scaledPicture(2, -2, 10, 90));
 gdi('Rectangle', dc, 0, 30, 20, 0);
-eq(drawn(dc), [10, 30, 50, 90, 2400], 'upwards: Rectangle');
+eq(drawn(dc), [10, 30, 49, 89, 39 * 59], 'upwards: Rectangle');
 dc = filled(scaledPicture(2, -2, 10, 90));
 gdi('PatBlt', dc, 0, 0, 20, 30, PATCOPY);
 eq(drawn(dc), [10, 31, 50, 91, 2400], 'upwards: PatBlt contains the row it starts at');
@@ -100,13 +100,13 @@ gdi('GetWindowExtEx', dc, extents);
 gdi('GetViewportExtEx', dc, extents + 8);
 const [wx, wy, vx, vy] = read(extents, 4);
 gdi('Rectangle', dc, 0, 0, 200, -100);
-eq(drawn(dc)?.slice(0, 4), [0, 0, Math.round(200 * vx / wx), Math.round(-100 * vy / wy)], 'MM_LOMETRIC');
+eq(drawn(dc)?.slice(0, 4), [0, 0, Math.round(200 * vx / wx) - 1, Math.round(-100 * vy / wy) - 1], 'MM_LOMETRIC');
 
 // ---- Lines
 dc = outlined(scaledPicture(4));
 gdi('MoveToEx', dc, 2, 3, 0);
 gdi('LineTo', dc, 7, 3);
-eq(drawn(dc), [8, 12, 29, 13, 21], 'LineTo');
+eq(drawn(dc), [8, 12, 28, 13, 20], 'LineTo leaves out the last pixel');
 const at = ints([0, 0]);
 gdi('GetCurrentPositionEx', dc, at);
 eq(read(at, 2), [7, 3], 'the current position stays in logical units');
@@ -121,10 +121,10 @@ gdi('LineTo', dc, 15, 5);
 eq(drawn(dc).slice(0, 4), [16, 16, 64, 24], 'a pen two units wide');
 dc = outlined(scaledPicture(2));
 gdi('Polyline', dc, ints([1, 1, 11, 1, 11, 21]), 3);
-eq(drawn(dc), [2, 2, 23, 43, 21 + 40], 'Polyline');
+eq(drawn(dc), [2, 2, 23, 42, 20 + 40], 'Polyline');
 dc = outlined(scaledPicture(2));
 gdi('PolyPolyline', dc, ints([1, 1, 11, 1, 1, 9, 11, 9]), ints([2, 2]), 2);
-eq(drawn(dc), [2, 2, 23, 19, 42], 'PolyPolyline');
+eq(drawn(dc), [2, 2, 22, 19, 40], 'PolyPolyline');
 dc = outlined(picture());
 gdi('SelectObject', dc, gdi('CreatePen', 6, 4, 0));
 gdi('Rectangle', dc, 10, 10, 50, 40);

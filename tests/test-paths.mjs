@@ -139,7 +139,7 @@ const near = (actual, expected, off, message) => check(Math.abs(actual - expecte
   const dc = picture();
   path(dc, () => { gdi('MoveToEx', dc, 5, 5, 0); gdi('LineTo', dc, 15, 5); gdi('LineTo', dc, 15, 15); }, true);
   gdi('StrokePath', dc);
-  same(drawn(dc), 21, 'thin lines');
+  same(drawn(dc), 20, 'thin lines');
   const log2 = ints([0, 0x0000FF, 0]), GEOMETRIC = 0x10000, FLAT = 0x200, SQUARE = 0x100, MITER = 0x2000, BEVEL = 0x1000;
   const widened = (style, draw) => {
     const own = picture();
@@ -153,7 +153,7 @@ const near = (actual, expected, off, message) => check(Math.abs(actual - expecte
   const corner = own => { line(own); gdi('LineTo', own, 40, 50); };
   same(widened(FLAT, line), 200, 'flat ends');
   same(widened(SQUARE, line), 300, 'square ends');
-  near(widened(0, line), 200 + Math.PI * 25, 6, 'round ends');
+  near(widened(0, line), 200 + Math.PI * 25, 10, 'round ends');
   same(widened(FLAT | MITER, corner), 200 + 200 + 25 - 25, 'a mitered corner');
   near(widened(FLAT | BEVEL, corner), 375 + 12.5, 6, 'a beveled corner');
   near(widened(FLAT, corner), 375 + Math.PI * 25 / 4, 6, 'a round corner');

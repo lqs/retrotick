@@ -46,9 +46,10 @@ export class PcDevices implements DosDevices {
     if (this.emu.dosMouse.pendingCallbackMask) this.raise(IRQ_MOUSE);
   }
 
-  /** Milliseconds until the timer interrupts next */
-  timerDelay(): number {
-    return Math.max(0, this.emu._dosLastTimerTick + timerInterval(this.emu) - performance.now());
+  /** Milliseconds until the timer or a waiting key interrupts next */
+  nextInterruptDelay(): number {
+    const delay = Math.max(0, this.emu._dosLastTimerTick + timerInterval(this.emu) - performance.now());
+    return this.emu._pendingHwKeys.length ? Math.min(delay, KEY_INTERVAL_MS) : delay;
   }
 
   private pollTimer(now: number): void {
